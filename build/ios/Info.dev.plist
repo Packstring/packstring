@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>llamaswap-gui.exe</string>
+    <string>packstring.exe</string>
     <key>CFBundleIdentifier</key>
-    <string>com.example.llamaswapgui.dev</string>
+    <string>io.github.packstring.dev</string>
     <key>CFBundleName</key>
-    <string>My Product (Dev)</string>
+    <string>Packstring (Dev)</string>
     <key>CFBundleDisplayName</key>
-    <string>My Product (Dev)</string>
+    <string>Packstring (Dev)</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -51,7 +51,7 @@
     <true/>
     
     <key>NSHumanReadableCopyright</key>
-    <string>© 2026, My Company</string>
+    <string>© 2026, The Packstring contributors</string>
     
     
     <key>CFBundleGetInfoString</key>

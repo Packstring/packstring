@@ -1,6 +1,6 @@
-# llamaswap-gui *(working name)*
+# Packstring
 
-**A Windows desktop GUI for [llama-swap](https://github.com/mostlygeek/llama-swap), built for machines with more than one GPU, including mixed NVIDIA + AMD.**
+**Packstring is a Windows desktop GUI for [llama-swap](https://github.com/mostlygeek/llama-swap), built for machines with more than one GPU, including mixed NVIDIA + AMD. Run separate models on each GPU at the same time, or split one big model across them.**
 
 > Status: **early skeleton**. Not usable yet. See [docs/MVP-SPEC.md](docs/MVP-SPEC.md) for what we're building.
 >
@@ -30,7 +30,7 @@ Requirements: Windows 10/11, Go 1.26+, Node 22+.
 go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 go install github.com/go-task/task/v3/cmd/task@latest
 wails3 dev       # run with hot reload
-wails3 build     # produces bin\llamaswap-gui.exe
+wails3 build     # produces bin\packstring.exe
 go test ./internal/...
 ```
 

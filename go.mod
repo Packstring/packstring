@@ -1,4 +1,4 @@
-module github.com/llamaswap-gui/llamaswap-gui
+module github.com/packstring/packstring
 
 go 1.26.0
 

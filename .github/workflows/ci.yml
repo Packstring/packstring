@@ -48,5 +48,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: llamaswap-gui-windows-amd64
+          name: packstring-windows-amd64
           path: bin/*.exe

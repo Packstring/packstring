@@ -11,8 +11,8 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
-// appName is a placeholder until the project name is chosen (docs/MVP-SPEC.md Q1).
-const appName = "llamaswap-gui"
+// appName is the display name shown in the title bar and tray.
+const appName = "Packstring"
 
 func main() {
 	app := application.New(application.Options{
@@ -30,7 +30,7 @@ func main() {
 			DisableQuitOnLastWindowClosed: true,
 		},
 		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID: "io.github.llamaswap-gui",
+			UniqueID: "io.github.packstring",
 		},
 	})
 

@@ -1,13 +1,13 @@
 [Desktop Entry]
 Version=1.0
-Name=My Product
-Comment=A llamaswap-gui application
+Name=Packstring
+Comment=Windows desktop GUI for llama-swap
 # The Exec line includes %u to pass the URL to the application
-Exec=/usr/local/bin/llamaswap-gui.exe %u
+Exec=/usr/local/bin/packstring.exe %u
 Terminal=false
 Type=Application
-Icon=llamaswap-gui.exe
+Icon=packstring.exe
 Categories=Utility;
-StartupWMClass=llamaswap-gui.exe
+StartupWMClass=packstring.exe
 
  

@@ -1,6 +1,6 @@
-# MVP Spec — Windows desktop GUI for llama-swap
+# Packstring MVP Spec — Windows desktop GUI for llama-swap
 
-> **Status:** Draft v0.1 · 2026-11-20 · Working name: **TBD** (see [Open questions](#11-open-questions))
+> **Status:** Draft v0.1 · 2026-11-20 · Name: **Packstring**
 > **Licence:** MIT · **Backend:** unmodified [llama-swap](https://github.com/mostlygeek/llama-swap) · **Platform:** Windows 10/11 x64, NVIDIA first
 
 ---
@@ -18,6 +18,13 @@ People running local LLMs on Windows machines with two GPUs have no good GUI:
 
 **Mixed vendors make it harder.** The maintainers' own machine pairs an **RX 7900 XTX (24 GB)** with an **RTX 4070 Ti SUPER (16 GB)**, and also has a Ryzen iGPU. CUDA, and therefore LM Studio's CUDA runtime, can't see the Radeon at all. Using both cards means a **Vulkan** build of llama.cpp (`--device Vulkan0,Vulkan1`), or CUDA plus an RPC server running a ROCm/HIP build on the AMD card. No existing GUI helps with this.
 
+**Two equally important ways to use two GPUs:**
+
+1. **Separate:** each GPU runs **its own models at the same time**, e.g. a chat model on the 7900 XTX and a coding model on the 4070 Ti SUPER, both loaded and answering at once, with swapping happening *per GPU*. Loading a new model on one GPU must not unload the other GPU's model.
+2. **Split:** one model too big for either card is spread across both.
+
+The same machine moves between the two (separate during the day, split for a big model in the evening). In llama-swap this means per-GPU capacity pools (or groups) that match each model's device pinning. Today that has to be kept consistent by hand.
+
 **What this app does:** treat "this model runs on GPU0+GPU1 at 60/40, keeps 1.5 GB headroom on GPU0, and may run next to model X" as **one object**. From it the app generates the `cmd`, the `env`, the capacity entries and a VRAM-fit preview together.
 
 ## 2. Goals and non-goals
@@ -29,6 +36,7 @@ People running local LLMs on Windows machines with two GPUs have no good GUI:
 | G1 | Run llama-swap on Windows without a terminal | Install, start, stop and restart from the tray; optional Windows service |
 | G2 | Edit `config.yaml` safely through forms | Every save is checked against `config-schema.json`; user comments and formatting survive; a backup is written first |
 | G3 | First-class dual-GPU placement per model | Choose devices, split mode, ratio, main GPU and headroom; see the exact generated command line before saving |
+| G3b | **Separate models per GPU, running at once** | Pin models to a GPU; a model on GPU A stays loaded while GPU B swaps; the app generates the matching per-GPU capacity pools |
 | G4 | Know whether it fits before loading | Per-GPU VRAM estimate (from gguf-parser-go) next to live free VRAM |
 | G5 | Diagnose failures | Live logs; when a model fails to start, show the actual error output plainly |
 
@@ -55,10 +63,12 @@ People running local LLMs on Windows machines with two GPUs have no good GUI:
 1. **First run.** As P1, I install the app. It finds `llama-swap.exe` (or offers to download the official release via winget or GitHub), finds or creates a `config.yaml`, detects both GPUs, and starts llama-swap. I see a green tray icon within 2 minutes, without opening a terminal.
 2. **Add a model.** I pick a `.gguf` file. The app reads its metadata (architecture, layer count, size, context length) and suggests a placement (for example "fits on GPU1 alone at 32k context"). I adjust it and save. The model appears in llama-swap with no restart, thanks to hot reload.
 3. **Split a big model.** For a 70B model I choose GPU0+GPU1, drag a ratio slider to 40/60, and set 2 GB headroom on GPU0 because it drives my monitors. Per-GPU bars show estimated use against free VRAM and turn red if it won't fit. The generated `cmd` updates live.
-4. **Make two models run together.** I mark the code model and the embedding model to run at the same time. The app updates the capacity pools (or group membership) so llama-swap won't evict one when the other loads, and warns me if their combined VRAM is more than the cards have.
-5. **See what failed.** A model shows "exited before becoming healthy". The model card shows the last 50 lines of its error output, with the likely cause highlighted (out of memory, unknown argument, file missing).
-6. **Hand edits are respected.** I add comments and a custom macro in Notepad. The app picks up the change, keeps my comments when it next saves, and never rewrites a `cmd` it doesn't manage (see §6.2).
-7. **Service mode.** As P2, I switch on "Run as Windows service" (admin prompt). llama-swap now starts at boot, and the tray app becomes a client that talks to it.
+4. **One GPU, one job (separate mode).** I pin my chat model to the 7900 XTX and my coding model to the 4070 Ti SUPER. Both stay loaded and answer at the same time. When I ask for a different chat model, only the 7900 XTX swaps; the coding model on the 4070 keeps running. The **GPU lanes** view (§7) shows one column per GPU with the models pinned there, which one is loaded now, and the VRAM left. I can drag a model from one lane to the other to move it.
+5. **Switch between separate and split.** When I load the big split model (story 3), the app shows that it will unload both lanes' models, and asks first if I've marked any as "keep loaded". When I unload it, my usual per-GPU models can come back automatically (optional).
+6. **Make two models share one GPU.** I mark the code model and the embedding model to run at the same time. The app updates the capacity pools (or group membership) so llama-swap won't evict one when the other loads, and warns me if their combined VRAM is more than the cards have.
+7. **See what failed.** A model shows "exited before becoming healthy". The model card shows the last 50 lines of its error output, with the likely cause highlighted (out of memory, unknown argument, file missing).
+8. **Hand edits are respected.** I add comments and a custom macro in Notepad. The app picks up the change, keeps my comments when it next saves, and never rewrites a `cmd` it doesn't manage (see §6.2).
+9. **Service mode.** As P2, I switch on "Run as Windows service" (admin prompt). llama-swap now starts at boot, and the tray app becomes a client that talks to it.
 
 ## 5. Architecture
 
@@ -179,6 +189,8 @@ placement:
 - `env`: none by default. Devices are chosen with `--device`, which works across backends and vendors, instead of `CUDA_VISIBLE_DEVICES`. `-mg` is the index into the `--device` list (to verify against current llama.cpp). Extra env vars pass through unchanged.
 - **Backend awareness:** the GUI reads `--list-devices` from each configured binary. The device picker therefore only offers devices that binary can actually use; for example, a CUDA build won't offer the Radeon. If the selected devices span two backends (`CUDA0` + `Vulkan1`), it warns that this needs a build containing both.
 - **Routing:** capacity entries per GPU (`gpu0`, `gpu1` in MiB = estimated use + headroom), or group membership if the config uses the group router. `coResident` turns into the matching groups or capacity rules.
+  - **Separate mode works through capacity pools.** Each GPU is a pool sized to its VRAM minus headroom. A model pinned to one GPU uses only that pool, so llama-swap evicts only models on the same GPU, and models on the other GPU keep running. A split model uses both pools, so loading it frees both GPUs. With the group router, the equivalent is one swap group per GPU, with groups non-exclusive to each other.
+  - To verify on the dev machine: that the capacity router evicts per pool exactly like this, and how llama-swap handles a request for a model whose pool is busy with another in-flight request.
 
 **UI**
 
@@ -233,7 +245,8 @@ The llama-swap binary path, config path, listen address and port, child or servi
 
 ## 7. Screens (MVP)
 
-1. **Models** (home): a list of model cards with state, GPUs and fit indicator, plus a "+ Add model" button.
+1. **GPU lanes** (home): one column per GPU, with live VRAM at the top and the models pinned to that GPU below (loaded or idle). Split models span the columns. Drag a model between lanes to re-pin it; "+ Add model" on each lane. This is the main view for separate mode.
+1b. **Models:** a flat list of model cards with state, GPUs and fit indicator, for search and bulk actions.
 2. **Model detail:** tabs for Placement, Settings, Generated (cmd/env/routing preview) and Logs.
 3. **GPUs:** live per-GPU panels.
 4. **Config:** form view with a toggle to the raw Monaco editor, and a problems panel.
@@ -271,7 +284,7 @@ None of these blocks the MVP.
 
 | # | Question | Owner | Default if unanswered |
 |---|---|---|---|
-| Q1 | **Project name.** Must not include "LM Studio"; check GitHub, winget and the domain for conflicts | Maintainer | Pick before v0.1 (SignPath ties the certificate to the product name) |
+| Q1 | ~~Project name~~ **Decided 2026-11-20: Packstring.** GitHub org/user, npm and winget names were free; .dev domain taken | Maintainer | Register the GitHub org `packstring` and a domain soon |
 | Q2 | Does LM Studio 0.4.24+ "llama.cpp argument overrides" accept `-ts` and `-ot`? | Maintainer (hands-on test) | Affects how we position the project, not its scope |
 | Q3 | Where to store GUI metadata: the model `metadata` field or a sidecar `config.gui.yaml`? | Ask mostlygeek | Sidecar file (zero schema risk) |
 | Q4 | Should the GUI write capacity pools, groups, or follow whichever router the config already uses? | Team | Follow the existing router; default new configs to `capacity` |

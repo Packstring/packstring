@@ -7,10 +7,10 @@
 		"0409": {
 			"FileVersion": "0.1.0",
 			"ProductVersion": "0.1.0",
-			"CompanyName": "My Company",
-			"FileDescription": "A llamaswap-gui application",
-			"LegalCopyright": "© 2026, My Company",
-			"ProductName": "My Product",
+			"CompanyName": "Packstring",
+			"FileDescription": "Windows desktop GUI for llama-swap",
+			"LegalCopyright": "© 2026, The Packstring contributors",
+			"ProductName": "Packstring",
 			"Comments": "This is a comment"
 		}
 	}

@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { GPUService, PlacementService } from '../bindings/github.com/llamaswap-gui/llamaswap-gui';
-  import type { GPU, Sample } from '../bindings/github.com/llamaswap-gui/llamaswap-gui/internal/gpu/models';
-  import { SplitMode } from '../bindings/github.com/llamaswap-gui/llamaswap-gui/internal/placement/models';
-  import type { Preview } from '../bindings/github.com/llamaswap-gui/llamaswap-gui/models';
+  import { GPUService, PlacementService } from '../bindings/github.com/packstring/packstring';
+  import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
+  import { SplitMode } from '../bindings/github.com/packstring/packstring/internal/placement/models';
+  import type { Preview } from '../bindings/github.com/packstring/packstring/models';
 
   // ---- GPUs ---------------------------------------------------------------
   let gpus: GPU[] = $state([]);
@@ -105,7 +105,7 @@
 
 <main>
   <header>
-    <h1>llamaswap-gui</h1>
+    <h1>Packstring</h1>
     <span class="muted">skeleton · llama-swap not connected yet</span>
   </header>
 

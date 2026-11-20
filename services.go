@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/llamaswap-gui/llamaswap-gui/internal/gpu"
-	"github.com/llamaswap-gui/llamaswap-gui/internal/placement"
+	"github.com/packstring/packstring/internal/gpu"
+	"github.com/packstring/packstring/internal/placement"
 )
 
 // GPUService exposes GPU discovery and live VRAM to the frontend.

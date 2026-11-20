@@ -5,7 +5,8 @@ The order matters: some steps unlock later ones. For the reasoning behind each c
 ## Before the repo goes public
 
 - [ ] **Hands-on test:** do LM Studio 0.4.24+ argument overrides accept `-ts` and `-ot`? Record the result (spec Q2).
-- [ ] **Choose a name** (spec Q1). Check that it's free on GitHub, winget, npm and a domain. Don't use "LM Studio" anywhere in it. Suggested tagline: *"A Windows desktop GUI for llama-swap"*.
+- [x] **Name chosen: Packstring** (2026-11-20). Free on GitHub, npm and winget; .dev domain taken.
+- [ ] **Claim the name now:** create the GitHub org `packstring` and register a domain (e.g. packstring.app or .io; confirm at a registrar).
 - [ ] **Talk to mostlygeek, written by you, not AI.** Comment on [#761](https://github.com/mostlygeek/llama-swap/issues/761) or [#590](https://github.com/mostlygeek/llama-swap/issues/590), or start a Discussion. Cover:
   - what it is: a Windows companion focused on dual-GPU placement;
   - how it should relate to his planned web config;

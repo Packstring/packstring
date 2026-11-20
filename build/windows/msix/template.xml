@@ -8,27 +8,27 @@
         AllowPromptForPassword="false">
     </Settings>
     <Installer
-        Path="llamaswap-gui.exe"
+        Path="packstring.exe"
         Arguments=""
-        InstallLocation="C:\Program Files\My Company\My Product">
+        InstallLocation="C:\Program Files\Packstring\Packstring">
     </Installer>
     <PackageInformation
-        PackageName="My Product"
-        PackageDisplayName="My Product"
-        PublisherName="CN=My Company"
-        PublisherDisplayName="My Company"
+        PackageName="Packstring"
+        PackageDisplayName="Packstring"
+        PublisherName="CN=Packstring"
+        PublisherDisplayName="Packstring"
         Version="0.1.0.0"
-        PackageDescription="A llamaswap-gui application">
+        PackageDescription="Windows desktop GUI for llama-swap">
         <Capabilities>
             <Capability Name="runFullTrust" />
             
         </Capabilities>
         <Applications>
             <Application
-                Id="com.example.llamaswapgui"
-                Description="A llamaswap-gui application"
-                DisplayName="My Product"
-                ExecutableName="llamaswap-gui.exe"
+                Id="io.github.packstring"
+                Description="Windows desktop GUI for llama-swap"
+                DisplayName="Packstring"
+                ExecutableName="packstring.exe"
                 EntryPoint="Windows.FullTrustApplication">
                 
             </Application>
@@ -41,13 +41,13 @@
         </Dependencies>
         <Properties>
             <Framework>false</Framework>
-            <DisplayName>My Product</DisplayName>
-            <PublisherDisplayName>My Company</PublisherDisplayName>
-            <Description>A llamaswap-gui application</Description>
+            <DisplayName>Packstring</DisplayName>
+            <PublisherDisplayName>Packstring</PublisherDisplayName>
+            <Description>Windows desktop GUI for llama-swap</Description>
             <Logo>Assets\AppIcon.png</Logo>
         </Properties>
     </PackageInformation>
-    <SaveLocation PackagePath="llamaswap-gui.msix" />
+    <SaveLocation PackagePath="packstring.msix" />
     <PackageIntegrity>
         <CertificatePath></CertificatePath>
     </PackageIntegrity>
