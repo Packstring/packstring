@@ -1,0 +1,117 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/packstring/packstring/internal/supervisor"
+)
+
+// Settings are the app's own preferences (not llama-swap's config.yaml).
+// Stored at %APPDATA%\Packstring\settings.json.
+type Settings struct {
+	LlamaSwapPath string `json:"llamaSwapPath"` // empty = auto-discover
+	ConfigPath    string `json:"configPath"`    // empty = %APPDATA%\Packstring\config.yaml
+	Listen        string `json:"listen"`        // empty = 127.0.0.1:8080
+	AutoStart     bool   `json:"autoStart"`     // start llama-swap when the app opens
+}
+
+func defaultSettings() Settings {
+	return Settings{AutoStart: true}
+}
+
+type settingsStore struct {
+	mu   sync.Mutex
+	path string
+	s    Settings
+}
+
+func appDataDir() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "Packstring"), nil
+}
+
+func loadSettings() (*settingsStore, error) {
+	dir, err := appDataDir()
+	if err != nil {
+		return nil, err
+	}
+	st := &settingsStore{path: filepath.Join(dir, "settings.json"), s: defaultSettings()}
+	b, err := os.ReadFile(st.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return st, nil
+	}
+	if err != nil {
+		return st, err
+	}
+	return st, json.Unmarshal(b, &st.s)
+}
+
+func (st *settingsStore) get() Settings {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.s
+}
+
+func (st *settingsStore) set(s Settings) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(st.path), 0o755); err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(s, "", "  ")
+	tmp := st.path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, st.path); err != nil {
+		return err
+	}
+	st.s = s
+	return nil
+}
+
+// starterConfig is written when the user has no config yet. It has no models,
+// so llama-swap starts and serves its UI, and models are added from Packstring.
+const starterConfig = `# llama-swap configuration, created by Packstring.
+# Edit by hand or from Packstring; comments are preserved.
+# Reference: https://github.com/mostlygeek/llama-swap/blob/main/config.example.yaml
+
+healthCheckTimeout: 300
+
+models: {}
+`
+
+// resolveConfigPath returns the config path to use, creating a starter file if needed.
+func resolveConfigPath(s Settings) (string, error) {
+	p := s.ConfigPath
+	if p == "" {
+		dir, err := appDataDir()
+		if err != nil {
+			return "", err
+		}
+		p = filepath.Join(dir, "config.yaml")
+	}
+	if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) && s.ConfigPath == "" {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(p, []byte(starterConfig), 0o644); err != nil {
+			return "", err
+		}
+	}
+	return p, nil
+}
+
+func listenOrDefault(s Settings) string {
+	if s.Listen == "" {
+		return supervisor.DefaultListen
+	}
+	return s.Listen
+}

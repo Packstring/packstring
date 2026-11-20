@@ -16,11 +16,12 @@ This app treats *"this model runs on both GPUs at 60/40, keeps 2 GB free on the 
 
 - Detects GPUs from any vendor via Windows DXGI and performance counters, with live VRAM use. iGPUs are hidden by default.
 - Placement preview: pick devices, split mode, split ratio, context and KV cache, and see the exact `llama-server` command line. Known-bad combinations are flagged.
+- **Runs llama-swap for you:** finds `llama-swap.exe` (PATH, winget, `%LOCALAPPDATA%\Programs\llama-swap`, or a path you set), creates a starter `config.yaml` in `%APPDATA%\Packstring`, and starts it with hot reload. Start/Stop/Restart from the window or the tray, and view live logs. It runs inside a Windows Job Object, so llama-swap and every model it launched shut down with Packstring, even if Packstring crashes.
 - Tray icon; closing the window keeps the app running in the tray.
 
 ## Planned for v0.1
 
-Start/stop llama-swap (tray or Windows service) · schema-validated config editor that keeps your comments · per-GPU VRAM-fit estimates (gguf-parser-go) · logs and clear errors when a model fails to load. Details: [docs/MVP-SPEC.md](docs/MVP-SPEC.md).
+Windows service mode · schema-validated config editor that keeps your comments · per-GPU VRAM-fit estimates (gguf-parser-go) · logs and clear errors when a model fails to load. Details: [docs/MVP-SPEC.md](docs/MVP-SPEC.md).
 
 ## Build from source
 
@@ -41,7 +42,7 @@ main.go, services.go     Wails app, tray, services exposed to the UI
 internal/placement       placement model → llama-server cmd/env (+ validation)
 internal/gpu             GPU discovery/telemetry (Windows DXGI + perf counters, nvidia-smi)
 internal/configstore     config.yaml load/validate/write (stub)
-internal/supervisor      run llama-swap as child process or service (stub)
+internal/supervisor      run llama-swap as a child process (Job Object, health, logs)
 internal/estimator       per-GPU VRAM estimate (stub)
 internal/flags           llama-server --help parser (stub, good first issue)
 internal/swapclient      llama-swap HTTP API client (stub)

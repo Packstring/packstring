@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import LlamaSwapPanel from './LlamaSwapPanel.svelte';
   import { GPUService, PlacementService } from '../bindings/github.com/packstring/packstring';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import { SplitMode } from '../bindings/github.com/packstring/packstring/internal/placement/models';
@@ -106,8 +107,10 @@
 <main>
   <header>
     <h1>Packstring</h1>
-    <span class="muted">skeleton · llama-swap not connected yet</span>
+    <span class="muted">early preview</span>
   </header>
+
+  <LlamaSwapPanel />
 
   <section class="panel">
     <div class="row between">

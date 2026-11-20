@@ -6,6 +6,8 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+
+	"github.com/packstring/packstring/internal/supervisor"
 )
 
 //go:embed all:frontend/dist
@@ -15,10 +17,17 @@ var assets embed.FS
 const appName = "Packstring"
 
 func main() {
+	settings, err := loadSettings()
+	if err != nil {
+		log.Printf("settings: %v (using defaults)", err)
+	}
+	sup := NewSupervisorService(settings)
+
 	app := application.New(application.Options{
 		Name:        appName,
 		Description: "Windows desktop GUI for llama-swap",
 		Services: []application.Service{
+			application.NewService(sup),
 			application.NewService(&GPUService{}),
 			application.NewService(&PlacementService{}),
 		},
@@ -37,7 +46,7 @@ func main() {
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            appName,
 		Width:            1200,
-		Height:           780,
+		Height:           820,
 		MinWidth:         900,
 		MinHeight:        600,
 		BackgroundColour: application.NewRGB(16, 17, 22),
@@ -48,19 +57,41 @@ func main() {
 		e.Cancel()
 		window.Hide()
 	})
+	show := func() { window.Show(); window.Focus() }
 
 	tray := app.SystemTray.New()
-	tray.SetTooltip(appName + " — llama-swap: not started")
 	menu := app.NewMenu()
-	menu.Add("Open").OnClick(func(*application.Context) { window.Show(); window.Focus() })
+	status := menu.Add("llama-swap: stopped").SetEnabled(false)
 	menu.AddSeparator()
-	// TODO(§6.1): Start / Stop / Restart llama-swap once internal/supervisor exists.
-	menu.Add("Start llama-swap").SetEnabled(false)
-	menu.Add("Open llama-swap UI").SetEnabled(false)
+	menu.Add("Open " + appName).OnClick(func(*application.Context) { show() })
+	start := menu.Add("Start llama-swap").OnClick(func(*application.Context) { go sup.Start() })
+	stop := menu.Add("Stop llama-swap").OnClick(func(*application.Context) { go sup.Stop() })
+	restart := menu.Add("Restart llama-swap").OnClick(func(*application.Context) { go sup.Restart() })
+	openUI := menu.Add("Open llama-swap UI").OnClick(func(*application.Context) { _ = sup.OpenLlamaSwapUI() })
 	menu.AddSeparator()
 	menu.Add("Quit").OnClick(func(*application.Context) { app.Quit() })
 	tray.SetMenu(menu)
-	tray.OnClick(func() { window.Show(); window.Focus() })
+	tray.OnClick(show)
+
+	update := func(info SupervisorInfo) {
+		st := info.State
+		status.SetLabel("llama-swap: " + string(st))
+		start.SetEnabled(info.Binary != "" && (st == supervisor.Stopped || st == supervisor.Crashed))
+		stop.SetEnabled(st == supervisor.Running || st == supervisor.Starting)
+		restart.SetEnabled(st == supervisor.Running)
+		openUI.SetEnabled(st == supervisor.Running)
+		menu.Update()
+		tip := appName + " — llama-swap " + string(st)
+		if info.Error != "" && st != supervisor.Running {
+			tip += ": " + info.Error
+		}
+		if len(tip) > 120 { // Windows tray tooltips are short
+			tip = tip[:117] + "..."
+		}
+		tray.SetTooltip(tip)
+	}
+	sup.onChange = update
+	update(sup.Info())
 
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

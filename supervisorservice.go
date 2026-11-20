@@ -1,0 +1,186 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"sync"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"github.com/packstring/packstring/internal/supervisor"
+)
+
+// StatusEvent is emitted whenever llama-swap's state changes.
+const StatusEvent = "supervisor:status"
+
+func init() {
+	application.RegisterEvent[SupervisorInfo](StatusEvent)
+}
+
+// SupervisorInfo is what the UI shows about llama-swap.
+type SupervisorInfo struct {
+	supervisor.Status
+	Binary  string `json:"binary"`  // resolved llama-swap path ("" if not found)
+	Version string `json:"version"` // llama-swap -version
+	Config  string `json:"config"`  // config.yaml in use
+}
+
+// SupervisorService runs llama-swap and exposes control to the UI and tray.
+type SupervisorService struct {
+	settings *settingsStore
+	onChange func(SupervisorInfo) // tray updates; set by main
+
+	mu      sync.Mutex
+	sup     *supervisor.Supervisor
+	binary  string
+	version string
+	config  string
+	lastErr string
+}
+
+func NewSupervisorService(st *settingsStore) *SupervisorService {
+	s := &SupervisorService{settings: st}
+	s.rebuild()
+	return s
+}
+
+// ServiceStartup auto-starts llama-swap if enabled.
+func (s *SupervisorService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	if s.settings.get().AutoStart && s.info().Binary != "" {
+		go func() { _ = s.Start() }()
+	}
+	return nil
+}
+
+// ServiceShutdown stops llama-swap when the app quits. (If the app is killed
+// instead, the Job Object still takes llama-swap and its children down.)
+func (s *SupervisorService) ServiceShutdown() error {
+	s.mu.Lock()
+	sup := s.sup
+	s.mu.Unlock()
+	if sup != nil {
+		return sup.Stop(context.Background())
+	}
+	return nil
+}
+
+// rebuild re-resolves binary/config from settings and creates a fresh supervisor.
+func (s *SupervisorService) rebuild() {
+	set := s.settings.get()
+	binary, derr := supervisor.Discover(set.LlamaSwapPath)
+	config, cerr := resolveConfigPath(set)
+
+	s.mu.Lock()
+	s.binary, s.config, s.version, s.lastErr = "", config, "", ""
+	switch {
+	case derr != nil:
+		s.lastErr = "llama-swap not found: install it (winget install llama-swap) or set its path in Settings"
+		if !errors.Is(derr, supervisor.ErrNotFound) {
+			s.lastErr = "llama-swap path: " + derr.Error()
+		}
+	case cerr != nil:
+		s.lastErr = "config: " + cerr.Error()
+	default:
+		s.binary = binary
+	}
+	sup := supervisor.New(supervisor.Options{
+		Binary:      s.binary,
+		Config:      config,
+		Listen:      listenOrDefault(set),
+		WatchConfig: true,
+	})
+	sup.OnChange(func(supervisor.Status) { s.emit() })
+	s.sup = sup
+	s.mu.Unlock()
+
+	if binary != "" && derr == nil {
+		if v, err := supervisor.Version(binary); err == nil {
+			s.mu.Lock()
+			s.version = v
+			s.mu.Unlock()
+		}
+	}
+	s.emit()
+}
+
+func (s *SupervisorService) info() SupervisorInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.sup.Status()
+	if st.State == supervisor.Stopped && st.Error == "" && s.lastErr != "" {
+		st.Error = s.lastErr
+	}
+	return SupervisorInfo{Status: st, Binary: s.binary, Version: s.version, Config: s.config}
+}
+
+func (s *SupervisorService) emit() {
+	info := s.info()
+	if app := application.Get(); app != nil {
+		app.Event.Emit(StatusEvent, info)
+	}
+	if s.onChange != nil {
+		s.onChange(info)
+	}
+}
+
+// Info returns the current llama-swap status.
+func (s *SupervisorService) Info() SupervisorInfo { return s.info() }
+
+// Start launches llama-swap.
+func (s *SupervisorService) Start() error {
+	s.mu.Lock()
+	sup, binary, lastErr := s.sup, s.binary, s.lastErr
+	s.mu.Unlock()
+	if binary == "" {
+		return errors.New(lastErr)
+	}
+	return sup.Start(context.Background())
+}
+
+// Stop stops llama-swap and every model it started.
+func (s *SupervisorService) Stop() error {
+	s.mu.Lock()
+	sup := s.sup
+	s.mu.Unlock()
+	return sup.Stop(context.Background())
+}
+
+// Restart stops and starts llama-swap.
+func (s *SupervisorService) Restart() error {
+	if err := s.Stop(); err != nil {
+		return err
+	}
+	return s.Start()
+}
+
+// Logs returns the last n lines of llama-swap output.
+func (s *SupervisorService) Logs(n int) []string {
+	s.mu.Lock()
+	sup := s.sup
+	s.mu.Unlock()
+	return sup.Logs(n)
+}
+
+// GetSettings returns the app settings.
+func (s *SupervisorService) GetSettings() Settings { return s.settings.get() }
+
+// SaveSettings stores settings and applies them (restarting llama-swap if it was running).
+func (s *SupervisorService) SaveSettings(set Settings) error {
+	wasRunning := s.info().State == supervisor.Running
+	if err := s.Stop(); err != nil {
+		return err
+	}
+	if err := s.settings.set(set); err != nil {
+		return err
+	}
+	s.rebuild()
+	if wasRunning {
+		return s.Start()
+	}
+	return nil
+}
+
+// OpenLlamaSwapUI opens llama-swap's own web UI in the browser.
+func (s *SupervisorService) OpenLlamaSwapUI() error {
+	return application.Get().Browser.OpenURL(s.info().URL + "/ui")
+}
