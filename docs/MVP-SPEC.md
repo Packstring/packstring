@@ -188,6 +188,11 @@ placement:
 - `cmd`: `<binary> --port ${PORT} -m <model> --device Vulkan0,Vulkan1 -ngl 999 -sm layer -ts 60,40 -mg 0 -c 32768 -ctk q8_0 -ctv q8_0 -fa auto --jinja`
 - `env`: none by default. Devices are chosen with `--device`, which works across backends and vendors, instead of `CUDA_VISIBLE_DEVICES`. `-mg` is the index into the `--device` list (to verify against current llama.cpp). Extra env vars pass through unchanged.
 - **Backend awareness:** the GUI reads `--list-devices` from each configured binary. The device picker therefore only offers devices that binary can actually use; for example, a CUDA build won't offer the Radeon. If the selected devices span two backends (`CUDA0` + `Vulkan1`), it warns that this needs a build containing both.
+- **Backend per GPU (separate mode).** Each model is its own `llama-server` process, so models on different GPUs can use different builds at the same time, e.g. the **CUDA build for 4070 models** and the **Vulkan or ROCm/HIP build for 7900 XTX models**.
+  - Settings keep a **backends registry**: named llama.cpp builds (path, backend type, version, and the devices it reports via `--list-devices`).
+  - Each GPU lane has a **default backend**. A new model pinned to that lane uses it unless overridden.
+  - **Always emit `--device`**, even for single-GPU models. A Vulkan build sees every GPU (both discrete cards and the iGPU), so without pinning an AMD-lane model could spill onto the NVIDIA card.
+  - Split models need one build that sees all their devices: Vulkan for NVIDIA + AMD, or CUDA + RPC (Q9). The placement panel offers only the builds that qualify.
 - **Routing:** capacity entries per GPU (`gpu0`, `gpu1` in MiB = estimated use + headroom), or group membership if the config uses the group router. `coResident` turns into the matching groups or capacity rules.
   - **Separate mode works through capacity pools.** Each GPU is a pool sized to its VRAM minus headroom. A model pinned to one GPU uses only that pool, so llama-swap evicts only models on the same GPU, and models on the other GPU keep running. A split model uses both pools, so loading it frees both GPUs. With the group router, the equivalent is one swap group per GPU, with groups non-exclusive to each other.
   - To verify on the dev machine: that the capacity router evicts per pool exactly like this, and how llama-swap handles a request for a model whose pool is busy with another in-flight request.
@@ -292,7 +297,8 @@ None of these blocks the MVP.
 | Q6 | Can the display GPU be detected reliably on Windows (DXGI adapter used by the desktop)? | Spike | Ask the user on first run |
 | Q7 | Minimum supported llama-swap version | Team | The latest release at v0.1 time, then N-10 releases |
 | Q8 | How should it relate to llama-dash (shared schema/YAML library?) | Talk to ndom91 | Stay separate and link to each other |
-| Q9 | **Mixed NVIDIA + AMD strategy:** a single Vulkan build for both cards, or CUDA on the 4070 plus `rpc-server` (ROCm/HIP build) on the 7900 XTX? | Benchmark on the maintainers' machine | Vulkan (one process, simplest); offer RPC later |
+| Q9 | **Mixed NVIDIA + AMD strategy *for split models*:** a single Vulkan build for both cards, or CUDA on the 4070 plus `rpc-server` (ROCm/HIP build) on the 7900 XTX? (Separate mode is settled: CUDA build for the 4070, Vulkan or HIP for the 7900 XTX.) | Benchmark on the maintainers' machine | Vulkan (one process, simplest); offer RPC later |
+| Q11 | For 7900 XTX-only models, which build is the default: Vulkan or ROCm/HIP? | Benchmark (prompt processing and generation speed) | Vulkan until benchmarked |
 | Q10 | Does LM Studio's **Vulkan** runtime already split across both cards on this machine? | Maintainer (hands-on test) | Affects how we position the project, not its scope |
 
 ## 12. Risks
