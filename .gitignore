@@ -1,0 +1,32 @@
+# Build output
+build/bin/
+bin/
+dist/
+frontend/dist/
+frontend/node_modules/
+frontend/bindings/
+
+# Go
+*.exe
+*.test
+*.out
+
+# Local
+.env
+*.local.yaml
+config.yaml.bak-*
+
+# Research scratch (not part of the public repo)
+research_notes/
+reports/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Wails / Task
+.task/
+.wails/
+*.syso

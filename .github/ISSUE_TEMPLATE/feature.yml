@@ -1,0 +1,18 @@
+name: Feature request
+description: Describe a problem first, then a proposal
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: What problem are you trying to solve? }
+    validations: { required: true }
+  - type: textarea
+    id: proposal
+    attributes: { label: Proposed solution }
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: I've read docs/MVP-SPEC.md §2 (goals and non-goals)
+          required: true

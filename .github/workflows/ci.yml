@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails CLI and Task
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          go install github.com/go-task/task/v3/cmd/task@latest
+
+      - name: Go vet and test
+        run: |
+          go vet ./internal/...
+          go test ./internal/... -v
+
+      - name: Generate bindings
+        run: wails3 generate bindings -ts -i -clean=true
+
+      - name: Frontend check
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run check
+
+      - name: Build app
+        run: wails3 build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: llamaswap-gui-windows-amd64
+          path: bin/*.exe

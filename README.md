@@ -1,0 +1,58 @@
+# llamaswap-gui *(working name)*
+
+**A Windows desktop GUI for [llama-swap](https://github.com/mostlygeek/llama-swap), built for machines with more than one GPU, including mixed NVIDIA + AMD.**
+
+> Status: **early skeleton**. Not usable yet. See [docs/MVP-SPEC.md](docs/MVP-SPEC.md) for what we're building.
+>
+> Not affiliated with llama-swap, llama.cpp or LM Studio.
+
+## Why
+
+llama-swap is a great model-swapping proxy, but it is configured by hand-editing YAML. On a machine with two GPUs, where each model runs lives in free-text command lines (`--device`, `-ts`, `-sm`, `CUDA_VISIBLE_DEVICES`), and the rules for which models may run together live somewhere else. LM Studio's GUI is easy to use, but on multi-GPU machines it offers only "split evenly" or "priority order". With its CUDA runtime it can't see an AMD card at all.
+
+This app treats *"this model runs on both GPUs at 60/40, keeps 2 GB free on the display GPU, and may run next to my embedding model"* as **one thing you edit**. It generates the llama-swap config for you and shows whether the model will fit before you load it.
+
+## What works today
+
+- Detects GPUs from any vendor via Windows DXGI and performance counters, with live VRAM use. iGPUs are hidden by default.
+- Placement preview: pick devices, split mode, split ratio, context and KV cache, and see the exact `llama-server` command line. Known-bad combinations are flagged.
+- Tray icon; closing the window keeps the app running in the tray.
+
+## Planned for v0.1
+
+Start/stop llama-swap (tray or Windows service) · schema-validated config editor that keeps your comments · per-GPU VRAM-fit estimates (gguf-parser-go) · logs and clear errors when a model fails to load. Details: [docs/MVP-SPEC.md](docs/MVP-SPEC.md).
+
+## Build from source
+
+Requirements: Windows 10/11, Go 1.26+, Node 22+.
+
+```powershell
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+go install github.com/go-task/task/v3/cmd/task@latest
+wails3 dev       # run with hot reload
+wails3 build     # produces bin\llamaswap-gui.exe
+go test ./internal/...
+```
+
+## Layout
+
+```
+main.go, services.go     Wails app, tray, services exposed to the UI
+internal/placement       placement model → llama-server cmd/env (+ validation)
+internal/gpu             GPU discovery/telemetry (Windows DXGI + perf counters, nvidia-smi)
+internal/configstore     config.yaml load/validate/write (stub)
+internal/supervisor      run llama-swap as child process or service (stub)
+internal/estimator       per-GPU VRAM estimate (stub)
+internal/flags           llama-server --help parser (stub, good first issue)
+internal/swapclient      llama-swap HTTP API client (stub)
+frontend/                Svelte 5 + TypeScript UI
+docs/                    spec and repo setup checklist
+```
+
+## Contributing
+
+Please read [CONTRIBUTING.md](CONTRIBUTING.md) first. In short: open an issue before a PR, sign off your commits (`git commit -s`), and write your own issue and PR text (AI-assisted code is fine).
+
+## Licence
+
+[MIT](LICENSE)

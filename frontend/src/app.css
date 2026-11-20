@@ -1,0 +1,50 @@
+@font-face {
+  font-family: 'Inter';
+  src: url('/Inter-Medium.ttf') format('truetype');
+  font-weight: 500;
+}
+
+:root {
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --text: #16181d;
+  --muted: #5d6470;
+  --border: #dde1e7;
+  --accent: #2f6fde;
+  --ok: #1f9d55;
+  --warn: #c98a04;
+  --err: #d23f3f;
+  --amd: #d8432f;
+  --nvidia: #5f9e1a;
+  --code-bg: #eef1f5;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101116;
+    --panel: #181a21;
+    --text: #e7e9ee;
+    --muted: #9aa1ad;
+    --border: #2a2e38;
+    --accent: #5b93f5;
+    --ok: #3ccf7e;
+    --warn: #f0b429;
+    --err: #f06b6b;
+    --code-bg: #0c0d11;
+    color-scheme: dark;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 500 14px/1.45 'Inter', system-ui, sans-serif;
+}
+
+h1, h2, h3 { margin: 0; font-weight: 600; }
+code, pre { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; }
+input, select, button { font: inherit; color: inherit; }

@@ -1,0 +1,29 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug, needs-repro]
+body:
+  - type: textarea
+    id: what
+    attributes: { label: What happened, and what did you expect? }
+    validations: { required: true }
+  - type: textarea
+    id: gpus
+    attributes:
+      label: GPUs and driver
+      description: Output of `nvidia-smi --query-gpu=index,name,memory.total,driver_version --format=csv`
+      render: text
+    validations: { required: true }
+  - type: input
+    id: windows
+    attributes: { label: Windows version/build }
+    validations: { required: true }
+  - type: input
+    id: versions
+    attributes: { label: App version and llama-swap version }
+    validations: { required: true }
+  - type: textarea
+    id: config
+    attributes: { label: Relevant config.yaml snippet, render: yaml }
+  - type: textarea
+    id: logs
+    attributes: { label: Logs, render: text }

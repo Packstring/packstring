@@ -1,0 +1,296 @@
+# MVP Spec — Windows desktop GUI for llama-swap
+
+> **Status:** Draft v0.1 · 2026-11-20 · Working name: **TBD** (see [Open questions](#11-open-questions))
+> **Licence:** MIT · **Backend:** unmodified [llama-swap](https://github.com/mostlygeek/llama-swap) · **Platform:** Windows 10/11 x64, NVIDIA first
+
+---
+
+## 1. Problem
+
+People running local LLMs on Windows machines with two GPUs have no good GUI:
+
+- **LM Studio** is easy to use, but its multi-GPU options are limited to "split evenly", "priority order" or tensor parallelism. It has no split ratio, no headroom reserve and no deliberate placement of MoE experts, and users report dual-GPU load failures.
+- **llama-swap** has the power (mixed backends, groups/matrix/capacity routing, TTLs, hot reload), but setting it up means hand-editing YAML. Today GPU placement lives in two unrelated places:
+  1. free text inside each model's `cmd`/`env` (`CUDA_VISIBLE_DEVICES`, `-ts`, `-sm`, `-mg`);
+  2. the routing rules that say which models may run together (`groups`, `matrix` or capacity pools).
+
+  Nothing keeps these two in step. Users describe maintaining them as "daunting" ([#1004](https://github.com/mostlygeek/llama-swap/issues/1004)) and "a headache" ([#1117](https://github.com/mostlygeek/llama-swap/issues/1117)), and the maintainer confirms GPU allocation is just the hard-coded `CUDA_VISIBLE_DEVICES` value ([#1331](https://github.com/mostlygeek/llama-swap/issues/1331)).
+
+**Mixed vendors make it harder.** The maintainers' own machine pairs an **RX 7900 XTX (24 GB)** with an **RTX 4070 Ti SUPER (16 GB)**, and also has a Ryzen iGPU. CUDA, and therefore LM Studio's CUDA runtime, can't see the Radeon at all. Using both cards means a **Vulkan** build of llama.cpp (`--device Vulkan0,Vulkan1`), or CUDA plus an RPC server running a ROCm/HIP build on the AMD card. No existing GUI helps with this.
+
+**What this app does:** treat "this model runs on GPU0+GPU1 at 60/40, keeps 1.5 GB headroom on GPU0, and may run next to model X" as **one object**. From it the app generates the `cmd`, the `env`, the capacity entries and a VRAM-fit preview together.
+
+## 2. Goals and non-goals
+
+### Goals (MVP)
+
+| # | Goal | How we'll know |
+|---|---|---|
+| G1 | Run llama-swap on Windows without a terminal | Install, start, stop and restart from the tray; optional Windows service |
+| G2 | Edit `config.yaml` safely through forms | Every save is checked against `config-schema.json`; user comments and formatting survive; a backup is written first |
+| G3 | First-class dual-GPU placement per model | Choose devices, split mode, ratio, main GPU and headroom; see the exact generated command line before saving |
+| G4 | Know whether it fits before loading | Per-GPU VRAM estimate (from gguf-parser-go) next to live free VRAM |
+| G5 | Diagnose failures | Live logs; when a model fails to start, show the actual error output plainly |
+
+### Non-goals (MVP), with where users get each instead
+
+| Not in MVP | Instead |
+|---|---|
+| Chat / playground | Link to llama-swap's `/ui` playground |
+| Hugging Face model download | llama.cpp web UI, or a manual path; planned for v0.3 |
+| Benchmarking / automatic split tuning | Help wanted, after MVP |
+| Building or managing llama.cpp versions | The user points at their own `llama-server.exe` |
+| Vendor-specific extras (AMD ADLX/ROCm telemetry, Intel) | MVP covers NVIDIA **and AMD** through vendor-neutral Windows APIs (§6.4); richer per-vendor stats are help wanted |
+| macOS / Linux | Not blocked, but untested; llama-dash already covers servers |
+| Forking or patching llama-swap | Never; any upstream need goes through an issue |
+
+## 3. Users
+
+- **P1, the dual-GPU enthusiast (main user):** Windows 11 with two discrete GPUs, possibly **from different vendors** (e.g. RX 7900 XTX + RTX 4070 Ti SUPER) and of different sizes, plus perhaps an iGPU. One card drives the desktop. Has run llama.cpp from the command line at least once and wants LM Studio's ease plus full control.
+- **P2, the small-team operator:** runs llama-swap on a shared Windows workstation as a service so others can call the OpenAI-compatible endpoint. Cares about service mode, restart reliability and logs.
+- **P3, the contributor:** wants to add a GPU vendor, a settings field or a backend template without understanding the whole app.
+
+## 4. Key user stories (MVP)
+
+1. **First run.** As P1, I install the app. It finds `llama-swap.exe` (or offers to download the official release via winget or GitHub), finds or creates a `config.yaml`, detects both GPUs, and starts llama-swap. I see a green tray icon within 2 minutes, without opening a terminal.
+2. **Add a model.** I pick a `.gguf` file. The app reads its metadata (architecture, layer count, size, context length) and suggests a placement (for example "fits on GPU1 alone at 32k context"). I adjust it and save. The model appears in llama-swap with no restart, thanks to hot reload.
+3. **Split a big model.** For a 70B model I choose GPU0+GPU1, drag a ratio slider to 40/60, and set 2 GB headroom on GPU0 because it drives my monitors. Per-GPU bars show estimated use against free VRAM and turn red if it won't fit. The generated `cmd` updates live.
+4. **Make two models run together.** I mark the code model and the embedding model to run at the same time. The app updates the capacity pools (or group membership) so llama-swap won't evict one when the other loads, and warns me if their combined VRAM is more than the cards have.
+5. **See what failed.** A model shows "exited before becoming healthy". The model card shows the last 50 lines of its error output, with the likely cause highlighted (out of memory, unknown argument, file missing).
+6. **Hand edits are respected.** I add comments and a custom macro in Notepad. The app picks up the change, keeps my comments when it next saves, and never rewrites a `cmd` it doesn't manage (see §6.2).
+7. **Service mode.** As P2, I switch on "Run as Windows service" (admin prompt). llama-swap now starts at boot, and the tray app becomes a client that talks to it.
+
+## 5. Architecture
+
+```
+┌─────────────────────────── Desktop app (Wails v3, Go) ────────────────────────────┐
+│  Svelte 5 + Tailwind 4 frontend (WebView2)                                        │
+│   ├─ Models list / model detail / placement panel                                 │
+│   ├─ Config editor (forms + Monaco raw YAML, schema-aware)                        │
+│   ├─ GPUs view (live VRAM)          ├─ Logs view          ├─ Settings             │
+│  ─────────────────────────────── Wails bindings ───────────────────────────────── │
+│  Go backend                                                                       │
+│   ├─ supervisor   : start/stop llama-swap child, or control the Windows service   │
+│   ├─ configstore  : load / validate / comment-preserving write / backup / watch   │
+│   ├─ placement    : placement model → cmd/env/capacities generator + parser       │
+│   ├─ estimator    : gguf-parser-go per-GPU VRAM estimate                          │
+│   ├─ gpu          : DXGI + perf counters (any vendor); nvidia-smi extras          │
+│   ├─ flags        : llama-server flag catalogue (parsed from --help per binary)   │
+│   └─ swapclient   : llama-swap HTTP API (/running, /api/events, /logs, /metrics)  │
+│  System tray (Wails v3 systray) · single-instance lock · auto-start option        │
+└───────────────────────────────────────────────────────────────────────────────────┘
+          │ child process or Windows service            │ HTTP :8080 (configurable)
+          ▼                                             ▼
+   llama-swap.exe (unmodified) ──spawns──► llama-server.exe / other backends
+          ▲
+          └── reads config.yaml (hot reload on change)
+```
+
+**Principles**
+
+- **llama-swap stays the source of truth.** The app writes `config.yaml` and relies on llama-swap's own hot reload. It never sends requests to models itself, except for health checks.
+- **No upstream changes needed.** Everything works against the latest llama-swap release. Nice-to-haves become upstream issues (§10).
+- **Driven by the schema.** Validation and forms come from llama-swap's `config-schema.json`, vendored and pinned to the supported llama-swap version, so new upstream fields work without hand-coding.
+- **Windows-native.** Tray, installer, service, WebView2. Nothing here needs WSL or Docker.
+
+### Stack decisions
+
+| Area | Choice | Reason / alternative |
+|---|---|---|
+| Shell | Wails v3 (stable since 2026-10-26) | Go, the same language as llama-swap; tray and multi-window built in. Alternative: Tauri (would add Rust) |
+| UI | Svelte 5 + Tailwind 4 | Matches llama-swap `/ui`, so components can move either way. Alternative: React (bigger contributor pool) |
+| YAML (Go) | `goccy/go-yaml` (AST, comment-preserving) | Go side owns writes; frontend sends structured edits |
+| Raw editor | Monaco + `monaco-yaml` | Schema-aware completion and error markers |
+| Schema validation | `google/jsonschema-go` (same as upstream) or `santhosh-tekuri/jsonschema` | Same behaviour as llama-swap |
+| VRAM estimate | `gpustack/gguf-parser-go` | Estimates each GPU under `--tensor-split`. Note: use `-ngl -2` for all layers (v0.28.2+) |
+| GPU telemetry | DXGI adapter list + Windows "GPU Adapter Memory" perf counters, joined by adapter LUID; `nvidia-smi` for NVIDIA extras | Works the same for AMD and NVIDIA; NVIDIA's go-nvml is Linux-only |
+| Device mapping | `llama-server --list-devices` | Maps physical cards to llama.cpp device names (`Vulkan0`, `CUDA0`, `ROCm0`) |
+| Service | `kardianos/service` | Pure Go, Zlib licence. Alternative: WinSW |
+| Installer | Inno Setup or NSIS (Wails supports NSIS) | Must include an uninstaller (SignPath requirement) |
+
+## 6. Feature specs
+
+### 6.1 Supervisor (G1)
+
+- **Discover the binary:** the path from settings, then `PATH`, then winget's install location, then the app's own `bin\`. Show the version (`llama-swap --version`) and warn if it is older than the supported minimum.
+- **Child-process mode (default):** start llama-swap with `--config <path> --listen 127.0.0.1:<port> --watch-config`. Flag names are unverified; check them against the current release's `--help` before coding. Use a Windows Job Object so llama-swap and every backend it spawned are killed when the app exits; this avoids leftover processes, a known problem on Windows.
+- **Service mode:** install, uninstall, start and stop through `kardianos/service` (needs admin rights, so prompt for elevation). The tray app then only talks to llama-swap over HTTP.
+- **Health:** poll `/health` (or the equivalent) every 2 s. The tray icon colour shows the state: grey = stopped, amber = starting or reloading, green = healthy, red = crashed. On crash, offer "Show log" and "Restart".
+- **Ports:** detect a conflict before starting and suggest a free port.
+- **Acceptance:** cold start to healthy takes ≤ 5 s, excluding model load. Closing the app in child mode leaves no `llama-swap.exe` or `llama-server.exe` running.
+
+### 6.2 Config store and editor (G2)
+
+**Loading**
+
+- Parse `config.yaml` into an AST (keeping comments) plus a typed view.
+- Validate against the pinned `config-schema.json`, and show errors in the problems panel with line numbers.
+- Watch the file. If it changes on disk while there are unsaved edits, offer three choices: reload, merge, or keep mine.
+
+**Saving**
+
+1. Apply edits to the AST. Never re-serialise from the typed struct, so comments, key order and anchors survive.
+2. Validate. Refuse to write an invalid config, unless "save anyway" is chosen from the raw editor.
+3. Write a backup to `config.yaml.bak-<timestamp>` and keep the last 10.
+4. Write atomically (temp file, then rename).
+5. llama-swap's file watcher hot-reloads. Confirm the reload through `/api/events` or by polling `/running`.
+
+**Managed vs unmanaged models (critical for respecting hand edits)**
+
+- A model is **managed** if the GUI generated its `cmd`. The marker is stored in the model's `metadata` field if the schema allows one, otherwise in a sidecar file `config.gui.yaml` (see open question Q3).
+- Managed models are edited through forms; the `cmd` is regenerated from the placement plus settings.
+- Unmanaged models can only be edited in the raw editor, which is still schema-checked. An **"Adopt"** action parses the existing `cmd` into the form, shows a diff, and on confirmation switches the model to managed.
+- The GUI **never** silently rewrites an unmanaged `cmd`.
+
+**Form coverage for MVP**
+
+- Global settings: `healthCheckTimeout`, `logLevel`, `startPort`, `globalTTL`, `macros`.
+- Model fields: `cmd`, `env`, `proxy`, `ttl`, `aliases`, `checkEndpoint`, `unlisted`, `useModelName`.
+- Routing: `groups` (swap/exclusive/persistent) and capacity pools. The `matrix` router, `profiles`, `peers` and `hooks` stay raw-editor-only for MVP.
+
+**Acceptance:** opening and saving any of llama-swap's `config.example.yaml` files with no edits produces a byte-identical file.
+
+### 6.3 Placement panel (G3, G4) — the core feature
+
+**The placement model, one per managed model:**
+
+```yaml
+placement:
+  backend: llama-server            # MVP: llama-server only; others raw
+  binary: C:\llama.cpp\b11337-vulkan\llama-server.exe
+  model: D:\models\Qwen3-72B-Q4_K_M.gguf
+  devices: [Vulkan0, Vulkan1]      # llama.cpp device names from --list-devices, ordered
+  splitMode: layer                 # none | layer | row | tensor
+  tensorSplit: [60, 40]            # only when >1 device (24 GB XTX : 16 GB 4070 Ti S)
+  mainDevice: Vulkan0
+  headroomMiB: { Vulkan0: 2048, Vulkan1: 512 } # reserve per GPU (display GPU needs more)
+  gpuLayers: all                   # all | N
+  ctx: 32768
+  kvCache: { k: q8_0, v: q8_0 }
+  flashAttn: auto
+  overrideTensor: []               # -ot rules (MoE expert placement)
+  extraArgs: "--jinja"             # free text, appended verbatim
+  coResident: [nomic-embed]        # models allowed to run alongside
+```
+
+**What it generates (shown live, read-only, with a copy button):**
+
+- `cmd`: `<binary> --port ${PORT} -m <model> --device Vulkan0,Vulkan1 -ngl 999 -sm layer -ts 60,40 -mg 0 -c 32768 -ctk q8_0 -ctv q8_0 -fa auto --jinja`
+- `env`: none by default. Devices are chosen with `--device`, which works across backends and vendors, instead of `CUDA_VISIBLE_DEVICES`. `-mg` is the index into the `--device` list (to verify against current llama.cpp). Extra env vars pass through unchanged.
+- **Backend awareness:** the GUI reads `--list-devices` from each configured binary. The device picker therefore only offers devices that binary can actually use; for example, a CUDA build won't offer the Radeon. If the selected devices span two backends (`CUDA0` + `Vulkan1`), it warns that this needs a build containing both.
+- **Routing:** capacity entries per GPU (`gpu0`, `gpu1` in MiB = estimated use + headroom), or group membership if the config uses the group router. `coResident` turns into the matching groups or capacity rules.
+
+**UI**
+
+- A device picker showing each GPU's name, total VRAM, VRAM used by other processes (live), and which card drives the display (if detectable).
+- A ratio slider that appears when two or more devices are selected; ratios always add up to 100.
+- **Per-GPU fit bars:** estimate (weights + KV + compute buffer) + headroom against free VRAM, coloured green, amber (< 10 % spare) or red (won't fit). A "Suggest" button picks the split ratio that balances the spare VRAM on both cards.
+- Context slider that recalculates the KV estimate live.
+
+**Validation rules (warnings, errors, and where each comes from)**
+
+| Rule | Level | Source |
+|---|---|---|
+| `splitMode: tensor` with a quantized KV cache | Error | llama.cpp multi-gpu.md |
+| `splitMode: tensor` with auto-fit | Error | llama.cpp multi-gpu.md |
+| `tensorSplit` length ≠ number of devices | Error | — |
+| Estimate + headroom > free VRAM on any GPU | Error (override allowed) | estimator |
+| Split across GPUs when the model fits on one | Info ("one GPU is often faster") | llama.cpp multi-gpu.md |
+| `mainGpu` not in `devices` | Error | — |
+| Flag not in this binary's `--help` | Warning | flags catalogue |
+| Co-resident models exceed total VRAM | Error | estimator |
+
+**Acceptance**
+
+- On the maintainers' mixed machine (RX 7900 XTX + RTX 4070 Ti SUPER, Vulkan build), a model too large for either card alone, placed at 60/40, loads successfully. Actual per-GPU VRAM after load (from the Windows counters) is within ±15 % of the estimate. The same test also passes on an all-NVIDIA dual-GPU machine with a CUDA build.
+- The generated `cmd` runs identically when pasted into a terminal.
+
+### 6.4 GPUs view (G4)
+
+- Polls every 1–2 s. Per GPU: name, vendor, total/used/free VRAM; utilisation, temperature and power where the vendor provides them. VRAM used by llama-swap models and by other processes is shown separately (by matching process IDs via the "GPU Process Memory" counters).
+- **Provider interface:** `type Provider interface { Name() string; List() ([]GPU, error); Sample() ([]Sample, error) }`.
+  - MVP `windows` provider (any vendor): DXGI `EnumAdapters1`/`QueryVideoMemoryInfo` for the adapter list and budgets, plus `\GPU Adapter Memory(*)\Dedicated Usage` counters, joined by adapter LUID.
+  - MVP `nvidia` provider: `nvidia-smi` for utilisation, temperature and power.
+  - Help wanted: an `amd` provider (ADLX) for AMD utilisation, temperature and power.
+- **iGPUs** (e.g. Ryzen "AMD Radeon(TM) Graphics") are detected and hidden from placement by default, with a toggle to show them.
+- **Mapping to llama.cpp:** match `--list-devices` entries to physical adapters by name and VRAM size. If there is any doubt, ask the user once and remember the answer.
+
+### 6.5 Models list and logs (G5)
+
+- **Model list:** shows each model's state (from `/running` and `/api/events`: stopped, starting, ready, stopping or failed), its GPUs, ttl, and Load and Unload buttons. Load sends a minimal request through `/upstream/{model}` (llama-swap has no explicit load endpoint).
+- **Logs:** a live stream from `/logs/stream` (proxy) and the per-model upstream logs, with filtering and a pause button.
+- **Failure card:** when a model goes to failed, show the last 50 lines of its log, with simple pattern matches for `out of memory`, `unknown argument`, `failed to load model` and `No such file`, each with a short suggested fix.
+
+### 6.6 Flags catalogue
+
+- For each configured `llama-server.exe`, run `--help` once and cache the result, keyed by binary hash. Parse it into `{flag, aliases, envVar, type, default, description}`.
+- Use it for flag autocomplete in "extra args" and the "flag not supported" warning. This keeps the GUI correct as llama.cpp adds flags, without needing a new app release.
+- The parser lives in its own package with golden-file tests against saved `--help` outputs. This is a good first contribution area.
+
+### 6.7 Settings
+
+The llama-swap binary path, config path, listen address and port, child or service mode, start with Windows, theme, and default model folders (scanned for `.gguf` files).
+
+## 7. Screens (MVP)
+
+1. **Models** (home): a list of model cards with state, GPUs and fit indicator, plus a "+ Add model" button.
+2. **Model detail:** tabs for Placement, Settings, Generated (cmd/env/routing preview) and Logs.
+3. **GPUs:** live per-GPU panels.
+4. **Config:** form view with a toggle to the raw Monaco editor, and a problems panel.
+5. **Logs:** proxy and upstream logs.
+6. **Settings.**
+7. **Tray menu:** status · Open · Start/Stop/Restart llama-swap · Open llama-swap UI (`/ui`) · Quit.
+
+## 8. Quality bar
+
+- **Tests:** unit tests for `placement` (generate ↔ parse round-trip), `configstore` (byte-identical round-trip for upstream example configs), `flags` (golden files) and `estimator` (against recorded nvidia-smi values).
+- **CI:** GitHub Actions on `windows-latest`: lint, test and build the installer on every PR. On a tag: build, publish a release draft, then update winget.
+- **Telemetry:** none. The app makes no outbound network calls except the opt-in "check for updates" and "download llama-swap".
+- **Accessibility:** keyboard-navigable, works in light and dark themes, and colour is never the only signal on fit bars (icons and text too).
+
+## 9. Milestones
+
+| Version | Scope | Exit criteria |
+|---|---|---|
+| **v0.0 — vertical slice** | Tray + supervisor (child mode) · load/validate/save config · placement form for **one** model · generated cmd · hot reload confirmed | Maintainers use it daily for a week |
+| **v0.1 — MVP (public)** | Everything in §6 · installer · README with GIF | Acceptance criteria in §6 pass on two different dual-GPU machines; announce on r/LocalLLaMA and Show HN |
+| v0.2 | Service mode polish · matrix-router visual editor · profiles · "Adopt" for complex cmds · SignPath-signed builds | — |
+| v0.3 | HF browse/download with quant picker (`@huggingface/hub` / hfdownloader) · llama.cpp build manager | — |
+| Later (help wanted) | AMD/Intel providers · split auto-tuning benchmark · non-llama.cpp backend templates (vLLM, whisper, sd.cpp) · i18n | — |
+
+## 10. Upstream asks (each one an issue first, written by a human)
+
+1. Is a per-model `metadata` field (or similar) a supported place for third-party tools to store data? (Q3)
+2. A read-only `GET /api/config` (effective config after macros), so the GUI can show what llama-swap actually resolved.
+3. An explicit load endpoint (`POST /api/models/load/:id`) instead of sending a dummy request.
+4. Publishing `config-schema.json` as a versioned release asset.
+
+None of these blocks the MVP.
+
+## 11. Open questions
+
+| # | Question | Owner | Default if unanswered |
+|---|---|---|---|
+| Q1 | **Project name.** Must not include "LM Studio"; check GitHub, winget and the domain for conflicts | Maintainer | Pick before v0.1 (SignPath ties the certificate to the product name) |
+| Q2 | Does LM Studio 0.4.24+ "llama.cpp argument overrides" accept `-ts` and `-ot`? | Maintainer (hands-on test) | Affects how we position the project, not its scope |
+| Q3 | Where to store GUI metadata: the model `metadata` field or a sidecar `config.gui.yaml`? | Ask mostlygeek | Sidecar file (zero schema risk) |
+| Q4 | Should the GUI write capacity pools, groups, or follow whichever router the config already uses? | Team | Follow the existing router; default new configs to `capacity` |
+| Q5 | Svelte vs React | Team, after hearing from early contributors | Svelte (matches upstream) |
+| Q6 | Can the display GPU be detected reliably on Windows (DXGI adapter used by the desktop)? | Spike | Ask the user on first run |
+| Q7 | Minimum supported llama-swap version | Team | The latest release at v0.1 time, then N-10 releases |
+| Q8 | How should it relate to llama-dash (shared schema/YAML library?) | Talk to ndom91 | Stay separate and link to each other |
+| Q9 | **Mixed NVIDIA + AMD strategy:** a single Vulkan build for both cards, or CUDA on the 4070 plus `rpc-server` (ROCm/HIP build) on the 7900 XTX? | Benchmark on the maintainers' machine | Vulkan (one process, simplest); offer RPC later |
+| Q10 | Does LM Studio's **Vulkan** runtime already split across both cards on this machine? | Maintainer (hands-on test) | Affects how we position the project, not its scope |
+
+## 12. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Upstream ships its own web config editor | Focus on Windows desktop and dual-GPU placement; build from the schema; offer pieces upstream (MIT, same Svelte stack) |
+| Config schema changes often (about 2 releases/week) | Pin the schema per supported version; CI test against the latest upstream release weekly |
+| VRAM estimates are off on mixed cards | Show the estimate next to actual VRAM after load; allow per-GPU headroom; record the error so estimates can be calibrated |
+| Comment-preserving writes corrupt unusual YAML (anchors, merges) | Byte-identical round-trip tests on real configs; always back up; refuse to save if the round-trip check fails |
+| Vulkan is slower than CUDA on the NVIDIA card | Let the user pick the binary per model (CUDA for 4070-only models, Vulkan for split ones); benchmark in v0.2 |
+| Matching llama.cpp devices to physical adapters is ambiguous | Match by name and VRAM; ask once and remember |
+| Leftover processes on Windows | Job Objects in child mode; "kill leftover llama-server" tool in Settings |
+| SmartScreen warnings on unsigned v0.1 | Explain in README; apply to SignPath after v0.1 |
