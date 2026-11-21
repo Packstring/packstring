@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -28,6 +29,7 @@ func main() {
 		Description: "Windows desktop GUI for llama-swap",
 		Services: []application.Service{
 			application.NewService(sup),
+			application.NewService(NewConfigService(sup)),
 			application.NewService(&GPUService{}),
 			application.NewService(&PlacementService{}),
 		},
@@ -41,6 +43,9 @@ func main() {
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "io.github.packstring",
 		},
+		// Only used by `go build -tags server` (UI in a browser, for testing).
+		// Not 8080: that's llama-swap's port.
+		Server: application.ServerOptions{Host: "127.0.0.1", Port: 34115},
 	})
 
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
@@ -50,7 +55,7 @@ func main() {
 		MinWidth:         900,
 		MinHeight:        600,
 		BackgroundColour: application.NewRGB(16, 17, 22),
-		URL:              "/",
+		URL:              "/" + os.Getenv("PACKSTRING_OPEN"), // e.g. "#config" (dev aid)
 	})
 	// Closing the window hides it; Quit lives in the tray menu.
 	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {

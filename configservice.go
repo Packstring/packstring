@@ -1,0 +1,184 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"github.com/packstring/packstring/internal/configstore"
+)
+
+// ConfigChangedEvent fires when config.yaml changes on disk (any source).
+const ConfigChangedEvent = "config:changed"
+
+func init() {
+	application.RegisterEvent[configstore.Doc](ConfigChangedEvent)
+}
+
+// ConfigView is everything the Config page needs after a load or save.
+type ConfigView struct {
+	Doc      configstore.Doc            `json:"doc"`
+	Problems []configstore.Problem      `json:"problems"`
+	Models   []configstore.ModelSummary `json:"models"`
+}
+
+// SaveResult reports the outcome of a save attempt.
+type SaveResult struct {
+	Saved    bool                  `json:"saved"`
+	Conflict bool                  `json:"conflict"` // file changed on disk since load; nothing written
+	Problems []configstore.Problem `json:"problems"` // blocking problems (nothing written) or warnings
+	View     ConfigView            `json:"view"`
+}
+
+// ConfigService exposes config.yaml loading, validation and saving to the UI.
+type ConfigService struct {
+	sup *SupervisorService
+
+	mu     sync.Mutex
+	cancel context.CancelFunc
+	path   string
+}
+
+func NewConfigService(sup *SupervisorService) *ConfigService { return &ConfigService{sup: sup} }
+
+func (c *ConfigService) store() (*configstore.Store, error) {
+	p := c.sup.Info().Config
+	if p == "" {
+		return nil, errors.New("no config file: check Settings")
+	}
+	return configstore.New(p), nil
+}
+
+// ServiceStartup starts watching the config file for outside changes.
+func (c *ConfigService) ServiceStartup(context.Context, application.ServiceOptions) error {
+	c.rewatch()
+	return nil
+}
+
+// ServiceShutdown stops the watcher.
+func (c *ConfigService) ServiceShutdown() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cancel != nil {
+		c.cancel()
+	}
+	return nil
+}
+
+// rewatch (re)starts the watcher if the config path changed (e.g. new settings).
+func (c *ConfigService) rewatch() {
+	st, err := c.store()
+	if err != nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if st.Path == c.path {
+		return
+	}
+	if c.cancel != nil {
+		c.cancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.cancel, c.path = cancel, st.Path
+	go st.Watch(ctx, 2*time.Second, func(d configstore.Doc) {
+		if app := application.Get(); app != nil {
+			app.Event.Emit(ConfigChangedEvent, d)
+		}
+	})
+}
+
+func view(d configstore.Doc) ConfigView {
+	ms, _ := configstore.Models(d.Text)
+	return ConfigView{Doc: d, Problems: configstore.Validate([]byte(d.Text)), Models: ms}
+}
+
+// Load reads config.yaml with its schema problems and model list.
+func (c *ConfigService) Load() (ConfigView, error) {
+	c.rewatch()
+	st, err := c.store()
+	if err != nil {
+		return ConfigView{}, err
+	}
+	d, err := st.Load()
+	if err != nil {
+		return ConfigView{}, err
+	}
+	return view(d), nil
+}
+
+// Validate checks text against the schema only (fast; for live feedback).
+func (c *ConfigService) Validate(text string) []configstore.Problem {
+	return configstore.Validate([]byte(text))
+}
+
+// CheckWithLlamaSwap runs the schema check plus `llama-swap -validate`.
+func (c *ConfigService) CheckWithLlamaSwap(text string) ([]configstore.Problem, error) {
+	probs := configstore.Validate([]byte(text))
+	if bin := c.sup.Info().Binary; bin != "" {
+		more, err := configstore.ValidateWithBinary(context.Background(), bin, []byte(text))
+		if err != nil {
+			return probs, err
+		}
+		probs = append(probs, more...)
+	}
+	return probs, nil
+}
+
+// Models lists the models in text (unsaved edits included).
+func (c *ConfigService) Models(text string) ([]configstore.ModelSummary, error) {
+	return configstore.Models(text)
+}
+
+// Save writes text if it passes validation. baseHash is the hash the edit
+// started from; pass force=true to write even when validation finds problems
+// (YAML syntax errors are never written) or to overwrite outside changes.
+func (c *ConfigService) Save(text, baseHash string, force bool) (SaveResult, error) {
+	st, err := c.store()
+	if err != nil {
+		return SaveResult{}, err
+	}
+	// End the file with a newline, so text that other tools append (or
+	// "echo >> config.yaml") starts on its own line.
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		if strings.Contains(text, "\r\n") {
+			text += "\r\n"
+		} else {
+			text += "\n"
+		}
+	}
+	probs, err := c.CheckWithLlamaSwap(text)
+	if err != nil {
+		return SaveResult{}, err
+	}
+	for _, p := range probs {
+		if p.Source == "yaml" {
+			return SaveResult{Problems: probs}, nil // never write unparseable YAML
+		}
+	}
+	if len(probs) > 0 && !force {
+		return SaveResult{Problems: probs}, nil
+	}
+	if force {
+		baseHash = ""
+	}
+	d, err := st.Save(text, baseHash)
+	if errors.Is(err, configstore.ErrConflict) {
+		return SaveResult{Conflict: true, Problems: probs}, nil
+	}
+	if err != nil {
+		return SaveResult{}, err
+	}
+	// llama-swap runs with -watch-config, so it reloads on its own.
+	return SaveResult{Saved: true, Problems: probs, View: view(d)}, nil
+}
+
+// SchemaJSON returns the vendored llama-swap schema for the editor.
+func (c *ConfigService) SchemaJSON() string { return configstore.SchemaJSONText() }
+
+// SchemaVersion is the llama-swap release the schema came from.
+func (c *ConfigService) SchemaVersion() string { return configstore.SchemaVersion }

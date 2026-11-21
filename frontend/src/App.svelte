@@ -1,6 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import LlamaSwapPanel from './LlamaSwapPanel.svelte';
+  import ConfigPage from './ConfigPage.svelte';
+
+  // "#config" in the URL opens the Config tab directly.
+  const startOnConfig = location.hash === '#config';
+  let tab = $state<'overview' | 'config'>(startOnConfig ? 'config' : 'overview');
+  let configMounted = $state(startOnConfig);
   import { GPUService, PlacementService } from '../bindings/github.com/packstring/packstring';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import { SplitMode } from '../bindings/github.com/packstring/packstring/internal/placement/models';
@@ -104,12 +110,22 @@
   }
 </script>
 
-<main>
+<main class:wide={tab === 'config'}>
   <header>
     <h1>Packstring</h1>
+    <nav>
+      <button class:active={tab === 'overview'} onclick={() => (tab = 'overview')}>Overview</button>
+      <button class:active={tab === 'config'} onclick={() => { tab = 'config'; configMounted = true; }}>Config</button>
+    </nav>
     <span class="muted">early preview</span>
   </header>
 
+  <!-- Config stays mounted once opened so unsaved edits survive tab switches. -->
+  {#if configMounted}
+    <div class="tab" hidden={tab !== 'config'}><ConfigPage /></div>
+  {/if}
+
+  <div class="tab" hidden={tab !== 'overview'}>
   <LlamaSwapPanel />
 
   <section class="panel">
@@ -200,11 +216,18 @@
       {/if}
     {/if}
   </section>
+  </div>
 </main>
 
 <style>
   main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 40px; display: grid; gap: 16px; }
-  header { display: flex; align-items: baseline; gap: 12px; }
+  main.wide { max-width: 1500px; }
+  .tab { display: grid; gap: 16px; }
+  .tab[hidden] { display: none; }
+  header { display: flex; align-items: center; gap: 16px; }
+  nav { display: flex; gap: 4px; }
+  nav button { border: 1px solid transparent; background: none; padding: 5px 12px; border-radius: 6px; cursor: pointer; color: var(--muted); }
+  nav button.active { border-color: var(--border); background: var(--panel); color: var(--text); }
   h1 { font-size: 20px; }
   h2 { font-size: 16px; margin-bottom: 10px; }
   h3 { font-size: 14px; }

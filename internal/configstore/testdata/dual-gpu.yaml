@@ -1,0 +1,47 @@
+# Realistic dual-GPU config (RX 7900 XTX + RTX 4070 Ti SUPER) used in tests.
+# Separate mode: each GPU has its own swap group, so they swap independently.
+
+healthCheckTimeout: 300
+logLevel: info
+
+macros:
+  "vulkan": C:\llama.cpp\vulkan\llama-server.exe
+  "cuda": C:\llama.cpp\cuda\llama-server.exe
+  "models": D:\models
+
+models:
+  # --- 7900 XTX lane (Vulkan build) ---
+  chat-qwen3-32b:
+    name: "Qwen3 32B (chat)"
+    cmd: |
+      ${vulkan} --port ${PORT} --device Vulkan0
+      -m ${models}\Qwen3-32B-Q4_K_M.gguf
+      -ngl 999 -c 32768 -fa auto
+    ttl: 1800 # unload after 30 min idle
+
+  chat-gemma3-27b:
+    name: "Gemma 3 27B (chat)"
+    cmd: ${vulkan} --port ${PORT} --device Vulkan0 -m ${models}\gemma-3-27b-Q4_K_M.gguf -ngl 999
+
+  # --- 4070 Ti SUPER lane (CUDA build) ---
+  coder-qwen3-14b:
+    name: "Qwen3 Coder 14B"
+    cmd: >
+      ${cuda} --port ${PORT} --device CUDA0
+      -m ${models}\Qwen3-Coder-14B-Q5_K_M.gguf -ngl 999 -c 65536
+    aliases:
+      - coder
+
+  embed-nomic:
+    cmd: ${cuda} --port ${PORT} --device CUDA0 -m ${models}\nomic-embed-text-v1.5.f16.gguf --embedding
+    unlisted: true
+
+groups:
+  amd-lane:
+    swap: true
+    exclusive: false
+    members: [chat-qwen3-32b, chat-gemma3-27b]
+  nvidia-lane:
+    swap: false # coder and embeddings stay loaded together
+    exclusive: false
+    members: [coder-qwen3-14b, embed-nomic]
