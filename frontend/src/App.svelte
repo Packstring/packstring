@@ -2,12 +2,16 @@
   import { onMount } from 'svelte';
   import LlamaSwapPanel from './LlamaSwapPanel.svelte';
   import ConfigPage from './ConfigPage.svelte';
+  import LanesPage from './LanesPage.svelte';
 
-  // "#config" in the URL opens the Config tab directly.
-  const startOnConfig = location.hash === '#config';
-  let tab = $state<'overview' | 'config'>(startOnConfig ? 'config' : 'overview');
-  let configMounted = $state(startOnConfig);
-  import { GPUService, PlacementService } from '../bindings/github.com/packstring/packstring';
+  // "#config" / "#overview" in the URL opens that tab directly; GPU lanes is home.
+  type Tab = 'lanes' | 'overview' | 'config';
+  const startTab: Tab = location.hash === '#config' ? 'config' : location.hash === '#overview' ? 'overview' : 'lanes';
+  let tab = $state<Tab>(startTab);
+  let configMounted = $state(startTab === 'config');
+  const openConfig = () => { tab = 'config'; configMounted = true; };
+  import { GPUService, LanesService, PlacementService } from '../bindings/github.com/packstring/packstring';
+  import type { Mapped } from '../bindings/github.com/packstring/packstring/internal/devices/models';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import { SplitMode } from '../bindings/github.com/packstring/packstring/internal/placement/models';
   import type { Preview } from '../bindings/github.com/packstring/packstring/models';
@@ -50,10 +54,21 @@
   const gib = (mib: number) => (mib / 1024).toFixed(1);
 
   // ---- Placement preview --------------------------------------------------
-  // NOTE: device names are provisional ("Vulkan<n>" in GPU order). The real
-  // mapping comes from `llama-server --list-devices` (docs/MVP-SPEC.md §6.3/§6.4).
+  // Device names come from `<binary> --list-devices`, matched to GPUs by name.
+  // If the binary can't be run, names fall back to a "Vulkan<n>" guess.
   let selected: number[] = $state([]);
   let binary = $state('C:\\llama.cpp\\vulkan\\llama-server.exe');
+  let devMap: Mapped[] = $state([]);
+  let devError = $state('');
+  $effect(() => {
+    const b = binary;
+    const t = setTimeout(() => {
+      LanesService.Devices(b)
+        .then((d) => { devMap = d ?? []; devError = ''; })
+        .catch((e) => { devMap = []; devError = String(e); });
+    }, 400);
+    return () => clearTimeout(t);
+  });
   let model = $state('D:\\models\\model.gguf');
   let splitMode: SplitMode = $state(SplitMode.SplitLayer);
   let firstShare = $state(-1); // % on the first selected GPU; -1 = by VRAM
@@ -65,7 +80,8 @@
 
   const discrete = $derived(gpus.filter((g) => !g.integrated || showIntegrated));
   const selGPUs = $derived(discrete.filter((g) => selected.includes(g.index)));
-  const deviceName = (g: GPU) => `Vulkan${discrete.indexOf(g)}`;
+  const deviceName = (g: GPU) =>
+    devMap.find((d) => d.gpu === g.index)?.name ?? `Vulkan${discrete.indexOf(g)}`;
 
   const share = $derived.by(() => {
     if (selGPUs.length !== 2) return [];
@@ -114,11 +130,16 @@
   <header>
     <h1>Packstring</h1>
     <nav>
-      <button class:active={tab === 'overview'} onclick={() => (tab = 'overview')}>Overview</button>
-      <button class:active={tab === 'config'} onclick={() => { tab = 'config'; configMounted = true; }}>Config</button>
+      <button class:active={tab === 'lanes'} onclick={() => (tab = 'lanes')}>GPU lanes</button>
+      <button class:active={tab === 'overview'} onclick={() => (tab = 'overview')}>llama-swap</button>
+      <button class:active={tab === 'config'} onclick={openConfig}>Config</button>
     </nav>
     <span class="muted">early preview</span>
   </header>
+
+  {#if tab === 'lanes'}
+    <div class="tab"><LanesPage onOpenConfig={openConfig} /></div>
+  {/if}
 
   <!-- Config stays mounted once opened so unsaved edits survive tab switches. -->
   {#if configMounted}
@@ -156,8 +177,12 @@
   <section class="panel">
     <h2>Placement preview</h2>
     <p class="muted small">
-      Edit a placement and see the llama-server command llama-swap would run. Device names are provisional until
-      <code>--list-devices</code> mapping lands.
+      Edit a placement and see the llama-server command llama-swap would run.
+      {#if devMap.length}
+        Device names are from this binary's <code>--list-devices</code>.
+      {:else}
+        <span class="warn">Device names are a guess: {devError || 'this binary reports no devices'}</span>
+      {/if}
     </p>
 
     <div class="grid">

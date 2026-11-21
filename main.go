@@ -23,6 +23,7 @@ func main() {
 		log.Printf("settings: %v (using defaults)", err)
 	}
 	sup := NewSupervisorService(settings)
+	gpus := &GPUService{}
 
 	app := application.New(application.Options{
 		Name:        appName,
@@ -30,7 +31,8 @@ func main() {
 		Services: []application.Service{
 			application.NewService(sup),
 			application.NewService(NewConfigService(sup)),
-			application.NewService(&GPUService{}),
+			application.NewService(gpus),
+			application.NewService(NewLanesService(sup, gpus)),
 			application.NewService(&PlacementService{}),
 		},
 		Assets: application.AssetOptions{

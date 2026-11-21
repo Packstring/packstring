@@ -1,0 +1,230 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/packstring/packstring/internal/configstore"
+	"github.com/packstring/packstring/internal/devices"
+	"github.com/packstring/packstring/internal/gpu"
+	"github.com/packstring/packstring/internal/lanes"
+	"github.com/packstring/packstring/internal/supervisor"
+)
+
+// LanesService backs the GPU lanes view: which models sit on which GPU, and
+// whether each is loaded.
+type LanesService struct {
+	sup  *SupervisorService
+	gpus *GPUService
+	devs devices.Cache
+
+	mu      sync.Mutex
+	gpuList []gpu.GPU
+	loadErr map[string]string // model id -> why the last Load failed
+	loading map[string]bool   // Load requested, llama-swap may not show it yet
+}
+
+func NewLanesService(sup *SupervisorService, gpus *GPUService) *LanesService {
+	return &LanesService{sup: sup, gpus: gpus, loadErr: map[string]string{}, loading: map[string]bool{}}
+}
+
+// LanesView is lanes.View plus llama-swap's state.
+type LanesView struct {
+	lanes.View
+	Running    bool              `json:"running"` // llama-swap is up (model states are live)
+	LoadErrors map[string]string `json:"loadErrors"`
+	Error      string            `json:"error"` // config couldn't be read or parsed
+}
+
+func (s *LanesService) gpuInfo() []gpu.GPU {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gpuList == nil {
+		if l, err := s.gpus.List(); err == nil {
+			s.gpuList = l
+		}
+	}
+	return s.gpuList
+}
+
+// Get builds the lanes from the saved config.yaml.
+func (s *LanesService) Get() LanesView {
+	out := LanesView{LoadErrors: map[string]string{}}
+	info := s.sup.Info()
+	if info.Config == "" {
+		out.Error = "no config file: check Settings"
+		return out
+	}
+	d, err := configstore.New(info.Config).Load()
+	if err != nil {
+		out.Error = err.Error()
+		return out
+	}
+	models, err := configstore.Models(d.Text)
+	if err != nil {
+		out.Error = "config.yaml doesn't parse: " + err.Error()
+		return out
+	}
+	global := configstore.GlobalMacros(d.Text)
+	gpus := s.gpuInfo()
+
+	in := lanes.Input{
+		Models: models, GlobalMacros: global, GPUs: gpus,
+		Devices: map[string][]devices.Mapped{}, DeviceErrors: map[string]string{},
+		FileMiB: lanes.FileMiB,
+	}
+	for _, m := range models {
+		c := lanes.Parse(lanes.Expand(m.Cmd, m.ID, m.Macros, global))
+		if !c.LlamaServer || len(c.Devices) == 0 {
+			continue
+		}
+		if _, done := in.Devices[c.Binary]; done || in.DeviceErrors[c.Binary] != "" {
+			continue
+		}
+		if ds, err := s.devs.List(context.Background(), c.Binary); err != nil {
+			in.DeviceErrors[c.Binary] = err.Error()
+		} else {
+			in.Devices[c.Binary] = devices.Match(gpus, ds)
+		}
+	}
+
+	if info.State == supervisor.Running {
+		if r, err := s.running(info.URL); err == nil {
+			in.Running = r
+			out.Running = true
+		}
+	}
+
+	s.mu.Lock()
+	for id, e := range s.loadErr {
+		out.LoadErrors[id] = e
+	}
+	if in.Running != nil {
+		for id := range s.loading {
+			if in.Running[id] == "" {
+				in.Running[id] = "starting" // requested; llama-swap hasn't listed it yet
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	out.View = lanes.Build(in)
+	return out
+}
+
+// Devices lists the llama.cpp devices a llama-server binary reports, matched
+// to GPUs. The placement panel uses it for the device picker.
+func (s *LanesService) Devices(binary string) ([]devices.Mapped, error) {
+	if _, err := os.Stat(binary); err != nil {
+		return nil, err
+	}
+	ds, err := s.devs.List(context.Background(), binary)
+	if err != nil {
+		return nil, err
+	}
+	return devices.Match(s.gpuInfo(), ds), nil
+}
+
+func (s *LanesService) running(base string) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/running", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Running []struct {
+			Model string `json:"model"`
+			State string `json:"state"`
+		} `json:"running"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, r := range body.Running {
+		out[r.Model] = r.State
+	}
+	return out, nil
+}
+
+func (s *LanesService) baseURL() (string, error) {
+	info := s.sup.Info()
+	if info.State != supervisor.Running {
+		return "", fmt.Errorf("llama-swap isn't running")
+	}
+	return info.URL, nil
+}
+
+// Load asks llama-swap to start a model. It returns at once; the model shows
+// as starting, then ready (or a load error) on the next Get.
+//
+// llama-swap has no load endpoint, so this requests the model's own /health
+// through /upstream/{model}/, which starts it (and whatever llama-swap
+// unloads to make room, per its groups/capacity rules).
+func (s *LanesService) Load(id string) error {
+	base, err := s.baseURL()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.loading[id] {
+		s.mu.Unlock()
+		return nil
+	}
+	s.loading[id] = true
+	delete(s.loadErr, id)
+	s.mu.Unlock()
+
+	go func() {
+		err := s.request(http.MethodGet, base+"/upstream/"+url.PathEscape(id)+"/health", 30*time.Minute)
+		s.mu.Lock()
+		delete(s.loading, id)
+		if err != nil {
+			s.loadErr[id] = err.Error()
+		}
+		s.mu.Unlock()
+	}()
+	return nil
+}
+
+// Unload stops one model.
+func (s *LanesService) Unload(id string) error {
+	base, err := s.baseURL()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	delete(s.loadErr, id)
+	s.mu.Unlock()
+	return s.request(http.MethodPost, base+"/api/models/unload/"+url.PathEscape(id), 2*time.Minute)
+}
+
+func (s *LanesService) request(method, u string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, u, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("llama-swap: %s: %s", resp.Status, string(b))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}

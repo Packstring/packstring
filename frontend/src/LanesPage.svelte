@@ -1,0 +1,205 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { GPUService, LanesService } from '../bindings/github.com/packstring/packstring';
+  import type { LanesView } from '../bindings/github.com/packstring/packstring/models';
+  import type { Model } from '../bindings/github.com/packstring/packstring/internal/lanes/models';
+  import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
+
+  let { onOpenConfig }: { onOpenConfig?: () => void } = $props();
+
+  let view = $state<LanesView | null>(null);
+  let samples: Record<number, Sample> = $state({});
+  let busy: Record<string, boolean> = $state({});
+  let actionError = $state('');
+  let firstLoad = $state(true);
+
+  async function refresh() {
+    try {
+      const [v, s] = await Promise.all([LanesService.Get(), GPUService.Sample()]);
+      view = v;
+      samples = Object.fromEntries((s ?? []).map((x) => [x.index, x]));
+    } catch (e) {
+      actionError = String(e);
+    } finally {
+      firstLoad = false;
+    }
+  }
+
+  onMount(() => {
+    refresh();
+    const t = setInterval(refresh, 2000);
+    return () => clearInterval(t);
+  });
+
+  async function act(m: Model, fn: (id: string) => Promise<void>) {
+    busy[m.id] = true;
+    actionError = '';
+    try {
+      await fn(m.id);
+      await refresh();
+    } catch (e) {
+      actionError = `${m.id}: ${e}`;
+    } finally {
+      busy[m.id] = false;
+    }
+  }
+
+  const gib = (mib: number) => (mib / 1024).toFixed(1);
+  const gpuByIndex = $derived(Object.fromEntries((view?.lanes ?? []).map((l) => [l.gpu.index, l.gpu])) as Record<number, GPU>);
+  const pct = (g: GPU) => {
+    const s = samples[g.index];
+    return s && g.totalMiB ? Math.min(100, (s.usedMiB / g.totalMiB) * 100) : 0;
+  };
+  const loaded = (m: Model) => m.state === 'ready' || m.state === 'starting';
+  const stateLabel = (m: Model) => m.state || 'stopped';
+  const total = $derived(
+    (view?.lanes ?? []).reduce((n, l) => n + (l.models?.length ?? 0), 0) +
+      (view?.split?.length ?? 0) +
+      (view?.unpinned?.length ?? 0),
+  );
+</script>
+
+{#snippet card(m: Model, laneGPU: GPU | null)}
+  <div class="card" class:on={loaded(m)}>
+    <div class="row between">
+      <strong title={m.id}>{m.name || m.id}</strong>
+      <span class="state {m.state || 'stopped'}">{stateLabel(m)}</span>
+    </div>
+    <div class="muted small meta">
+      {#if m.name}<span>{m.id}</span>{/if}
+      {#if m.backend}<span>{m.backend}</span>{/if}
+      {#if m.cmd.devices?.length}<span><code>{m.cmd.devices.join(',')}</code></span>{/if}
+      {#if m.fileMiB}
+        <span class:warn={laneGPU && m.fileMiB > laneGPU.totalMiB}>
+          {gib(m.fileMiB)} GiB file{laneGPU && m.fileMiB > laneGPU.totalMiB ? ' (bigger than this GPU)' : ''}
+        </span>
+      {/if}
+    </div>
+    {#each m.notes ?? [] as n}<p class="note">{n}</p>{/each}
+    {#if view?.loadErrors?.[m.id]}<p class="err small">Load failed: {view.loadErrors[m.id]}</p>{/if}
+    {#if view?.running}
+      <div class="row">
+        {#if loaded(m) || m.state === 'stopping'}
+          <button disabled={busy[m.id] || m.state === 'stopping'} onclick={() => act(m, LanesService.Unload)}>Unload</button>
+        {:else}
+          <button disabled={busy[m.id]} onclick={() => act(m, LanesService.Load)}>Load</button>
+        {/if}
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
+<section class="panel">
+  <div class="row between">
+    <h2>GPU lanes</h2>
+    {#if view && !view.running}
+      <span class="muted small">llama-swap isn't running: states are unknown and Load is off</span>
+    {/if}
+  </div>
+  {#if view?.error}<p class="err">{view.error}</p>{/if}
+  {#if actionError}<p class="err">{actionError}</p>{/if}
+
+  {#if firstLoad}
+    <p class="muted">Reading config and asking each llama-server build for its devices…</p>
+  {:else if view}
+    <div class="lanes" style="--n:{Math.max(1, view.lanes?.length ?? 1)}">
+      {#each view.lanes ?? [] as l (l.gpu.luid)}
+        {@const s = samples[l.gpu.index]}
+        <div class="lane">
+          <div class="lane-head">
+            <div class="row between">
+              <strong>{l.gpu.name}</strong>
+              <span class="tag {l.gpu.vendor}">{l.gpu.vendor}{l.gpu.integrated ? ' · iGPU' : ''}</span>
+            </div>
+            <div class="bar" role="meter" aria-valuenow={pct(l.gpu)} aria-valuemin="0" aria-valuemax="100" aria-label="VRAM used">
+              <div class="fill" style="width:{pct(l.gpu)}%"></div>
+            </div>
+            <div class="muted small">
+              {s ? gib(s.freeMiB) : '–'} GiB free of {gib(l.gpu.totalMiB)}
+              {#if l.devices?.length}
+                · {#each l.devices as d, i}{i ? ', ' : ''}<code title={d.description}>{d.name}</code>{#if !d.sure}<span class="warn" title="Matched by order: identical cards">?</span>{/if}{/each}
+              {/if}
+            </div>
+          </div>
+          {#each l.models ?? [] as m (m.id)}
+            {@render card(m, l.gpu)}
+          {:else}
+            <p class="muted small empty">No models pinned here.</p>
+          {/each}
+        </div>
+      {/each}
+    </div>
+
+    {#if view.split?.length}
+      <h3>Split across GPUs</h3>
+      <p class="muted small">Each uses every GPU it lists, so loading one can unload the models in those lanes (depending on your groups).</p>
+      <div class="list">
+        {#each view.split as m (m.id)}
+          <div class="split">
+            <div class="muted small">
+              {(m.gpus ?? []).map((g) => gpuByIndex[g]?.name ?? `GPU ${g}`).join(' + ')}
+              {#if m.cmd.splitMode}· -sm {m.cmd.splitMode}{/if}
+              {#if m.cmd.tensorSplit}· -ts {m.cmd.tensorSplit}{/if}
+            </div>
+            {@render card(m, null)}
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    {#if view.unpinned?.length}
+      <h3>Not pinned to a GPU</h3>
+      <div class="list">
+        {#each view.unpinned as m (m.id)}{@render card(m, null)}{/each}
+      </div>
+    {/if}
+
+    {#if total === 0 && !view.error}
+      <p class="muted">
+        No models in config.yaml yet. Add one in the
+        <button class="link" onclick={() => onOpenConfig?.()}>Config</button> tab, with
+        <code>--device</code> to pin it to a GPU.
+      </p>
+    {/if}
+  {/if}
+</section>
+
+<style>
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: grid; gap: 12px; }
+  h2 { font-size: 16px; }
+  h3 { font-size: 14px; margin-top: 8px; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .between { justify-content: space-between; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .err { color: var(--err); margin: 0; }
+  .warn { color: var(--warn); }
+  code { font-size: 12px; }
+  p { margin: 0; }
+
+  .lanes { display: grid; grid-template-columns: repeat(var(--n), minmax(240px, 1fr)); gap: 12px; overflow-x: auto; }
+  .lane { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 8px; align-content: start; background: var(--bg); }
+  .lane-head { display: grid; gap: 6px; padding-bottom: 4px; }
+  .empty { padding: 12px 0; text-align: center; }
+
+  .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; text-transform: uppercase; white-space: nowrap; }
+  .tag.amd { color: var(--amd); }
+  .tag.nvidia { color: var(--nvidia); }
+  .bar { height: 8px; border-radius: 4px; background: var(--code-bg); overflow: hidden; }
+  .fill { height: 100%; background: var(--accent); transition: width 0.4s; }
+
+  .card { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--panel); display: grid; gap: 6px; }
+  .card.on { border-color: var(--ok); }
+  .card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+  .note { font-size: 12px; color: var(--warn); }
+  .state { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+  .state.ready { color: var(--ok); border-color: var(--ok); }
+  .state.starting, .state.stopping { color: var(--warn); border-color: var(--warn); }
+
+  .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+  .split { display: grid; gap: 4px; }
+  button { padding: 4px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button.link { border: none; background: none; padding: 0; color: var(--accent); text-decoration: underline; }
+</style>
