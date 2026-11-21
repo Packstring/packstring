@@ -52,10 +52,10 @@ func main() {
 
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            appName,
-		Width:            1200,
-		Height:           820,
-		MinWidth:         900,
-		MinHeight:        600,
+		Width:            winWidth,
+		Height:           winHeight,
+		MinWidth:         winMinWidth,
+		MinHeight:        winMinHeight,
 		BackgroundColour: application.NewRGB(16, 17, 22),
 		URL:              "/" + os.Getenv("PACKSTRING_OPEN"), // e.g. "#config" (dev aid)
 	})
@@ -64,7 +64,11 @@ func main() {
 		e.Cancel()
 		window.Hide()
 	})
-	show := func() { window.Show(); window.Focus() }
+	show := func() { window.Show(); fitToScreen(window); window.Focus() }
+	// The screen may be smaller than the window (e.g. RDP at 1280x720, 150 %).
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		fitToScreen(window)
+	})
 
 	tray := app.SystemTray.New()
 	menu := app.NewMenu()
