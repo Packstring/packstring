@@ -344,6 +344,12 @@ func (m *ModelsService) Backends() []BackendView {
 	out := make([]BackendView, 0, len(found))
 	for _, b := range found {
 		bv, ok := m.builds[b.Path]
+		// Check again when what the build needs changed, e.g. AMD's HIP SDK
+		// was installed and its PATH is now added: the old "sees no GPUs"
+		// result no longer applies.
+		if ok && bv.Checked && strings.Join(bv.Env, "\x00") != strings.Join(b.Env, "\x00") {
+			ok = false
+		}
 		if !ok {
 			bv = &BackendView{Backend: b}
 			m.builds[b.Path] = bv
@@ -390,7 +396,19 @@ func (m *ModelsService) check(todo []*BackendView) {
 				}
 			}
 			if len(bv.Devices) == 0 && bv.Framework != "CPU" {
-				bv.Error = "sees no GPUs"
+				// Usually a GPU backend DLL that couldn't load; say which
+				// dependency is missing rather than just "no GPUs".
+				var extra []string
+				for _, e := range library.ExpandEnv(bv.Env) {
+					if v, ok := strings.CutPrefix(e, "PATH="); ok {
+						extra = append(extra, filepath.SplitList(v)...)
+					}
+				}
+				if why := library.Explain(library.MissingDLLs(bv.Path, extra)); why != "" {
+					bv.Error = "sees no GPUs: " + why
+				} else {
+					bv.Error = "sees no GPUs"
+				}
 			}
 		}(bv)
 	}

@@ -167,7 +167,8 @@ func describe(kind string) *Flavor {
 		return &Flavor{ID: kind, Label: "CUDA " + v, Framework: "CUDA", For: note}
 	case strings.HasPrefix(kind, "rocm-") || strings.HasPrefix(kind, "hip"):
 		v := strings.TrimPrefix(strings.TrimPrefix(kind, "rocm-"), "hip-")
-		return &Flavor{ID: kind, Label: "ROCm (HIP) " + v, Framework: "ROCm", For: "AMD Radeon; an alternative to Vulkan"}
+		return &Flavor{ID: kind, Label: "ROCm (HIP) " + v, Framework: "ROCm",
+			For: "AMD Radeon; an alternative to Vulkan. Needs AMD's HIP SDK installed (for hipBLAS/rocBLAS)"}
 	case kind == "cpu":
 		return &Flavor{ID: kind, Label: "CPU only", Framework: "CPU", For: "no GPU"}
 	}

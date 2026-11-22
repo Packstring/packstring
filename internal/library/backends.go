@@ -143,10 +143,16 @@ func FindBackends(managed, extra, inConfig []string, withLMStudio bool) []Backen
 		out = append(out, b)
 	}
 	// Official builds Packstring downloaded (folders named b12627-cuda-12.4).
+	hipBin := HIPSDKBin()
 	for _, p := range managed {
 		b := plainBackend(p, "Packstring")
 		kind := strings.TrimPrefix(filepath.Base(filepath.Dir(p)), b.Version+"-")
 		b.Label = "llama.cpp " + b.Version + " " + managedLabel(kind)
+		// The official ROCm zip needs hipBLAS/rocBLAS from AMD's HIP SDK,
+		// whose installer doesn't put its bin folder on PATH.
+		if b.Framework == "ROCm" && hipBin != "" {
+			b.Env = []string{"PATH=" + hipBin + ";${env.PATH}"}
+		}
 		add(b)
 	}
 	for _, p := range extra {

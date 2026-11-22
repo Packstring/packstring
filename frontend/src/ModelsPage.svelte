@@ -83,6 +83,15 @@
       buildError = String(e);
     }
   }
+  // An older build of the same type, e.g. "b12627" when b12631 is newest.
+  const olderTag = (id: string) => {
+    const re = new RegExp(`\\\\(b\\d+)-${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\\\llama-server\\.exe$`, 'i');
+    for (const b of builds) {
+      const m = b.source === 'Packstring' ? b.path.match(re) : null;
+      if (m && m[1] !== release?.tag) return m[1];
+    }
+    return '';
+  };
   const installedPath = (id: string) =>
     release ? builds.find((b) => b.source === 'Packstring' && b.path.toLowerCase().includes(`\\${release!.tag}-${id}\\`.toLowerCase()))?.path : undefined;
   const dl = (id: string) => (release ? downloads.find((d) => d.tag === release!.tag && d.flavor === id) : undefined);
@@ -454,7 +463,8 @@
                 <span class="muted small">{d.stage} · {mib(d.done)} / {mib(d.total)} MiB</span>
               {:else}
                 {#if d?.state === 'failed'}<span class="err small">{d.error}</span>{/if}
-                <button onclick={() => install(f.id)}>{d?.state === 'failed' ? 'Retry' : 'Download'}</button>
+                {@const older = olderTag(f.id)}
+                <button onclick={() => install(f.id)}>{d?.state === 'failed' ? 'Retry' : older ? `Update (you have ${older})` : 'Download'}</button>
               {/if}
             </div>
           {/each}
