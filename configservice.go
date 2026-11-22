@@ -36,7 +36,8 @@ type SaveResult struct {
 
 // ConfigService exposes config.yaml loading, validation and saving to the UI.
 type ConfigService struct {
-	sup *SupervisorService
+	sup   *SupervisorService
+	lanes *LanesService // set by main; restores models after a reload
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -138,6 +139,21 @@ func (c *ConfigService) Models(text string) ([]configstore.ModelSummary, error) 
 // started from; pass force=true to write even when validation finds problems
 // (YAML syntax errors are never written) or to overwrite outside changes.
 func (c *ConfigService) Save(text, baseHash string, force bool) (SaveResult, error) {
+	var prev []string
+	if c.lanes != nil {
+		prev = c.lanes.RunningIDs()
+	}
+	res, err := c.save(text, baseHash, force)
+	if err == nil && res.Saved && c.lanes != nil {
+		// llama-swap stops every model when it reloads the file; reload them.
+		c.lanes.RestoreAfterReload(prev, "")
+	}
+	return res, err
+}
+
+// save writes text without restoring models afterwards (callers that do
+// their own restore, like ModelsService.Add, use this).
+func (c *ConfigService) save(text, baseHash string, force bool) (SaveResult, error) {
 	st, err := c.store()
 	if err != nil {
 		return SaveResult{}, err

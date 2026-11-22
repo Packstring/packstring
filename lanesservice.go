@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/lanes"
+	"github.com/packstring/packstring/internal/library"
 	"github.com/packstring/packstring/internal/procs"
 	"github.com/packstring/packstring/internal/supervisor"
 )
@@ -89,7 +91,7 @@ func (s *LanesService) Get() LanesView {
 		if _, done := in.Devices[c.Binary]; done || in.DeviceErrors[c.Binary] != "" {
 			continue
 		}
-		if ds, err := s.devs.List(context.Background(), c.Binary); err != nil {
+		if ds, err := s.devs.List(context.Background(), c.Binary, library.ExpandEnv(m.Env)); err != nil {
 			in.DeviceErrors[c.Binary] = err.Error()
 		} else {
 			in.Devices[c.Binary] = devices.Match(gpus, ds)
@@ -153,7 +155,7 @@ func (s *LanesService) Devices(binary string) ([]devices.Mapped, error) {
 	if _, err := os.Stat(binary); err != nil {
 		return nil, err
 	}
-	ds, err := s.devs.List(context.Background(), binary)
+	ds, err := s.devs.List(context.Background(), binary, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -183,6 +185,105 @@ func (s *LanesService) running(base string) (map[string]string, error) {
 		out[r.Model] = r.State
 	}
 	return out, nil
+}
+
+// RunningIDs lists the models llama-swap has loaded (ready or starting).
+func (s *LanesService) RunningIDs() []string {
+	info := s.sup.Info()
+	if info.State != supervisor.Running {
+		return nil
+	}
+	r, err := s.running(info.URL)
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	for id, st := range r {
+		if st == "ready" || st == "starting" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// listed reports whether llama-swap's /v1/models has id.
+func (s *LanesService) listed(base, id string) bool {
+	resp, err := http.Get(base + "/v1/models")
+	if err != nil {
+		return false
+	}
+	var body struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if jsonDecode(resp, &body) != nil {
+		return false
+	}
+	for _, x := range body.Data {
+		if x.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// RestoreAfterReload works around llama-swap stopping every model when it
+// reloads config.yaml (v274 swaps in a new server on each change). Call it
+// right after saving, with the models that were running before: it waits
+// for the reload, then loads them again, plus also (a newly added model the
+// user asked to load) once llama-swap lists it.
+func (s *LanesService) RestoreAfterReload(prev []string, also string) {
+	go func() {
+		info := s.sup.Info()
+		if info.State != supervisor.Running {
+			return
+		}
+		base := info.URL
+		// The watcher polls every 2 s; give the reload up to ~20 s.
+		reloaded := false
+		for range 40 {
+			time.Sleep(500 * time.Millisecond)
+			if also != "" && !s.listed(base, also) {
+				continue
+			}
+			if len(prev) == 0 {
+				reloaded = true
+				break
+			}
+			r, err := s.running(base)
+			if err != nil {
+				continue
+			}
+			gone := true
+			for _, id := range prev {
+				if st := r[id]; st == "ready" || st == "starting" {
+					gone = false
+				}
+			}
+			if gone {
+				reloaded = true
+				break
+			}
+		}
+		if !reloaded && also == "" {
+			return // no reload happened (or it kept the models): nothing to do
+		}
+		want := append([]string(nil), prev...)
+		if also != "" && !slices.Contains(want, also) {
+			want = append(want, also)
+		}
+		for _, id := range want {
+			if s.listed(base, id) { // skip models the save removed
+				_ = s.Load(id)
+			}
+		}
+	}()
+}
+
+func jsonDecode(resp *http.Response, v any) error {
+	defer resp.Body.Close()
+	return json.NewDecoder(resp.Body).Decode(v)
 }
 
 func (s *LanesService) baseURL() (string, error) {

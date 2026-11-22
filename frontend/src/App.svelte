@@ -3,13 +3,19 @@
   import LlamaSwapPanel from './LlamaSwapPanel.svelte';
   import ConfigPage from './ConfigPage.svelte';
   import LanesPage from './LanesPage.svelte';
+  import ModelsPage from './ModelsPage.svelte';
 
-  // "#config" / "#overview" in the URL opens that tab directly; GPU lanes is home.
-  type Tab = 'lanes' | 'overview' | 'config';
-  const startTab: Tab = location.hash === '#config' ? 'config' : location.hash === '#overview' ? 'overview' : 'lanes';
+  // "#config" / "#overview" / "#models" in the URL opens that tab directly; GPU lanes is home.
+  type Tab = 'lanes' | 'models' | 'overview' | 'config';
+  const hashTab = location.hash.slice(1);
+  const startTab: Tab = (['config', 'overview', 'models'] as const).find((t) => t === hashTab) ?? 'lanes';
   let tab = $state<Tab>(startTab);
   let configMounted = $state(startTab === 'config');
   const openConfig = () => { tab = 'config'; configMounted = true; };
+  // "+ Add model" on a lane opens Models with that GPU chosen.
+  let preselect = $state<number | null>(null);
+  let modelsKey = $state(0);
+  const openModels = (gpu: number | null) => { preselect = gpu; modelsKey++; tab = 'models'; };
   import { GPUService, LanesService, PlacementService } from '../bindings/github.com/packstring/packstring';
   import type { Mapped } from '../bindings/github.com/packstring/packstring/internal/devices/models';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
@@ -126,11 +132,12 @@
   }
 </script>
 
-<main class:wide={tab === 'config'}>
+<main class:wide={tab === 'config' || tab === 'models'}>
   <header>
     <h1>Packstring</h1>
     <nav>
       <button class:active={tab === 'lanes'} onclick={() => (tab = 'lanes')}>GPU lanes</button>
+      <button class:active={tab === 'models'} onclick={() => openModels(null)}>Models</button>
       <button class:active={tab === 'overview'} onclick={() => (tab = 'overview')}>llama-swap</button>
       <button class:active={tab === 'config'} onclick={openConfig}>Config</button>
     </nav>
@@ -138,7 +145,12 @@
   </header>
 
   {#if tab === 'lanes'}
-    <div class="tab"><LanesPage onOpenConfig={openConfig} /></div>
+    <div class="tab"><LanesPage onOpenConfig={openConfig} onAddModel={openModels} /></div>
+  {/if}
+  {#if tab === 'models'}
+    {#key modelsKey}
+      <div class="tab"><ModelsPage {preselect} /></div>
+    {/key}
   {/if}
 
   <!-- Config stays mounted once opened so unsaved edits survive tab switches. -->

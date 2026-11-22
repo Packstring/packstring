@@ -17,6 +17,13 @@ type Settings struct {
 	ConfigPath    string `json:"configPath"`    // empty = %APPDATA%\Packstring\config.yaml
 	Listen        string `json:"listen"`        // empty = 127.0.0.1:8080
 	AutoStart     bool   `json:"autoStart"`     // start llama-swap when the app opens
+
+	// Model library: folders scanned for .gguf files and the user's own
+	// llama-server builds. LM Studio's download folder and builds are added
+	// automatically while LM Studio is installed, unless SkipLMStudio.
+	ModelDirs    []string `json:"modelDirs"`
+	Backends     []string `json:"backends"`
+	SkipLMStudio bool     `json:"skipLMStudio"`
 }
 
 func defaultSettings() Settings {

@@ -1,0 +1,88 @@
+package library
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func write(t *testing.T, path string, size int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, make([]byte, size), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScan(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "pub", "qwen-GGUF", "Qwen-Q4_K_M.gguf"), 3<<20)
+	write(t, filepath.Join(root, "pub", "qwen-GGUF", "mmproj-Qwen-BF16.gguf"), 1<<20)
+	write(t, filepath.Join(root, "big", "Big-Q4-00001-of-00002.gguf"), 2<<20)
+	write(t, filepath.Join(root, "big", "Big-Q4-00002-of-00002.gguf"), 2<<20)
+	write(t, filepath.Join(root, "notes.txt"), 1)
+
+	got := Scan([]string{root, filepath.Join(root, "missing")})
+	if len(got) != 2 {
+		t.Fatalf("got %d entries: %+v", len(got), got)
+	}
+	big, qwen := got[0], got[1]
+	if big.Name != "Big-Q4" || big.FileMiB != 4 || !strings.HasSuffix(big.Path, "00001-of-00002.gguf") {
+		t.Errorf("split model = %+v", big)
+	}
+	if qwen.Name != "Qwen-Q4_K_M" || qwen.Folder != "pub/qwen-GGUF" || !strings.HasSuffix(qwen.MMProj, "mmproj-Qwen-BF16.gguf") {
+		t.Errorf("qwen = %+v", qwen)
+	}
+}
+
+func TestLMStudioBackends(t *testing.T) {
+	root := t.TempDir()
+	be := filepath.Join(root, "extensions", "backends")
+	cuda := filepath.Join(be, "llama.cpp-win-x86_64-nvidia-cuda12-avx2-2.49.0")
+	write(t, filepath.Join(cuda, "llama-server.exe"), 1)
+	write(t, filepath.Join(cuda, "backend-manifest.json"), 0)
+	os.WriteFile(filepath.Join(cuda, "backend-manifest.json"), []byte(`{"version":"2.49.0","gpu":{"framework":"CUDA"},
+		"vendor_lib_package_names":["win-llama-cuda12-vendor-v2"],
+		"engine_protocol_server":{"executable_relative_path":"llama-server.exe"}}`), 0o644)
+	os.MkdirAll(filepath.Join(be, "vendor", "win-llama-cuda12-vendor-v2"), 0o755)
+	// An engine folder without llama-server.exe is skipped.
+	noexe := filepath.Join(be, "llama.cpp-win-x86_64-nvidia-cuda-avx2-2.66.0")
+	write(t, filepath.Join(noexe, "backend-manifest.json"), 0)
+	os.WriteFile(filepath.Join(noexe, "backend-manifest.json"), []byte(`{"version":"2.66.0","gpu":{"framework":"CUDA"},"engine_protocol_server":{"executable_relative_path":"llama-server.exe"}}`), 0o644)
+
+	got := lmStudioBackends(root)
+	if len(got) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	b := got[0]
+	if b.Framework != "CUDA" || b.Label != "LM Studio CUDA 12 · 2.49.0" {
+		t.Errorf("backend = %+v", b)
+	}
+	want := "PATH=" + filepath.Join(be, "vendor", "win-llama-cuda12-vendor-v2") + ";${env.PATH}"
+	if len(b.Env) != 1 || b.Env[0] != want {
+		t.Errorf("env = %q, want %q", b.Env, want)
+	}
+}
+
+func TestPlainBackend(t *testing.T) {
+	b := plainBackend(`C:\llama\llama-b11393-bin-win-vulkan-x64\llama-server.exe`, "settings")
+	if b.Framework != "Vulkan" || b.Version != "b11393" {
+		t.Errorf("%+v", b)
+	}
+}
+
+func TestExpandEnv(t *testing.T) {
+	t.Setenv("PACKSTRING_TEST", "x;y")
+	if got := ExpandEnv([]string{"PATH=a;${env.PACKSTRING_TEST}"}); got[0] != "PATH=a;x;y" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestVersionLess(t *testing.T) {
+	if !versionLess("2.9.0", "2.10.0") || versionLess("2.79.0", "2.66.0") {
+		t.Error("versionLess")
+	}
+}

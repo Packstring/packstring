@@ -11,6 +11,7 @@ package devices
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -64,16 +65,24 @@ func Parse(out string) []Device {
 	return ds
 }
 
-// List runs `binary --list-devices`.
-func List(ctx context.Context, binary string) ([]Device, error) {
+// List runs `binary --list-devices`. env (KEY=VALUE, already expanded) is
+// added to this process's environment, e.g. a PATH with the CUDA DLLs.
+func List(ctx context.Context, binary string, env []string) ([]Device, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "--list-devices")
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	hideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	ds := Parse(string(out))
 	if err != nil && len(ds) == 0 {
-		return nil, fmt.Errorf("%s --list-devices: %w", binary, err)
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && uint32(ee.ExitCode()) == 0xC0000135 {
+			return nil, fmt.Errorf("a DLL it needs is missing (e.g. the CUDA runtime)")
+		}
+		return nil, fmt.Errorf("--list-devices: %w", err)
 	}
 	return ds, nil
 }
@@ -178,24 +187,25 @@ type cacheEntry struct {
 }
 
 // List returns the devices binary reports, from cache when possible.
-func (c *Cache) List(ctx context.Context, binary string) ([]Device, error) {
+func (c *Cache) List(ctx context.Context, binary string, env []string) ([]Device, error) {
 	st, err := os.Stat(binary)
 	if err != nil {
 		return nil, err
 	}
+	key := binary + "\x00" + strings.Join(env, "\x00")
 	c.mu.Lock()
-	if e, ok := c.entries[binary]; ok && e.mod.Equal(st.ModTime()) && e.size == st.Size() {
+	if e, ok := c.entries[key]; ok && e.mod.Equal(st.ModTime()) && e.size == st.Size() {
 		c.mu.Unlock()
 		return e.ds, e.err
 	}
 	c.mu.Unlock()
 
-	ds, err := List(ctx, binary)
+	ds, err := List(ctx, binary, env)
 	c.mu.Lock()
 	if c.entries == nil {
 		c.entries = map[string]cacheEntry{}
 	}
-	c.entries[binary] = cacheEntry{st.ModTime(), st.Size(), ds, err}
+	c.entries[key] = cacheEntry{st.ModTime(), st.Size(), ds, err}
 	c.mu.Unlock()
 	return ds, err
 }

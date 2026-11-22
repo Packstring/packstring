@@ -24,15 +24,19 @@ func main() {
 	}
 	sup := NewSupervisorService(settings)
 	gpus := &GPUService{}
+	lanesSvc := NewLanesService(sup, gpus)
+	cfgSvc := NewConfigService(sup)
+	cfgSvc.lanes = lanesSvc
 
 	app := application.New(application.Options{
 		Name:        appName,
 		Description: "Windows desktop GUI for llama-swap",
 		Services: []application.Service{
 			application.NewService(sup),
-			application.NewService(NewConfigService(sup)),
+			application.NewService(cfgSvc),
 			application.NewService(gpus),
-			application.NewService(NewLanesService(sup, gpus)),
+			application.NewService(lanesSvc),
+			application.NewService(NewModelsService(settings, sup, cfgSvc, lanesSvc)),
 			application.NewService(&PlacementService{}),
 		},
 		Assets: application.AssetOptions{

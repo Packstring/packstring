@@ -5,7 +5,7 @@
   import type { Model } from '../bindings/github.com/packstring/packstring/internal/lanes/models';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
 
-  let { onOpenConfig }: { onOpenConfig?: () => void } = $props();
+  let { onOpenConfig, onAddModel }: { onOpenConfig?: () => void; onAddModel?: (gpu: number) => void } = $props();
 
   let view = $state<LanesView | null>(null);
   let samples: Record<number, Sample> = $state({});
@@ -138,6 +138,7 @@
           {:else}
             <p class="muted small empty">No models pinned here.</p>
           {/each}
+          <button class="add" onclick={() => onAddModel?.(l.gpu.index)}>+ Add model</button>
         </div>
       {/each}
     </div>
@@ -168,9 +169,8 @@
 
     {#if total === 0 && !view.error}
       <p class="muted">
-        No models in config.yaml yet. Add one in the
-        <button class="link" onclick={() => onOpenConfig?.()}>Config</button> tab, with
-        <code>--device</code> to pin it to a GPU.
+        No models in llama-swap yet. Use <strong>+ Add model</strong> on a GPU, the Models tab, or edit
+        <button class="link" onclick={() => onOpenConfig?.()}>config.yaml</button> by hand.
       </p>
     {/if}
   {/if}
@@ -218,5 +218,7 @@
   .split { display: grid; gap: 4px; }
   button { padding: 4px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); cursor: pointer; }
   button:disabled { opacity: 0.5; cursor: default; }
+  button.add { border-style: dashed; color: var(--muted); background: none; padding: 8px; }
+  button.add:hover { color: var(--accent); border-color: var(--accent); }
   button.link { border: none; background: none; padding: 0; color: var(--accent); text-decoration: underline; }
 </style>

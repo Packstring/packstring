@@ -1,0 +1,466 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { ModelsService } from '../bindings/github.com/packstring/packstring';
+  import type {
+    BackendView,
+    LibraryModel,
+    LibraryView,
+    PlacePlan,
+    PlaceRequest,
+  } from '../bindings/github.com/packstring/packstring/models';
+  import type { GPU } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
+
+  // preselect: GPU index chosen from a lane's "+ Add model"; null = none.
+  let { preselect = null, onAdded }: { preselect?: number | null; onAdded?: (id: string) => void } = $props();
+
+  let lib = $state<LibraryView | null>(null);
+  let builds = $state<BackendView[]>([]);
+  let loading = $state(true);
+  let error = $state('');
+
+  let query = $state('');
+  let fitsOnly = $state(false);
+  let selectedPath = $state('');
+  let showHidden = $state(false);
+  let showBuilds = $state(false);
+
+  async function loadLibrary() {
+    try {
+      lib = await ModelsService.Library();
+      error = '';
+    } catch (e) {
+      error = String(e);
+    } finally {
+      loading = false;
+    }
+  }
+  async function loadBuilds() {
+    builds = (await ModelsService.Backends()) ?? [];
+  }
+
+  onMount(() => {
+    loadLibrary();
+    loadBuilds();
+    // Builds are checked in the background; poll until all are done.
+    const t = setInterval(() => {
+      if (builds.some((b) => !b.checked)) loadBuilds();
+    }, 1000);
+    return () => clearInterval(t);
+  });
+
+  const gpus = $derived(lib?.gpus ?? []);
+  const gpuBy = $derived(Object.fromEntries(gpus.map((g) => [g.index, g])) as Record<number, GPU>);
+  const short = (g: GPU | undefined) => {
+    if (!g) return '?';
+    const m = g.name.match(/\b(?:RTX|GTX|RX|Arc)\s+(.*)$/i);
+    return m ? m[1] : g.name;
+  };
+  const gib = (mib: number) => (mib / 1024).toFixed(1);
+
+  const fitRank: Record<string, number> = { fits: 0, 'fits-when-free': 1, split: 2, 'too-big': 3 };
+  const fitText: Record<string, string> = {
+    fits: 'Fits',
+    'fits-when-free': 'Fits when free',
+    split: 'Split only',
+    'too-big': 'Too large',
+  };
+
+  const shown = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    return (lib?.models ?? [])
+      .filter((m) => !q || `${m.name} ${m.folder} ${m.arch} ${m.quant}`.toLowerCase().includes(q))
+      .filter((m) => !fitsOnly || m.overall === 'fits' || m.overall === 'fits-when-free')
+      .sort((a, b) => fitRank[a.overall] - fitRank[b.overall] || a.name.localeCompare(b.name));
+  });
+  const selected = $derived(lib?.models?.find((m) => m.path === selectedPath) ?? null);
+
+  // ---- load form ----------------------------------------------------------
+  let selGPUs: number[] = $state([]);
+  let share = $state(60);
+  let backend = $state('');
+  let ctx = $state(8192);
+  let kv = $state('f16');
+  let flashAttn = $state('on');
+  let vision = $state(true);
+  let extraArgs = $state('--jinja');
+  let id = $state('');
+  let name = $state('');
+  let plan = $state<PlacePlan | null>(null);
+  let busy = $state(false);
+  let result = $state('');
+
+  // Choosing a model resets the form to sensible defaults (like LM Studio).
+  function choose(m: LibraryModel) {
+    selectedPath = m.path;
+    result = '';
+    id = '';
+    name = '';
+    ctx = Math.min(lib?.defaultCtx ?? 8192, m.maxCtx || 8192);
+    vision = !!m.mmproj;
+    if (preselect !== null && gpuBy[preselect]) {
+      selGPUs = [preselect];
+    } else {
+      const fit = (m.fits ?? []).find((f) => f.status === 'fits') ?? (m.fits ?? []).find((f) => f.status === 'fits-when-free');
+      selGPUs = fit ? [fit.gpu] : m.overall === 'split' ? gpus.map((g) => g.index) : gpus.length ? [gpus[0].index] : [];
+    }
+    if (selGPUs.length === 2) share = defaultShare();
+    backend = '';
+  }
+
+  function defaultShare() {
+    const [a, b] = selGPUs.map((i) => gpuBy[i]);
+    return a && b ? Math.round((a.totalMiB / (a.totalMiB + b.totalMiB)) * 100) : 50;
+  }
+
+  function toggleGPU(i: number) {
+    selGPUs = selGPUs.includes(i) ? selGPUs.filter((x) => x !== i) : [...selGPUs, i];
+    if (selGPUs.length === 2) share = defaultShare();
+    backend = '';
+  }
+
+  // Builds that can see every selected GPU. Default: CUDA when all selected
+  // cards are NVIDIA, ROCm for all-AMD if present, else Vulkan; newest first.
+  const usable = $derived(builds.filter((b) => b.checked && !b.error && selGPUs.every((g) => (b.gpus ?? []).includes(g))));
+  const checking = $derived(builds.some((b) => !b.checked));
+  const preferred = $derived.by(() => {
+    const vendors = new Set(selGPUs.map((i) => gpuBy[i]?.vendor));
+    const want = vendors.size === 1 && vendors.has('nvidia') ? 'CUDA' : vendors.size === 1 && vendors.has('amd') ? 'ROCm' : '';
+    return usable.find((b) => want && b.framework === want) ?? usable.find((b) => b.framework === 'Vulkan') ?? usable[0];
+  });
+  $effect(() => {
+    if (selected && (!backend || !usable.some((b) => b.path === backend)) && preferred) backend = preferred.path;
+  });
+
+  const request = $derived<PlaceRequest | null>(
+    selected
+      ? {
+          model: selected.path,
+          mmproj: vision && selected.mmproj ? selected.mmproj : '',
+          gpus: selGPUs,
+          split: selGPUs.length === 2 ? [share, 100 - share] : null,
+          backend,
+          ctx,
+          kv,
+          flashAttn,
+          extraArgs,
+          id,
+          name,
+        }
+      : null,
+  );
+
+  $effect(() => {
+    const r = request;
+    if (!r) {
+      plan = null;
+      return;
+    }
+    const t = setTimeout(async () => {
+      plan = await ModelsService.Plan(r);
+    }, 200);
+    return () => clearTimeout(t);
+  });
+
+  async function add(load: boolean) {
+    if (!request) return;
+    busy = true;
+    result = '';
+    try {
+      const r = await ModelsService.Add(request, load);
+      if (r.saved) {
+        result = load ? `Added ${r.id}; loading it now.` : `Added ${r.id} to llama-swap.`;
+        await loadLibrary();
+        onAdded?.(r.id);
+      } else {
+        result = r.error || 'Not saved';
+        for (const p of r.problems ?? []) result += `\n${p.line ? 'line ' + p.line + ': ' : ''}${p.message}`;
+      }
+    } catch (e) {
+      result = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function addFolder() {
+    if (await ModelsService.AddFolder()) await loadLibrary();
+  }
+  async function removeFolder(p: string) {
+    await ModelsService.RemoveFolder(p);
+    await loadLibrary();
+    await loadBuilds();
+  }
+  async function addBuild() {
+    if (await ModelsService.AddBackend()) await loadBuilds();
+  }
+
+  const barPct = (need: number, total: number) => Math.min(100, (need / Math.max(total, 1)) * 100);
+</script>
+
+<section class="panel">
+  <div class="row between wrap">
+    <h2>Models</h2>
+    <div class="row wrap">
+      <input class="search" placeholder="Search models" bind:value={query} />
+      <label class="small"><input type="checkbox" bind:checked={fitsOnly} /> Fits only</label>
+      <button onclick={addFolder}>Add folder…</button>
+    </div>
+  </div>
+
+  <div class="dirs small">
+    {#each lib?.dirs ?? [] as d (d.path)}
+      <span class="chip" class:missing={!d.exists} title={d.path}>
+        {d.source === 'LM Studio' ? 'LM Studio: ' : ''}{d.path}
+        <button class="x" aria-label="Stop scanning {d.path}" onclick={() => removeFolder(d.path)}>×</button>
+      </span>
+    {:else}
+      <span class="muted">No model folders yet. Add the folder where your .gguf files are.</span>
+    {/each}
+  </div>
+
+  {#if error}<p class="err">{error}</p>{/if}
+
+  <div class="split-view">
+    <div class="list" role="listbox" aria-label="Models">
+      {#if loading}
+        <p class="muted pad">Reading model files…</p>
+      {/if}
+      {#each shown as m (m.path)}
+        <button class="item" class:sel={m.path === selectedPath} role="option" aria-selected={m.path === selectedPath} onclick={() => choose(m)}>
+          <div class="row between">
+            <strong class="ellipsis">{m.name}</strong>
+            <span class="fit {m.overall}">{fitText[m.overall]}</span>
+          </div>
+          <div class="muted small ellipsis">{m.folder || m.root}</div>
+          <div class="row wrap small meta">
+            {#if m.params}<span>{m.params}</span>{/if}
+            {#if m.quant}<span>{m.quant}</span>{/if}
+            <span>{m.arch}</span>
+            <span>{gib(m.fileMiB)} GiB</span>
+            {#if m.mmproj}<span class="tag">vision</span>{/if}
+            {#if m.inConfig?.length}<span class="tag on">in llama-swap</span>{/if}
+          </div>
+          <div class="row wrap small">
+            {#each m.fits ?? [] as f}
+              <span class="dot {f.status}" title="{gpuBy[f.gpu]?.name}: {fitText[f.status]} (~{gib(m.needMiB)} GiB at {lib?.defaultCtx} ctx)">{short(gpuBy[f.gpu])}</span>
+            {/each}
+          </div>
+        </button>
+      {:else}
+        {#if !loading}<p class="muted pad">No models match.</p>{/if}
+      {/each}
+      {#if lib?.hidden?.length}
+        <button class="link pad" onclick={() => (showHidden = !showHidden)}>
+          {lib.hidden.length} file{lib.hidden.length === 1 ? '' : 's'} hidden {showHidden ? '▴' : '▾'}
+        </button>
+        {#if showHidden}
+          <ul class="hidden small">
+            {#each lib.hidden as h}<li title={h.path}><strong>{h.name}</strong>: {h.reason}</li>{/each}
+          </ul>
+        {/if}
+      {/if}
+    </div>
+
+    <div class="detail">
+      {#if !selected}
+        <p class="muted pad">Pick a model to see where it fits and load it onto a GPU.</p>
+      {:else}
+        <h3 class="ellipsis" title={selected.path}>{selected.name}</h3>
+        <p class="muted small ellipsis" title={selected.path}>{selected.path}</p>
+
+        <div class="field">
+          <span class="lbl">Load on</span>
+          <div class="row wrap">
+            {#each gpus as g (g.index)}
+              {@const f = selected.fits?.find((x) => x.gpu === g.index)}
+              <button class="gpu-btn" class:on={selGPUs.includes(g.index)} onclick={() => toggleGPU(g.index)}>
+                <span class="dot {f?.status}"></span>{g.name}
+              </button>
+            {/each}
+          </div>
+          {#if selGPUs.length === 2}
+            <label class="lbl">
+              Split: {share}% {short(gpuBy[selGPUs[0]])} / {100 - share}% {short(gpuBy[selGPUs[1]])}
+              <input type="range" min="5" max="95" bind:value={share} />
+            </label>
+          {/if}
+        </div>
+
+        <label class="field">
+          <span class="lbl">llama-server build</span>
+          <select bind:value={backend} disabled={!usable.length}>
+            {#each usable as b (b.path)}
+              <option value={b.path}>{b.label} — {(b.devices ?? []).filter((d) => selGPUs.includes(d.gpu)).map((d) => d.name).join(', ')}</option>
+            {/each}
+          </select>
+          {#if checking}<span class="muted small">Checking builds…</span>{/if}
+          {#if !checking && !usable.length}
+            <span class="warn small">No build can use {selGPUs.length > 1 ? 'all of these GPUs' : 'this GPU'}. <button class="link" onclick={addBuild}>Add a llama-server build…</button></span>
+          {/if}
+        </label>
+
+        <div class="grid2">
+          <label class="field">
+            <span class="lbl">Context: {ctx.toLocaleString()} tokens{selected.maxCtx ? ` (max ${selected.maxCtx.toLocaleString()})` : ''}</span>
+            <input type="range" min="2048" max={selected.maxCtx || 131072} step="1024" bind:value={ctx} />
+          </label>
+          <label class="field">
+            <span class="lbl">KV cache</span>
+            <select bind:value={kv}><option>f16</option><option>q8_0</option><option>q4_0</option></select>
+          </label>
+          <label class="field">
+            <span class="lbl">Flash attention</span>
+            <select bind:value={flashAttn}><option>on</option><option>auto</option><option>off</option></select>
+          </label>
+          {#if selected.mmproj}
+            <label class="field check"><input type="checkbox" bind:checked={vision} /> Vision (mmproj)</label>
+          {/if}
+          <label class="field">
+            <span class="lbl">Model ID (what clients request)</span>
+            <input bind:value={id} placeholder={plan?.id ?? ''} />
+          </label>
+          <label class="field">
+            <span class="lbl">Display name</span>
+            <input bind:value={name} placeholder={selected.name} />
+          </label>
+          <label class="field wide">
+            <span class="lbl">Extra llama-server args</span>
+            <input bind:value={extraArgs} />
+          </label>
+        </div>
+
+        {#if plan}
+          <div class="needs">
+            {#each plan.needs ?? [] as n (n.gpu)}
+              {@const usedPct = barPct(n.totalMiB - n.freeMiB, n.totalMiB)}
+              <div class="need">
+                <div class="row between small">
+                  <span>{gpuBy[n.gpu]?.name} <code>{n.device}</code></span>
+                  <span class="fit {n.status}">{fitText[n.status] ?? ''}</span>
+                </div>
+                <div class="bar" title="needs {gib(n.needMiB)} of {gib(n.poolMiB)} GiB pool; {gib(n.freeMiB)} GiB free now">
+                  <div class="used" style="width:{usedPct}%"></div>
+                  <div class="need-fill {n.status}" style="left:{n.status === 'fits' ? usedPct : 0}%; width:{Math.min(barPct(n.needMiB, n.totalMiB), n.status === 'fits' ? 100 - usedPct : 100)}%"></div>
+                </div>
+                <div class="muted small">needs ~{gib(n.needMiB)} GiB · {gib(n.freeMiB)} free now · {gib(n.totalMiB)} total</div>
+              </div>
+            {/each}
+          </div>
+          {#each plan.issues ?? [] as i}
+            <p class="issue {i.level}">{i.message}</p>
+          {/each}
+          {#if plan.cmd}
+            <details>
+              <summary class="small">Command llama-swap will run</summary>
+              <pre>{plan.cmd}{#each plan.env ?? [] as e}{'\n'}env: {e}{/each}</pre>
+            </details>
+          {/if}
+          <div class="row">
+            <button class="primary" disabled={!plan.canAdd || busy} onclick={() => add(true)}>Add and load</button>
+            <button disabled={!plan.canAdd || busy} onclick={() => add(false)}>Add to llama-swap</button>
+          </div>
+        {/if}
+        {#if result}<p class="result">{result}</p>{/if}
+      {/if}
+    </div>
+  </div>
+
+  <button class="link" onclick={() => (showBuilds = !showBuilds)}>llama-server builds ({builds.length}) {showBuilds ? '▴' : '▾'}</button>
+  {#if showBuilds}
+    <table class="builds small">
+      <thead><tr><th>Build</th><th>From</th><th>Devices</th></tr></thead>
+      <tbody>
+        {#each builds as b (b.path)}
+          <tr title={b.path}>
+            <td>{b.label}</td>
+            <td>{b.source}</td>
+            <td>
+              {#if !b.checked}<span class="muted">checking…</span>
+              {:else if b.error}<span class="err">{b.error}</span>
+              {:else}{(b.devices ?? []).map((d) => `${d.name} ${short(gpuBy[d.gpu]) === '?' ? d.description : short(gpuBy[d.gpu])}`).join(', ')}{/if}
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+    <button onclick={addBuild}>Add a llama-server build…</button>
+  {/if}
+</section>
+
+<style>
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: grid; gap: 12px; }
+  h2 { font-size: 16px; }
+  h3 { font-size: 15px; }
+  p { margin: 0; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .between { justify-content: space-between; }
+  .wrap { flex-wrap: wrap; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .err { color: var(--err); }
+  .warn { color: var(--warn); }
+  .pad { padding: 12px; }
+  .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  code { font-size: 11px; }
+
+  input:not([type='checkbox']):not([type='range']), select { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); min-width: 0; }
+  button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.link { border: none; background: none; padding: 0; color: var(--accent); text-align: left; }
+  .search { width: 220px; }
+
+  .dirs { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 4px 2px 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip.missing { color: var(--err); }
+  .chip .x { border: none; background: none; padding: 0 6px; color: var(--muted); }
+
+  .split-view { display: grid; grid-template-columns: minmax(260px, 2fr) 3fr; gap: 12px; min-height: 360px; }
+  @media (max-width: 860px) { .split-view { grid-template-columns: 1fr; } }
+  .list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden auto; max-height: 62vh; background: var(--bg); min-width: 0; }
+  .item { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--border); border-radius: 0; padding: 10px 12px; background: none; }
+  .item .row { min-width: 0; }
+  .item .fit { flex: none; }
+  .item.sel { background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+  .meta { gap: 2px 10px; color: var(--muted); }
+  .tag { border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
+  .tag.on { color: var(--ok); border-color: var(--ok); }
+
+  .fit { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+  .fit.fits { color: var(--ok); }
+  .fit.fits-when-free { color: var(--warn); }
+  .fit.split { color: var(--accent); }
+  .fit.too-big { color: var(--err); }
+  .dot { display: inline-flex; align-items: center; gap: 4px; }
+  .dot::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.fits::before { background: var(--ok); }
+  .dot.fits-when-free::before { background: var(--warn); }
+  .dot.too-big::before { background: var(--err); }
+  .hidden { margin: 0 12px 12px; padding-left: 16px; color: var(--muted); display: grid; gap: 2px; }
+
+  .detail { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 12px; align-content: start; overflow-y: auto; max-height: 62vh; }
+  .field { display: grid; gap: 4px; }
+  .field.check { display: flex; align-items: center; gap: 8px; }
+  .lbl { font-size: 12px; color: var(--muted); }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+  .grid2 .wide { grid-column: 1 / -1; }
+  .gpu-btn { display: inline-flex; align-items: center; gap: 6px; }
+  .gpu-btn.on { border-color: var(--accent); background: var(--panel); box-shadow: inset 0 0 0 1px var(--accent); }
+
+  .needs { display: grid; gap: 10px; }
+  .need { display: grid; gap: 4px; }
+  .bar { position: relative; height: 10px; border-radius: 5px; background: var(--code-bg); overflow: hidden; }
+  .bar .used { position: absolute; inset: 0 auto 0 0; background: var(--border); }
+  .bar .need-fill { position: absolute; top: 0; bottom: 0; opacity: 0.85; background: var(--ok); }
+  .need-fill.fits-when-free { background: var(--warn); }
+  .need-fill.too-big { background: var(--err); }
+  .issue { font-size: 12px; }
+  .issue.error { color: var(--err); }
+  .issue.warning { color: var(--warn); }
+  .issue.info { color: var(--muted); }
+  pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; white-space: pre-wrap; word-break: break-all; margin: 6px 0 0; font-size: 12px; }
+  .result { white-space: pre-wrap; font-size: 13px; }
+
+  .builds { border-collapse: collapse; width: 100%; }
+  .builds th, .builds td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+</style>

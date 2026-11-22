@@ -3,6 +3,7 @@ package lanes
 import (
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/packstring/packstring/internal/gpu"
@@ -12,11 +13,46 @@ import (
 // Other is VRAM on a GPU that llama-swap didn't put there: another app's
 // model (LM Studio, Ollama...), or the desktop and ordinary apps.
 type Other struct {
-	App     string `json:"app"`     // e.g. "LM Studio", "Ollama", "Desktop and other apps"
-	Model   string `json:"model"`   // model file name, when the command line shows it
-	Detail  string `json:"detail"`  // e.g. the process names in a group
+	App     string `json:"app"`    // e.g. "LM Studio", "Ollama", "Desktop and other apps"
+	Model   string `json:"model"`  // model file name, when the command line shows it
+	Detail  string `json:"detail"` // e.g. the process names in a group
 	PIDs    []int  `json:"pids"`
 	UsedMiB int    `json:"usedMiB"`
+}
+
+// PoolName is the capacity-router pool for a GPU, from its name without the
+// vendor ("AMD Radeon RX 7900 XTX" -> "radeon-rx-7900-xtx"). Identical cards
+// get their index appended so each has its own pool.
+func PoolName(all []gpu.GPU, g gpu.GPU) string {
+	slug := func(s string) string {
+		s = strings.ToLower(s)
+		for _, v := range []string{"(tm)", "(r)", "nvidia", "amd", "intel"} {
+			s = strings.ReplaceAll(s, v, " ")
+		}
+		var b strings.Builder
+		dash := false
+		for _, r := range s {
+			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+				b.WriteRune(r)
+				dash = false
+			} else if !dash && b.Len() > 0 {
+				b.WriteByte('-')
+				dash = true
+			}
+		}
+		out := strings.TrimRight(b.String(), "-")
+		if out == "" {
+			out = "gpu"
+		}
+		return out
+	}
+	name := slug(g.Name)
+	for _, o := range all {
+		if o.Index != g.Index && slug(o.Name) == name {
+			return name + "-" + strconv.Itoa(g.Index)
+		}
+	}
+	return name
 }
 
 // Servers whose VRAM is a loaded model; anything else is grouped as

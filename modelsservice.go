@@ -1,0 +1,699 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"github.com/packstring/packstring/internal/configstore"
+	"github.com/packstring/packstring/internal/devices"
+	"github.com/packstring/packstring/internal/estimator"
+	"github.com/packstring/packstring/internal/gpu"
+	"github.com/packstring/packstring/internal/lanes"
+	"github.com/packstring/packstring/internal/library"
+	"github.com/packstring/packstring/internal/placement"
+)
+
+// headroomMiB is kept free on every GPU when sizing its capacity pool, for
+// the desktop, the driver and estimate error.
+const headroomMiB = 1024
+
+// defaultCtx is the context the library's fit badges assume (like LM
+// Studio's list, which judges fit at a default context).
+const defaultCtx = 8192
+
+// Fit statuses, best first.
+const (
+	FitNow      = "fits"           // fits in the GPU's free VRAM right now
+	FitWhenFree = "fits-when-free" // fits once other models on the card unload
+	FitSplit    = "split"          // too big for any one GPU, fits across them
+	FitTooBig   = "too-big"        // doesn't fit even split
+)
+
+// ModelsService is the model library: find models and builds on disk, judge
+// what fits where, and add a placement to config.yaml.
+type ModelsService struct {
+	st    *settingsStore
+	sup   *SupervisorService
+	cfg   *ConfigService
+	lanes *LanesService
+
+	mu      sync.Mutex
+	info    map[string]infoEntry // path -> cached GGUF info + default estimate
+	builds  map[string]*BackendView
+	checked bool // background --list-devices run started
+}
+
+type infoEntry struct {
+	mod  time.Time
+	info estimator.Result
+	need int // single GPU MiB at defaultCtx, 0 if unknown
+	err  error
+}
+
+func NewModelsService(st *settingsStore, sup *SupervisorService, cfg *ConfigService, l *LanesService) *ModelsService {
+	return &ModelsService{st: st, sup: sup, cfg: cfg, lanes: l, info: map[string]infoEntry{}, builds: map[string]*BackendView{}}
+}
+
+// ---- Library ---------------------------------------------------------------
+
+// ModelDir is one folder the library scans.
+type ModelDir struct {
+	Path   string `json:"path"`
+	Source string `json:"source"` // "LM Studio" | "yours"
+	Exists bool   `json:"exists"`
+}
+
+// GPUFit is how a model fits on one GPU at the default context.
+type GPUFit struct {
+	GPU    int    `json:"gpu"`
+	Status string `json:"status"` // FitNow | FitWhenFree | FitTooBig
+}
+
+// LibraryModel is one compatible model.
+type LibraryModel struct {
+	library.Entry
+	Arch     string   `json:"arch"`
+	Params   string   `json:"params"`
+	Quant    string   `json:"quant"`
+	MaxCtx   int      `json:"maxCtx"`
+	NeedMiB  int      `json:"needMiB"` // one GPU, defaultCtx, f16 KV, flash attention
+	Fits     []GPUFit `json:"fits"`
+	Overall  string   `json:"overall"`
+	InConfig []string `json:"inConfig"` // llama-swap model IDs already using this file
+}
+
+// Hidden is a .gguf the library won't offer, and why.
+type Hidden struct {
+	Path   string `json:"path"`
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// LibraryView is the Models screen's list.
+type LibraryView struct {
+	Dirs       []ModelDir     `json:"dirs"`
+	Models     []LibraryModel `json:"models"`
+	Hidden     []Hidden       `json:"hidden"`
+	GPUs       []gpu.GPU      `json:"gpus"` // discrete GPUs, lane order
+	DefaultCtx int            `json:"defaultCtx"`
+}
+
+func (m *ModelsService) dirs() []ModelDir {
+	set := m.st.get()
+	var out []ModelDir
+	seen := map[string]bool{}
+	add := func(p, src string) {
+		k := strings.ToLower(filepath.Clean(p))
+		if p == "" || seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, ModelDir{Path: p, Source: src, Exists: isDir(p)})
+	}
+	for _, d := range set.ModelDirs {
+		add(d, "yours")
+	}
+	if !set.SkipLMStudio {
+		if d := library.LMStudioModelsDir(); d != "" && isDir(d) {
+			add(d, "LM Studio")
+		}
+	}
+	return out
+}
+
+func isDir(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}
+
+func (m *ModelsService) discrete() []gpu.GPU {
+	var out []gpu.GPU
+	for _, g := range m.lanes.gpuInfo() {
+		if !g.Integrated {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+func (m *ModelsService) cachedInfo(path string) infoEntry {
+	st, err := os.Stat(path)
+	if err != nil {
+		return infoEntry{err: err}
+	}
+	m.mu.Lock()
+	e, ok := m.info[path]
+	m.mu.Unlock()
+	if ok && e.mod.Equal(st.ModTime()) {
+		return e
+	}
+	e = infoEntry{mod: st.ModTime()}
+	e.info, e.err = estimator.Info(path)
+	if e.err == nil && e.info.Type == "model" {
+		if est, err := estimator.Estimate(estimator.Request{Model: path, Ctx: min(defaultCtx, max(e.info.MaxCtx, 512)), FlashAttn: true}); err == nil && len(est.PerGPUMiB) > 0 {
+			e.need = est.PerGPUMiB[0]
+		}
+	}
+	m.mu.Lock()
+	m.info[path] = e
+	m.mu.Unlock()
+	return e
+}
+
+// fitOn judges need MiB against one GPU.
+func fitOn(need int, g gpu.GPU, free map[int]int) string {
+	switch {
+	case need <= 0:
+		return ""
+	case need <= free[g.Index]-256:
+		return FitNow
+	case need <= g.TotalMiB-headroomMiB:
+		return FitWhenFree
+	}
+	return FitTooBig
+}
+
+func (m *ModelsService) freeMiB() map[int]int {
+	out := map[int]int{}
+	if s, err := m.lanes.gpus.Sample(); err == nil {
+		for _, x := range s {
+			out[x.Index] = x.FreeMiB
+		}
+	}
+	return out
+}
+
+// Library scans the model folders. Files that aren't loadable models
+// (projectors, adapters, unreadable files) go to Hidden with a reason.
+func (m *ModelsService) Library() LibraryView {
+	v := LibraryView{Dirs: m.dirs(), GPUs: m.discrete(), DefaultCtx: defaultCtx}
+	var roots []string
+	for _, d := range v.Dirs {
+		if d.Exists {
+			roots = append(roots, d.Path)
+		}
+	}
+	used := m.modelsInConfig()
+	free := m.freeMiB()
+	totalPool := 0
+	for _, g := range v.GPUs {
+		totalPool += g.TotalMiB - headroomMiB
+	}
+	for _, e := range library.Scan(roots) {
+		ie := m.cachedInfo(e.Path)
+		switch {
+		case ie.err != nil:
+			v.Hidden = append(v.Hidden, Hidden{e.Path, e.Name, "can't read it as GGUF: " + ie.err.Error()})
+			continue
+		case ie.info.Type != "model":
+			v.Hidden = append(v.Hidden, Hidden{e.Path, e.Name, "a " + ie.info.Type + " file, not a model"})
+			continue
+		case ie.need == 0:
+			v.Hidden = append(v.Hidden, Hidden{e.Path, e.Name, "llama.cpp architecture " + ie.info.Arch + " couldn't be sized"})
+			continue
+		}
+		lm := LibraryModel{
+			Entry: e, Arch: ie.info.Arch, Params: ie.info.Parameters, Quant: ie.info.Quant,
+			MaxCtx: ie.info.MaxCtx, NeedMiB: ie.need, InConfig: used[strings.ToLower(e.Path)],
+		}
+		best := FitTooBig
+		rank := map[string]int{FitNow: 0, FitWhenFree: 1, FitSplit: 2, FitTooBig: 3}
+		for _, g := range v.GPUs {
+			s := fitOn(lm.NeedMiB, g, free)
+			lm.Fits = append(lm.Fits, GPUFit{GPU: g.Index, Status: s})
+			if rank[s] < rank[best] {
+				best = s
+			}
+		}
+		if best == FitTooBig && len(v.GPUs) > 1 && lm.NeedMiB <= totalPool {
+			best = FitSplit
+		}
+		lm.Overall = best
+		v.Models = append(v.Models, lm)
+	}
+	return v
+}
+
+// modelsInConfig maps a lower-cased .gguf path to the llama-swap IDs using it.
+func (m *ModelsService) modelsInConfig() map[string][]string {
+	out := map[string][]string{}
+	d, err := m.loadConfig()
+	if err != nil {
+		return out
+	}
+	ms, _ := configstore.Models(d.Text)
+	global := configstore.GlobalMacros(d.Text)
+	for _, s := range ms {
+		c := lanes.Parse(lanes.Expand(s.Cmd, s.ID, s.Macros, global))
+		if c.Model != "" {
+			k := strings.ToLower(filepath.Clean(c.Model))
+			out[k] = append(out[k], s.ID)
+		}
+	}
+	return out
+}
+
+func (m *ModelsService) loadConfig() (configstore.Doc, error) {
+	p := m.sup.Info().Config
+	if p == "" {
+		return configstore.Doc{}, errors.New("no config file: check Settings")
+	}
+	return configstore.New(p).Load()
+}
+
+// AddFolder asks for a folder with the native picker and adds it.
+func (m *ModelsService) AddFolder() (string, error) {
+	p, err := application.Get().Dialog.OpenFile().
+		SetTitle("Add a model folder").CanChooseDirectories(true).CanChooseFiles(false).
+		PromptForSingleSelection()
+	if err != nil || p == "" {
+		return "", err
+	}
+	set := m.st.get()
+	for _, d := range set.ModelDirs {
+		if strings.EqualFold(filepath.Clean(d), filepath.Clean(p)) {
+			return p, nil
+		}
+	}
+	set.ModelDirs = append(set.ModelDirs, p)
+	return p, m.st.set(set)
+}
+
+// RemoveFolder stops scanning a folder (LM Studio's: turns it off).
+func (m *ModelsService) RemoveFolder(p string) error {
+	set := m.st.get()
+	if strings.EqualFold(filepath.Clean(p), filepath.Clean(library.LMStudioModelsDir())) {
+		set.SkipLMStudio = true
+	}
+	set.ModelDirs = slices.DeleteFunc(set.ModelDirs, func(d string) bool {
+		return strings.EqualFold(filepath.Clean(d), filepath.Clean(p))
+	})
+	return m.st.set(set)
+}
+
+// SetUseLMStudio turns LM Studio's models folder and builds on or off.
+func (m *ModelsService) SetUseLMStudio(on bool) error {
+	set := m.st.get()
+	set.SkipLMStudio = !on
+	return m.st.set(set)
+}
+
+// ---- Builds ----------------------------------------------------------------
+
+// BackendView is a llama-server build and what it can see.
+type BackendView struct {
+	library.Backend
+	Checked bool             `json:"checked"` // --list-devices has run
+	Devices []devices.Mapped `json:"devices"`
+	GPUs    []int            `json:"gpus"` // discrete GPUs it can use
+	Error   string           `json:"error"`
+}
+
+// Backends lists llama-server builds. The first call starts checking each
+// one with --list-devices in the background; call again to see results.
+func (m *ModelsService) Backends() []BackendView {
+	set := m.st.get()
+	var inConfig []string
+	if d, err := m.loadConfig(); err == nil {
+		ms, _ := configstore.Models(d.Text)
+		g := configstore.GlobalMacros(d.Text)
+		for _, s := range ms {
+			if c := lanes.Parse(lanes.Expand(s.Cmd, s.ID, s.Macros, g)); c.LlamaServer {
+				inConfig = append(inConfig, c.Binary)
+			}
+		}
+	}
+	found := library.FindBackends(set.Backends, inConfig, !set.SkipLMStudio)
+
+	m.mu.Lock()
+	var todo []*BackendView
+	out := make([]BackendView, 0, len(found))
+	for _, b := range found {
+		bv, ok := m.builds[b.Path]
+		if !ok {
+			bv = &BackendView{Backend: b}
+			m.builds[b.Path] = bv
+			todo = append(todo, bv)
+		}
+		out = append(out, *bv)
+	}
+	m.mu.Unlock()
+	if len(todo) > 0 {
+		go m.check(todo)
+	}
+	return out
+}
+
+func (m *ModelsService) check(todo []*BackendView) {
+	gpus := m.lanes.gpuInfo()
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, bv := range todo {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(bv *BackendView) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			ds, err := m.lanes.devs.List(context.Background(), bv.Path, library.ExpandEnv(bv.Env))
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			bv.Checked = true
+			if err != nil {
+				bv.Error = err.Error()
+				return
+			}
+			bv.Devices = devices.Match(gpus, ds)
+			for _, d := range bv.Devices {
+				if d.GPU >= 0 && !slices.Contains(bv.GPUs, d.GPU) {
+					for _, g := range gpus {
+						if g.Index == d.GPU && !g.Integrated {
+							bv.GPUs = append(bv.GPUs, d.GPU)
+						}
+					}
+				}
+				if bv.Framework == "" || bv.Framework == "CPU" {
+					bv.Framework = d.Backend
+				}
+			}
+			if len(bv.Devices) == 0 && bv.Framework != "CPU" {
+				bv.Error = "sees no GPUs"
+			}
+		}(bv)
+	}
+	wg.Wait()
+}
+
+func (m *ModelsService) backend(path string) (BackendView, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	bv, ok := m.builds[path]
+	if !ok {
+		return BackendView{}, false
+	}
+	return *bv, true
+}
+
+// AddBackend asks for a llama-server.exe with the native picker and adds it.
+func (m *ModelsService) AddBackend() (string, error) {
+	p, err := application.Get().Dialog.OpenFile().
+		SetTitle("Add a llama-server build").CanChooseFiles(true).
+		AddFilter("llama-server", "llama-server*.exe").PromptForSingleSelection()
+	if err != nil || p == "" {
+		return "", err
+	}
+	set := m.st.get()
+	if !slices.ContainsFunc(set.Backends, func(b string) bool { return strings.EqualFold(b, p) }) {
+		set.Backends = append(set.Backends, p)
+	}
+	return p, m.st.set(set)
+}
+
+// ---- Placing a model -------------------------------------------------------
+
+// PlaceRequest is the load form.
+type PlaceRequest struct {
+	Model     string `json:"model"`
+	MMProj    string `json:"mmproj"` // "" = no vision
+	GPUs      []int  `json:"gpus"`   // gpu indexes, --device order
+	Split     []int  `json:"split"`  // percent per GPU when 2+
+	Backend   string `json:"backend"`
+	Ctx       int    `json:"ctx"`
+	KV        string `json:"kv"`        // f16 | q8_0 | q4_0
+	FlashAttn string `json:"flashAttn"` // on | off | auto
+	ExtraArgs string `json:"extraArgs"`
+	ID        string `json:"id"` // "" = derive from the file name
+	Name      string `json:"name"`
+}
+
+// GPUNeed is the estimate for one GPU of a placement.
+type GPUNeed struct {
+	GPU      int    `json:"gpu"`
+	Device   string `json:"device"`
+	NeedMiB  int    `json:"needMiB"`
+	FreeMiB  int    `json:"freeMiB"`
+	PoolMiB  int    `json:"poolMiB"`
+	TotalMiB int    `json:"totalMiB"`
+	Status   string `json:"status"`
+}
+
+// PlacePlan is what Add would write, shown live in the form.
+type PlacePlan struct {
+	ID       string            `json:"id"`
+	Cmd      string            `json:"cmd"`
+	Env      []string          `json:"env"`
+	Needs    []GPUNeed         `json:"needs"`
+	Issues   []placement.Issue `json:"issues"`
+	MaxCtx   int               `json:"maxCtx"`
+	Routing  string            `json:"routing"` // current routing mode
+	CanAdd   bool              `json:"canAdd"`
+	newModel configstore.NewModel
+	pools    map[string]int
+}
+
+var idUnsafe = strings.NewReplacer(" ", "-", "_", "-", ".", "-", "/", "-", `\`, "-", ":", "-")
+
+func suggestID(file string, taken map[string]bool) string {
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(file), filepath.Ext(file)))
+	base = idUnsafe.Replace(base)
+	for strings.Contains(base, "--") {
+		base = strings.ReplaceAll(base, "--", "-")
+	}
+	base = strings.Trim(base, "-")
+	if base == "" {
+		base = "model"
+	}
+	id := base
+	for n := 2; taken[id]; n++ {
+		id = fmt.Sprintf("%s-%d", base, n)
+	}
+	return id
+}
+
+// Plan works out the cmd, env, VRAM per GPU and problems for a placement.
+func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
+	var p PlacePlan
+	issue := func(level, msg string) { p.Issues = append(p.Issues, placement.Issue{Level: level, Message: msg}) }
+
+	d, err := m.loadConfig()
+	if err != nil {
+		issue("error", err.Error())
+		return p
+	}
+	p.Routing, _ = configstore.RoutingMode(d.Text)
+	existing, _ := configstore.Models(d.Text)
+	taken := map[string]bool{}
+	for _, e := range existing {
+		taken[e.ID] = true
+	}
+	p.ID = r.ID
+	if p.ID == "" {
+		p.ID = suggestID(r.Model, taken)
+	} else if taken[p.ID] {
+		issue("error", fmt.Sprintf("a model called %q already exists", p.ID))
+	}
+
+	all := m.lanes.gpuInfo()
+	byIdx := map[int]gpu.GPU{}
+	for _, g := range all {
+		byIdx[g.Index] = g
+	}
+	if len(r.GPUs) == 0 {
+		issue("error", "choose a GPU")
+		return p
+	}
+	bv, ok := m.backend(r.Backend)
+	switch {
+	case r.Backend == "":
+		issue("error", "choose a llama-server build")
+		return p
+	case !ok:
+		issue("error", "unknown build: "+r.Backend)
+		return p
+	case !bv.Checked:
+		issue("info", "still checking which GPUs this build can see…")
+		return p
+	case bv.Error != "":
+		issue("error", filepath.Base(filepath.Dir(bv.Path))+": "+bv.Error)
+		return p
+	}
+	var devs []string
+	for _, gi := range r.GPUs {
+		name := ""
+		for _, dm := range bv.Devices {
+			if dm.GPU == gi {
+				name = dm.Name
+				break
+			}
+		}
+		if name == "" {
+			issue("error", fmt.Sprintf("%s can't see %s; pick another build", bv.Label, byIdx[gi].Name))
+			return p
+		}
+		devs = append(devs, name)
+	}
+
+	extra := strings.TrimSpace(r.ExtraArgs)
+	if r.MMProj != "" {
+		extra = strings.TrimSpace("--mmproj " + quoteArg(r.MMProj) + " " + extra)
+	}
+	pl := placement.Placement{
+		Binary: r.Backend, Model: r.Model, Devices: devs, SplitMode: placement.SplitLayer,
+		GPULayers: -1, Ctx: r.Ctx, KVCacheK: r.KV, KVCacheV: r.KV, FlashAttn: r.FlashAttn, ExtraArgs: extra,
+	}
+	if len(devs) > 1 {
+		pl.TensorSplit = r.Split
+		pl.MainDevice = devs[0]
+	}
+	p.Issues = append(p.Issues, pl.Validate()...)
+	g, err := pl.Generate()
+	if err != nil {
+		return p
+	}
+	p.Cmd, p.Env = g.Cmd, bv.Env
+
+	est, err := estimator.Estimate(estimator.Request{
+		Model: r.Model, MMProj: r.MMProj, Ctx: r.Ctx, KVType: r.KV,
+		FlashAttn: r.FlashAttn != "off", Split: pl.TensorSplit,
+	})
+	if err != nil {
+		issue("error", "estimate: "+err.Error())
+		return p
+	}
+	p.MaxCtx = est.MaxCtx
+	if est.MaxCtx > 0 && r.Ctx > est.MaxCtx {
+		issue("warning", fmt.Sprintf("context %d is over the model's trained %d", r.Ctx, est.MaxCtx))
+	}
+
+	free := m.freeMiB()
+	pools := map[string]int{}
+	for _, g := range all {
+		if !g.Integrated || slices.Contains(r.GPUs, g.Index) {
+			pools[lanes.PoolName(all, g)] = g.TotalMiB - headroomMiB
+		}
+	}
+	for k, v := range configstore.CapacityPools(d.Text) {
+		pools[k] = v // keep the user's sizes
+	}
+	caps := map[string]int{}
+	for i, gi := range r.GPUs {
+		g := byIdx[gi]
+		need := 0
+		if i < len(est.PerGPUMiB) {
+			need = est.PerGPUMiB[i]
+		}
+		pool := lanes.PoolName(all, g)
+		caps[pool] = need
+		n := GPUNeed{GPU: gi, Device: devs[i], NeedMiB: need, FreeMiB: free[gi], PoolMiB: pools[pool], TotalMiB: g.TotalMiB}
+		n.Status = fitOn(need, g, free)
+		if need > pools[pool] {
+			n.Status = FitTooBig
+		}
+		switch n.Status {
+		case FitTooBig:
+			issue("error", fmt.Sprintf("needs %.1f GiB on %s, more than its %.1f GiB pool; lower the context, use a smaller quant or split it", gib(need), g.Name, gib(pools[pool])))
+		case FitWhenFree:
+			issue("info", fmt.Sprintf("%s has %.1f GiB free now; llama-swap will unload its other models to make room (other apps' VRAM it can't free)", g.Name, gib(free[gi])))
+		}
+		p.Needs = append(p.Needs, n)
+	}
+
+	switch p.Routing {
+	case "", "capacity":
+	default:
+		issue("error", configstore.ErrOtherRouter.Error()+"; edit routing in the Config tab first")
+	}
+	if p.Routing == "" {
+		noCaps := 0
+		for _, e := range existing {
+			if len(e.Capacities) == 0 {
+				noCaps++
+			}
+		}
+		if noCaps > 0 {
+			issue("warning", fmt.Sprintf("this switches llama-swap to capacity routing; %d existing model(s) have no VRAM reservation, so llama-swap won't unload them to make room", noCaps))
+		}
+	}
+
+	name := r.Name
+	if name == "" {
+		name = strings.TrimSuffix(filepath.Base(r.Model), filepath.Ext(r.Model))
+	}
+	p.newModel = configstore.NewModel{ID: p.ID, Name: name, Cmd: p.Cmd, Env: p.Env, Capacities: caps}
+	p.pools = pools
+	p.CanAdd = true
+	for _, is := range p.Issues {
+		if is.Level == "error" {
+			p.CanAdd = false
+		}
+	}
+	return p
+}
+
+func gib(mib int) float64 { return float64(mib) / 1024 }
+
+func quoteArg(s string) string {
+	if strings.ContainsAny(s, " \t") {
+		return `"` + s + `"`
+	}
+	return s
+}
+
+// AddResult reports Add.
+type AddResult struct {
+	Saved    bool                  `json:"saved"`
+	ID       string                `json:"id"`
+	Problems []configstore.Problem `json:"problems"`
+	Error    string                `json:"error"`
+	Loading  bool                  `json:"loading"`
+}
+
+// Add writes the placement to config.yaml (llama-swap reloads it) and,
+// with load, starts the model once llama-swap has picked it up.
+func (m *ModelsService) Add(r PlaceRequest, load bool) AddResult {
+	p := m.Plan(r)
+	if !p.CanAdd {
+		for _, is := range p.Issues {
+			if is.Level == "error" {
+				return AddResult{Error: is.Message}
+			}
+		}
+		return AddResult{Error: "can't add this placement"}
+	}
+	d, err := m.loadConfig()
+	if err != nil {
+		return AddResult{Error: err.Error()}
+	}
+	text, err := configstore.AddModel(d.Text, p.newModel, p.pools)
+	if err != nil {
+		return AddResult{Error: err.Error()}
+	}
+	prev := m.lanes.RunningIDs()
+	res, err := m.cfg.save(text, d.Hash, false)
+	switch {
+	case err != nil:
+		return AddResult{Error: err.Error()}
+	case res.Conflict:
+		return AddResult{Error: "config.yaml changed on disk meanwhile; try again"}
+	case !res.Saved:
+		return AddResult{Error: "llama-swap rejected the change", Problems: res.Problems}
+	}
+	out := AddResult{Saved: true, ID: p.ID, Problems: res.Problems}
+	// llama-swap reloads config.yaml and stops every model while doing so;
+	// bring back what was running, plus the new model if asked.
+	also := ""
+	if load {
+		out.Loading = true
+		also = p.ID
+	}
+	m.lanes.RestoreAfterReload(prev, also)
+	return out
+}
