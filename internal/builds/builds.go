@@ -1,0 +1,410 @@
+// Package builds downloads official llama.cpp releases (llama-server and
+// friends) from github.com/ggml-org/llama.cpp, verifies them against the
+// SHA-256 digests GitHub publishes, and unpacks them under a folder
+// Packstring owns.
+//
+// llama.cpp publishes a numbered build (b12627...) for most commits, marked
+// as a pre-release; tagged versions (v1.0.0) carry no binaries. So "latest"
+// here means the newest release that has Windows x64 zips.
+package builds
+
+import (
+	"archive/zip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// DefaultAPI is GitHub's API for the official repository.
+const DefaultAPI = "https://api.github.com/repos/ggml-org/llama.cpp"
+
+// Asset is one downloadable file.
+type Asset struct {
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"` // hex; "" if GitHub gave none (then we refuse)
+}
+
+// Flavor is one installable build type of a release, e.g. Vulkan, or CUDA
+// 12.4 (its zip plus the matching CUDA runtime zip).
+type Flavor struct {
+	ID        string  `json:"id"`        // e.g. "vulkan", "cuda-12.4", "rocm-10.0"
+	Label     string  `json:"label"`     // e.g. "CUDA 12.4"
+	Framework string  `json:"framework"` // Vulkan | CUDA | ROCm | CPU
+	For       string  `json:"for"`       // who it's for, shown in the UI
+	Assets    []Asset `json:"assets"`
+	TotalMiB  int     `json:"totalMiB"`
+}
+
+// Release is a llama.cpp build with its Windows x64 flavors.
+type Release struct {
+	Tag       string   `json:"tag"` // e.g. "b12627"
+	Published string   `json:"published"`
+	URL       string   `json:"url"` // release page
+	Flavors   []Flavor `json:"flavors"`
+}
+
+var (
+	mainRE   = regexp.MustCompile(`^llama-(b\d+)-bin-win-([a-z0-9.\-]+)-x64\.zip$`)
+	cudartRE = regexp.MustCompile(`^cudart-llama-bin-win-cuda-([0-9.]+)-x64\.zip$`)
+	tagRE    = regexp.MustCompile(`^b\d+$`)
+)
+
+type ghRelease struct {
+	Tag       string `json:"tag_name"`
+	Published string `json:"published_at"`
+	HTMLURL   string `json:"html_url"`
+	Assets    []struct {
+		Name   string `json:"name"`
+		URL    string `json:"browser_download_url"`
+		Size   int64  `json:"size"`
+		Digest string `json:"digest"` // "sha256:<hex>"
+	} `json:"assets"`
+}
+
+// Latest returns the newest release with Windows x64 builds.
+func Latest(ctx context.Context, client *http.Client, api string) (Release, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api+"/releases?per_page=10", nil)
+	if err != nil {
+		return Release{}, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "Packstring")
+	resp, err := client.Do(req)
+	if err != nil {
+		return Release{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Release{}, fmt.Errorf("GitHub: %s", resp.Status)
+	}
+	var rels []ghRelease
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&rels); err != nil {
+		return Release{}, err
+	}
+	for _, r := range rels {
+		if !tagRE.MatchString(r.Tag) {
+			continue
+		}
+		if rel := parse(r); len(rel.Flavors) > 0 {
+			return rel, nil
+		}
+	}
+	return Release{}, errors.New("no recent llama.cpp release has Windows x64 builds")
+}
+
+func parse(r ghRelease) Release {
+	rel := Release{Tag: r.Tag, Published: r.Published, URL: r.HTMLURL}
+	byID := map[string]*Flavor{}
+	cudart := map[string]Asset{}
+	for _, a := range r.Assets {
+		as := Asset{Name: a.Name, URL: a.URL, Size: a.Size, SHA256: strings.TrimPrefix(a.Digest, "sha256:")}
+		if m := cudartRE.FindStringSubmatch(a.Name); m != nil {
+			cudart[m[1]] = as
+			continue
+		}
+		m := mainRE.FindStringSubmatch(a.Name)
+		if m == nil || m[1] != r.Tag {
+			continue
+		}
+		f := describe(m[2])
+		if f == nil {
+			continue
+		}
+		f.Assets = []Asset{as}
+		byID[f.ID] = f
+	}
+	for id, f := range byID {
+		if ver, ok := strings.CutPrefix(id, "cuda-"); ok {
+			rt, ok := cudart[ver]
+			if !ok {
+				continue // a CUDA build without its runtime won't start
+			}
+			f.Assets = append(f.Assets, rt)
+		}
+		for _, a := range f.Assets {
+			f.TotalMiB += int(a.Size >> 20)
+		}
+		rel.Flavors = append(rel.Flavors, *f)
+	}
+	order := map[string]int{"Vulkan": 0, "CUDA": 1, "ROCm": 2, "CPU": 3}
+	sort.Slice(rel.Flavors, func(i, j int) bool {
+		a, b := rel.Flavors[i], rel.Flavors[j]
+		if order[a.Framework] != order[b.Framework] {
+			return order[a.Framework] < order[b.Framework]
+		}
+		return a.ID < b.ID
+	})
+	return rel
+}
+
+// describe maps the zip's build type to a flavor. Types Packstring doesn't
+// offer (SYCL, OpenVINO, ...) return nil.
+func describe(kind string) *Flavor {
+	switch {
+	case kind == "vulkan":
+		return &Flavor{ID: kind, Label: "Vulkan", Framework: "Vulkan", For: "any GPU: NVIDIA, AMD and Intel, and splitting one model across mixed cards"}
+	case strings.HasPrefix(kind, "cuda-"):
+		v := strings.TrimPrefix(kind, "cuda-")
+		note := "NVIDIA"
+		if strings.HasPrefix(v, "12.") {
+			note += "; works with older drivers"
+		} else {
+			note += "; needs a recent driver"
+		}
+		return &Flavor{ID: kind, Label: "CUDA " + v, Framework: "CUDA", For: note}
+	case strings.HasPrefix(kind, "rocm-") || strings.HasPrefix(kind, "hip"):
+		v := strings.TrimPrefix(strings.TrimPrefix(kind, "rocm-"), "hip-")
+		return &Flavor{ID: kind, Label: "ROCm (HIP) " + v, Framework: "ROCm", For: "AMD Radeon; an alternative to Vulkan"}
+	case kind == "cpu":
+		return &Flavor{ID: kind, Label: "CPU only", Framework: "CPU", For: "no GPU"}
+	}
+	return nil
+}
+
+// Dir is where a flavor of a release is installed under root.
+func Dir(root, tag, flavorID string) string {
+	return filepath.Join(root, tag+"-"+flavorID)
+}
+
+// Progress reports bytes downloaded so far out of total (all assets).
+type Progress func(done, total int64, stage string)
+
+// allowedHost reports whether a download URL points at GitHub, so a
+// tampered API response can't send us elsewhere.
+func allowedHost(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "github.com" || strings.HasSuffix(h, ".githubusercontent.com")
+}
+
+// Install downloads, verifies and unpacks a flavor into Dir(root, tag, f.ID)
+// and returns the llama-server.exe path. Nothing is left behind on failure.
+func Install(ctx context.Context, client *http.Client, root, tag string, f Flavor, progress Progress, checkHost bool) (string, error) {
+	final := Dir(root, tag, f.ID)
+	if exe := filepath.Join(final, "llama-server.exe"); fileExists(exe) {
+		return exe, nil
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return "", err
+	}
+	work, err := os.MkdirTemp(root, ".download-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(work)
+	unpacked := filepath.Join(work, "out")
+
+	var total, done int64
+	for _, a := range f.Assets {
+		total += a.Size
+	}
+	for _, a := range f.Assets {
+		if a.SHA256 == "" {
+			return "", fmt.Errorf("%s has no published checksum; not installing it", a.Name)
+		}
+		if checkHost && !allowedHost(a.URL) {
+			return "", fmt.Errorf("%s: unexpected download address %s", a.Name, a.URL)
+		}
+		zipPath := filepath.Join(work, filepath.Base(a.Name))
+		n, err := download(ctx, client, a, zipPath, func(n int64) {
+			if progress != nil {
+				progress(done+n, total, "downloading "+a.Name)
+			}
+		})
+		if err != nil {
+			return "", err
+		}
+		done += n
+		if progress != nil {
+			progress(done, total, "unpacking "+a.Name)
+		}
+		if err := unzip(zipPath, unpacked); err != nil {
+			return "", fmt.Errorf("%s: %w", a.Name, err)
+		}
+		os.Remove(zipPath)
+	}
+	exe := findExe(unpacked)
+	if exe == "" {
+		return "", errors.New("the download has no llama-server.exe")
+	}
+	// Flatten: the release zips are flat today, but if one ever has a top
+	// folder, install that folder.
+	src := filepath.Dir(exe)
+	if err := os.Rename(src, final); err != nil {
+		return "", err
+	}
+	return filepath.Join(final, "llama-server.exe"), nil
+}
+
+func download(ctx context.Context, client *http.Client, a Asset, to string, onProgress func(int64)) (int64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("User-Agent", "Packstring")
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("%s: %s", a.Name, resp.Status)
+	}
+	f, err := os.Create(to)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	limit := a.Size + 1<<20 // never read much past the advertised size
+	var n int64
+	buf := make([]byte, 1<<20)
+	for {
+		k, rerr := resp.Body.Read(buf)
+		if k > 0 {
+			n += int64(k)
+			if n > limit {
+				return n, fmt.Errorf("%s is bigger than advertised", a.Name)
+			}
+			h.Write(buf[:k])
+			if _, err := f.Write(buf[:k]); err != nil {
+				return n, err
+			}
+			onProgress(n)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return n, rerr
+		}
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, a.SHA256) {
+		return n, fmt.Errorf("%s failed its checksum (got %s, want %s)", a.Name, got, a.SHA256)
+	}
+	return n, f.Close()
+}
+
+// unzip extracts into dir, refusing paths that would escape it.
+func unzip(zipPath, dir string) error {
+	r, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	base, _ := filepath.Abs(dir)
+	for _, f := range r.File {
+		name := filepath.FromSlash(f.Name)
+		target := filepath.Join(base, name)
+		if !strings.HasPrefix(target, base+string(filepath.Separator)) {
+			return fmt.Errorf("unsafe path in zip: %s", f.Name)
+		}
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		if err := extractFile(f, target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func extractFile(f *zip.File, target string) error {
+	rc, err := f.Open()
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, io.LimitReader(rc, 4<<30)); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func findExe(dir string) string {
+	var found string
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.EqualFold(d.Name(), "llama-server.exe") {
+			if found == "" || len(p) < len(found) {
+				found = p
+			}
+		}
+		return nil
+	})
+	return found
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
+
+// Installed lists llama-server.exe in each installed build under root,
+// newest build first.
+func Installed(root string) []string {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			if exe := filepath.Join(root, e.Name(), "llama-server.exe"); fileExists(exe) {
+				out = append(out, exe)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return buildNum(out[i]) > buildNum(out[j]) })
+	return out
+}
+
+var dirBuildRE = regexp.MustCompile(`[\\/]b(\d+)-[^\\/]+[\\/]llama-server\.exe$`)
+
+func buildNum(exe string) int {
+	m := dirBuildRE.FindStringSubmatch(exe)
+	if m == nil {
+		return 0
+	}
+	n := 0
+	fmt.Sscan(m[1], &n)
+	return n
+}
+
+// Remove deletes an installed build. It only touches folders directly
+// under root.
+func Remove(root, exe string) error {
+	dir := filepath.Dir(exe)
+	absRoot, _ := filepath.Abs(root)
+	absDir, _ := filepath.Abs(dir)
+	if filepath.Dir(absDir) != absRoot {
+		return errors.New("not a build Packstring installed")
+	}
+	return os.RemoveAll(absDir)
+}

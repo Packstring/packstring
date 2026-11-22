@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { Browser } from '@wailsio/runtime';
   import { ModelsService } from '../bindings/github.com/packstring/packstring';
   import type {
     BackendView,
@@ -9,6 +10,8 @@
     PlaceRequest,
   } from '../bindings/github.com/packstring/packstring/models';
   import type { GPU } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
+  import type { Release } from '../bindings/github.com/packstring/packstring/internal/builds/models';
+  import type { Download } from '../bindings/github.com/packstring/packstring/models';
 
   // preselect: GPU index chosen from a lane's "+ Add model"; null = none.
   let { preselect = null, onAdded }: { preselect?: number | null; onAdded?: (id: string) => void } = $props();
@@ -38,13 +41,67 @@
     builds = (await ModelsService.Backends()) ?? [];
   }
 
+  // ---- official llama.cpp builds ------------------------------------------
+  let release = $state<Release | null>(null);
+  let releaseError = $state('');
+  let releaseLoading = $state(false);
+  let downloads = $state<Download[]>([]);
+  let buildError = $state('');
+
+  async function checkRelease() {
+    releaseLoading = true;
+    releaseError = '';
+    try {
+      release = await ModelsService.LatestBuilds();
+    } catch (e) {
+      releaseError = String(e);
+    } finally {
+      releaseLoading = false;
+    }
+  }
+  async function refreshDownloads() {
+    const before = downloads.filter((d) => d.state === 'running').length;
+    downloads = (await ModelsService.Downloads()) ?? [];
+    const now = downloads.filter((d) => d.state === 'running').length;
+    if (now < before) await loadBuilds(); // one finished: list the new build
+  }
+  async function install(id: string) {
+    buildError = '';
+    try {
+      await ModelsService.InstallBuild(id);
+      await refreshDownloads();
+    } catch (e) {
+      buildError = String(e);
+    }
+  }
+  async function removeBuild(path: string) {
+    buildError = '';
+    try {
+      await ModelsService.RemoveBuild(path);
+      await loadBuilds();
+    } catch (e) {
+      buildError = String(e);
+    }
+  }
+  const installedPath = (id: string) =>
+    release ? builds.find((b) => b.source === 'Packstring' && b.path.toLowerCase().includes(`\\${release!.tag}-${id}\\`.toLowerCase()))?.path : undefined;
+  const dl = (id: string) => (release ? downloads.find((d) => d.tag === release!.tag && d.flavor === id) : undefined);
+  const mib = (b: number) => Math.round(b / 1048576);
+  function openBuilds() {
+    showBuilds = true;
+    if (!release && !releaseLoading) checkRelease();
+  }
+
   onMount(() => {
     loadLibrary();
     loadBuilds();
-    // Builds are checked in the background; poll until all are done.
+    refreshDownloads();
+    // Builds are checked in the background, downloads run in the background:
+    // poll while either is in progress.
     const t = setInterval(() => {
       if (builds.some((b) => !b.checked)) loadBuilds();
-    }, 1000);
+      if (downloads.some((d) => d.state === 'running')) refreshDownloads();
+    }, 700);
     return () => clearInterval(t);
   });
 
@@ -295,7 +352,7 @@
           </select>
           {#if checking}<span class="muted small">Checking builds…</span>{/if}
           {#if !checking && !usable.length}
-            <span class="warn small">No build can use {selGPUs.length > 1 ? 'all of these GPUs' : 'this GPU'}. <button class="link" onclick={addBuild}>Add a llama-server build…</button></span>
+            <span class="warn small">No build can use {selGPUs.length > 1 ? 'all of these GPUs' : 'this GPU'}. <button class="link" onclick={openBuilds}>Download an official build</button> or <button class="link" onclick={addBuild}>add your own…</button></span>
           {/if}
         </label>
 
@@ -365,10 +422,49 @@
     </div>
   </div>
 
-  <button class="link" onclick={() => (showBuilds = !showBuilds)}>llama-server builds ({builds.length}) {showBuilds ? '▴' : '▾'}</button>
+  <button class="link" onclick={() => (showBuilds ? (showBuilds = false) : openBuilds())}>llama-server builds ({builds.length}) {showBuilds ? '▴' : '▾'}</button>
   {#if showBuilds}
+    <div class="official">
+      <div class="row between wrap">
+        <h3>Official llama.cpp builds</h3>
+        {#if release}
+          <span class="muted small">
+            Newest: <a href={release.url} onclick={(e) => { e.preventDefault(); Browser.OpenURL(release!.url); }}>{release.tag}</a>,
+            {new Date(release.published).toLocaleString()} · from github.com/ggml-org/llama.cpp, checked against GitHub's SHA-256
+          </span>
+        {/if}
+      </div>
+      {#if releaseLoading}<p class="muted small">Asking GitHub for the newest build…</p>{/if}
+      {#if releaseError}<p class="err small">{releaseError} <button class="link" onclick={checkRelease}>Try again</button></p>{/if}
+      {#if release}
+        <div class="flavors">
+          {#each release.flavors ?? [] as f (f.id)}
+            {@const d = dl(f.id)}
+            {@const have = installedPath(f.id)}
+            <div class="flavor">
+              <div class="row between">
+                <strong>{f.label}</strong>
+                <span class="muted small">{f.totalMiB.toLocaleString()} MiB</span>
+              </div>
+              <span class="muted small">{f.for}</span>
+              {#if have}
+                <span class="ok small">Installed</span>
+              {:else if d?.state === 'running'}
+                <div class="bar"><div class="need-fill fits" style="left:0; width:{d.total ? (d.done / d.total) * 100 : 0}%"></div></div>
+                <span class="muted small">{d.stage} · {mib(d.done)} / {mib(d.total)} MiB</span>
+              {:else}
+                {#if d?.state === 'failed'}<span class="err small">{d.error}</span>{/if}
+                <button onclick={() => install(f.id)}>{d?.state === 'failed' ? 'Retry' : 'Download'}</button>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+      {#if buildError}<p class="err small">{buildError}</p>{/if}
+    </div>
+
     <table class="builds small">
-      <thead><tr><th>Build</th><th>From</th><th>Devices</th></tr></thead>
+      <thead><tr><th>Build</th><th>From</th><th>Devices</th><th></th></tr></thead>
       <tbody>
         {#each builds as b (b.path)}
           <tr title={b.path}>
@@ -379,11 +475,12 @@
               {:else if b.error}<span class="err">{b.error}</span>
               {:else}{(b.devices ?? []).map((d) => `${d.name} ${short(gpuBy[d.gpu]) === '?' ? d.description : short(gpuBy[d.gpu])}`).join(', ')}{/if}
             </td>
+            <td>{#if b.source === 'Packstring'}<button class="link" onclick={() => removeBuild(b.path)}>Remove</button>{/if}</td>
           </tr>
         {/each}
       </tbody>
     </table>
-    <button onclick={addBuild}>Add a llama-server build…</button>
+    <button onclick={addBuild}>Add your own llama-server build…</button>
   {/if}
 </section>
 
@@ -461,6 +558,12 @@
   pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; white-space: pre-wrap; word-break: break-all; margin: 6px 0 0; font-size: 12px; }
   .result { white-space: pre-wrap; font-size: 13px; }
 
+  .official { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 10px; }
+  .flavors { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+  .flavor { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 6px; align-content: start; background: var(--bg); }
+  .flavor button { justify-self: start; }
+  .ok { color: var(--ok); }
+  a { color: var(--accent); }
   .builds { border-collapse: collapse; width: 100%; }
   .builds th, .builds td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 </style>

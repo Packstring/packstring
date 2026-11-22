@@ -13,6 +13,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"github.com/packstring/packstring/internal/builds"
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/estimator"
@@ -46,10 +47,13 @@ type ModelsService struct {
 	cfg   *ConfigService
 	lanes *LanesService
 
-	mu      sync.Mutex
-	info    map[string]infoEntry // path -> cached GGUF info + default estimate
-	builds  map[string]*BackendView
-	checked bool // background --list-devices run started
+	mu        sync.Mutex
+	info      map[string]infoEntry // path -> cached GGUF info + default estimate
+	builds    map[string]*BackendView
+	checked   bool // background --list-devices run started
+	latest    *builds.Release
+	latestAt  time.Time
+	downloads map[string]*Download
 }
 
 type infoEntry struct {
@@ -60,7 +64,8 @@ type infoEntry struct {
 }
 
 func NewModelsService(st *settingsStore, sup *SupervisorService, cfg *ConfigService, l *LanesService) *ModelsService {
-	return &ModelsService{st: st, sup: sup, cfg: cfg, lanes: l, info: map[string]infoEntry{}, builds: map[string]*BackendView{}}
+	return &ModelsService{st: st, sup: sup, cfg: cfg, lanes: l, info: map[string]infoEntry{},
+		builds: map[string]*BackendView{}, downloads: map[string]*Download{}}
 }
 
 // ---- Library ---------------------------------------------------------------
@@ -332,7 +337,7 @@ func (m *ModelsService) Backends() []BackendView {
 			}
 		}
 	}
-	found := library.FindBackends(set.Backends, inConfig, !set.SkipLMStudio)
+	found := library.FindBackends(builds.Installed(buildsRoot()), set.Backends, inConfig, !set.SkipLMStudio)
 
 	m.mu.Lock()
 	var todo []*BackendView

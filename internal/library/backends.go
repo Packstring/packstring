@@ -131,7 +131,7 @@ func plainBackend(path, source string) Backend {
 // FindBackends lists llama-server builds: LM Studio's, the ones already used
 // in config.yaml (inConfig), the user's own (extra), and llama-server on PATH
 // or from winget. Duplicates are dropped; newest-looking first per framework.
-func FindBackends(extra, inConfig []string, withLMStudio bool) []Backend {
+func FindBackends(managed, extra, inConfig []string, withLMStudio bool) []Backend {
 	var out []Backend
 	seen := map[string]bool{}
 	add := func(b Backend) {
@@ -141,6 +141,13 @@ func FindBackends(extra, inConfig []string, withLMStudio bool) []Backend {
 		}
 		seen[k] = true
 		out = append(out, b)
+	}
+	// Official builds Packstring downloaded (folders named b12627-cuda-12.4).
+	for _, p := range managed {
+		b := plainBackend(p, "Packstring")
+		kind := strings.TrimPrefix(filepath.Base(filepath.Dir(p)), b.Version+"-")
+		b.Label = "llama.cpp " + b.Version + " " + managedLabel(kind)
+		add(b)
 	}
 	for _, p := range extra {
 		if fileExists(p) {
@@ -169,6 +176,20 @@ func FindBackends(extra, inConfig []string, withLMStudio bool) []Backend {
 		}
 	}
 	return out
+}
+
+func managedLabel(kind string) string {
+	switch {
+	case kind == "vulkan":
+		return "Vulkan"
+	case strings.HasPrefix(kind, "cuda-"):
+		return "CUDA " + strings.TrimPrefix(kind, "cuda-")
+	case strings.HasPrefix(kind, "rocm-"):
+		return "ROCm " + strings.TrimPrefix(kind, "rocm-")
+	case kind == "cpu":
+		return "CPU"
+	}
+	return kind
 }
 
 func fileExists(p string) bool {

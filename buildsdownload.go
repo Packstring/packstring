@@ -1,0 +1,149 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/packstring/packstring/internal/builds"
+	"github.com/packstring/packstring/internal/configstore"
+	"github.com/packstring/packstring/internal/lanes"
+)
+
+// buildsRoot is where downloaded llama.cpp builds live:
+// %LOCALAPPDATA%\Packstring\builds.
+func buildsRoot() string {
+	dir, err := os.UserCacheDir() // %LOCALAPPDATA% on Windows
+	if err != nil {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "Packstring", "builds")
+}
+
+// Download is one build download, for the progress display.
+type Download struct {
+	Tag      string `json:"tag"`
+	Flavor   string `json:"flavor"`
+	Label    string `json:"label"`
+	Done     int64  `json:"done"`
+	Total    int64  `json:"total"`
+	Stage    string `json:"stage"`
+	State    string `json:"state"` // running | done | failed
+	Error    string `json:"error"`
+	Path     string `json:"path"` // llama-server.exe when done
+	Started  int64  `json:"started"`
+	Finished int64  `json:"finished"`
+}
+
+var downloadClient = &http.Client{Timeout: 60 * time.Minute}
+
+// LatestBuilds asks GitHub for the newest official llama.cpp build and the
+// Windows x64 flavors it has (cached for 10 minutes).
+func (m *ModelsService) LatestBuilds() (builds.Release, error) {
+	m.mu.Lock()
+	if m.latest != nil && time.Since(m.latestAt) < 10*time.Minute {
+		r := *m.latest
+		m.mu.Unlock()
+		return r, nil
+	}
+	m.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	rel, err := builds.Latest(ctx, &http.Client{}, builds.DefaultAPI)
+	if err != nil {
+		return builds.Release{}, err
+	}
+	m.mu.Lock()
+	m.latest, m.latestAt = &rel, time.Now()
+	m.mu.Unlock()
+	return rel, nil
+}
+
+// InstallBuild starts downloading one flavor of the latest release. Progress
+// shows in Downloads().
+func (m *ModelsService) InstallBuild(flavorID string) error {
+	rel, err := m.LatestBuilds()
+	if err != nil {
+		return err
+	}
+	var f *builds.Flavor
+	for i := range rel.Flavors {
+		if rel.Flavors[i].ID == flavorID {
+			f = &rel.Flavors[i]
+		}
+	}
+	if f == nil {
+		return fmt.Errorf("%s has no %s build", rel.Tag, flavorID)
+	}
+	key := rel.Tag + "-" + f.ID
+	m.mu.Lock()
+	if d, ok := m.downloads[key]; ok && d.State == "running" {
+		m.mu.Unlock()
+		return nil
+	}
+	d := &Download{Tag: rel.Tag, Flavor: f.ID, Label: f.Label, State: "running", Stage: "starting", Started: time.Now().Unix()}
+	for _, a := range f.Assets {
+		d.Total += a.Size
+	}
+	m.downloads[key] = d
+	m.mu.Unlock()
+
+	go func() {
+		exe, err := builds.Install(context.Background(), downloadClient, buildsRoot(), rel.Tag, *f,
+			func(done, total int64, stage string) {
+				m.mu.Lock()
+				d.Done, d.Total, d.Stage = done, total, stage
+				m.mu.Unlock()
+			}, true)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		d.Finished = time.Now().Unix()
+		if err != nil {
+			d.State, d.Error = "failed", err.Error()
+			return
+		}
+		d.State, d.Path, d.Done, d.Stage = "done", exe, d.Total, "installed"
+	}()
+	return nil
+}
+
+// Downloads lists build downloads started this session.
+func (m *ModelsService) Downloads() []Download {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Download, 0, len(m.downloads))
+	for _, d := range m.downloads {
+		out = append(out, *d)
+	}
+	return out
+}
+
+// RemoveBuild deletes a build Packstring downloaded. It refuses while a
+// model in config.yaml still uses it.
+func (m *ModelsService) RemoveBuild(exe string) error {
+	if d, err := m.loadConfig(); err == nil {
+		ms, _ := configstore.Models(d.Text)
+		g := configstore.GlobalMacros(d.Text)
+		var users []string
+		for _, s := range ms {
+			if c := lanes.Parse(lanes.Expand(s.Cmd, s.ID, s.Macros, g)); strings.EqualFold(filepath.Clean(c.Binary), filepath.Clean(exe)) {
+				users = append(users, s.ID)
+			}
+		}
+		if len(users) > 0 {
+			return errors.New("still used by " + strings.Join(users, ", ") + "; remove or move those models first")
+		}
+	}
+	if err := builds.Remove(buildsRoot(), exe); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	delete(m.builds, exe)
+	m.mu.Unlock()
+	return nil
+}

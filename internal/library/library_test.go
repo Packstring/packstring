@@ -74,6 +74,16 @@ func TestPlainBackend(t *testing.T) {
 	}
 }
 
+func TestManagedBackend(t *testing.T) {
+	root := t.TempDir()
+	exe := filepath.Join(root, "b12627-cuda-12.4", "llama-server.exe")
+	write(t, exe, 1)
+	got := FindBackends([]string{exe}, nil, nil, false)
+	if len(got) == 0 || got[0].Label != "llama.cpp b12627 CUDA 12.4" || got[0].Framework != "CUDA" || got[0].Source != "Packstring" {
+		t.Errorf("%+v", got)
+	}
+}
+
 func TestExpandEnv(t *testing.T) {
 	t.Setenv("PACKSTRING_TEST", "x;y")
 	if got := ExpandEnv([]string{"PATH=a;${env.PACKSTRING_TEST}"}); got[0] != "PATH=a;x;y" {
