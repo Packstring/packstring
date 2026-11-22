@@ -19,7 +19,10 @@ var ErrChecksum = errors.New("checksum mismatch")
 // Fetch downloads url to dest, resuming from dest+".part" if an earlier
 // attempt was interrupted, and verifies size and SHA-256 before renaming the
 // file into place. onProgress gets the bytes of this file present so far.
-func Fetch(ctx context.Context, client *http.Client, rawURL, dest string, size int64, sha string, onProgress func(int64)) error {
+// auth, if set, is sent as the Authorization header on the first request
+// only; use Client.AuthHeader so it goes nowhere but Hugging Face (Go drops
+// it when a redirect leads to another domain, e.g. the CDN).
+func Fetch(ctx context.Context, client *http.Client, rawURL, dest string, size int64, sha, auth string, onProgress func(int64)) error {
 	if sha == "" {
 		return errors.New(filepath.Base(dest) + " has no published checksum; not downloading it")
 	}
@@ -54,6 +57,9 @@ func Fetch(ctx context.Context, client *http.Client, rawURL, dest string, size i
 			return err
 		}
 		req.Header.Set("User-Agent", "Packstring")
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
 		if have > 0 {
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
 		}

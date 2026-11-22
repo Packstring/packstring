@@ -34,15 +34,19 @@ type ExploreService struct {
 	fits    map[string]*QuantFit // repo|quant -> estimate
 	jobs    map[string]*ModelDownload
 	sem     chan struct{} // limits concurrent remote estimates
+
+	tokenErr string // problem reading the saved Hugging Face token
 }
 
 func NewExploreService(m *ModelsService, st *settingsStore) *ExploreService {
-	return &ExploreService{
+	e := &ExploreService{
 		models: m, st: st,
 		hub:     &hf.Client{HTTP: &http.Client{Timeout: 30 * time.Second}},
 		details: map[string]hf.Detail{}, readmes: map[string]string{}, fits: map[string]*QuantFit{}, jobs: map[string]*ModelDownload{},
 		sem: make(chan struct{}, 4),
 	}
+	e.loadToken()
+	return e
 }
 
 // Search lists GGUF repos on Hugging Face. sortBy: trendingScore (default),
@@ -133,7 +137,26 @@ func (e *ExploreService) size(id string, q hf.Quant, f *QuantFit) {
 	defer func() { <-e.sem }()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	est, err := estimator.EstimateHF(ctx, id, q.Files[0].Path, defaultCtx)
+	var est estimator.Result
+	var err error
+	e.mu.Lock()
+	gated := e.details[id].Gated
+	e.mu.Unlock()
+	switch {
+	case !gated:
+		est, err = estimator.EstimateHF(ctx, id, q.Files[0].Path, defaultCtx)
+	case !e.hub.HasToken():
+		err = errors.New("gated: add a Hugging Face token to size it exactly")
+	case len(q.Files) > 1:
+		err = errors.New("gated split model: sized from its download size")
+	default:
+		// Resolve the signed link with the token (sent only to Hugging
+		// Face), then let the parser read it without any credentials.
+		var u string
+		if u, err = e.hub.ResolveURL(ctx, id, q.Files[0]); err == nil {
+			est, err = estimator.EstimateURL(ctx, u, defaultCtx)
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	f.Done = true
@@ -246,8 +269,8 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 		return errors.New("no such quant: " + quantID)
 	}
 	q := d.Quants[qi]
-	if d.Gated {
-		return errors.New("this model is gated: it needs a Hugging Face account; download it from the web page")
+	if d.Gated && !e.hub.HasToken() {
+		return errors.New("this model is gated: add your Hugging Face token (and accept the model's terms on its page) to download it")
 	}
 	fi := slices.IndexFunc(e.folders(), func(m ModelDir) bool { return strings.EqualFold(filepath.Clean(m.Path), filepath.Clean(folder)) })
 	if fi < 0 {
@@ -287,7 +310,8 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 			e.mu.Lock()
 			job.File = filepath.Base(dest)
 			e.mu.Unlock()
-			err := hf.Fetch(ctx, modelClient, e.hub.FileURL(id, f), dest, f.Size, f.SHA256, func(n int64) {
+			u := e.hub.FileURL(id, f)
+			err := hf.Fetch(ctx, modelClient, u, dest, f.Size, f.SHA256, e.hub.AuthHeader(u), func(n int64) {
 				e.mu.Lock()
 				job.Done = before + n
 				e.mu.Unlock()

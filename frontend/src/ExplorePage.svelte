@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ExploreService } from '../bindings/github.com/packstring/packstring';
-  import type { ExploreDetail, ModelDownload } from '../bindings/github.com/packstring/packstring/models';
+  import type { ExploreDetail, HFAccount, ModelDownload } from '../bindings/github.com/packstring/packstring/models';
   import type { Repo } from '../bindings/github.com/packstring/packstring/internal/hf/models';
   import type { GPU } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import Readme from './Readme.svelte';
@@ -27,6 +27,39 @@
   let folder = $state('');
   let downloads = $state<ModelDownload[]>([]);
   let actionError = $state('');
+
+  // ---- Hugging Face token (for gated models) ------------------------------
+  // The token is typed here once and sent to the Go side, which checks it,
+  // stores it encrypted and never sends it back.
+  let account = $state<HFAccount | null>(null);
+  let showToken = $state(false);
+  let tokenInput = $state('');
+  let tokenBusy = $state(false);
+  let tokenError = $state('');
+  ExploreService.Account().then((a) => (account = a)).catch(() => {});
+
+  async function saveToken() {
+    tokenBusy = true;
+    tokenError = '';
+    try {
+      account = await ExploreService.SetToken(tokenInput);
+      tokenInput = '';
+      showToken = false;
+      if (selected) await open(selected); // re-check access and sizes
+    } catch (e) {
+      tokenError = String(e).replace(/^(?:RuntimeError|Error):\s*/, '');
+    } finally {
+      tokenBusy = false;
+    }
+  }
+  async function removeToken() {
+    tokenError = '';
+    try {
+      account = await ExploreService.ClearToken();
+    } catch (e) {
+      tokenError = String(e);
+    }
+  }
 
   async function search() {
     searching = true;
@@ -154,6 +187,33 @@
     </div>
   {/if}
 
+  <div class="account small">
+    {#if account?.signedIn}
+      <span>Hugging Face: signed in as <strong>{account.user || 'your account'}</strong> (token saved encrypted)</span>
+      <button class="link" onclick={removeToken}>Remove token</button>
+    {:else}
+      <span class="muted">Hugging Face: not signed in. Public models work without it; gated ones need a token.</span>
+      {#if !showToken}<button class="link" onclick={() => (showToken = true)}>Add token</button>{/if}
+    {/if}
+    {#if account?.error}<span class="warn">{account.error}</span>{/if}
+  </div>
+  {#if showToken && !account?.signedIn}
+    <form class="token" onsubmit={(e) => { e.preventDefault(); saveToken(); }}>
+      <label class="small">
+        Access token (a <em>read</em> token is enough;
+        <button type="button" class="link" onclick={() => ExploreService.OpenLink('https://huggingface.co/settings/tokens')}>create one on Hugging Face</button>)
+        <input type="password" autocomplete="off" spellcheck="false" placeholder="hf_…" bind:value={tokenInput} />
+      </label>
+      <div class="row">
+        <button class="primary" type="submit" disabled={tokenBusy || !tokenInput.trim()}>{tokenBusy ? 'Checking…' : 'Save token'}</button>
+        <button type="button" onclick={() => { showToken = false; tokenInput = ''; tokenError = ''; }}>Cancel</button>
+      </div>
+      <p class="muted small">Packstring checks it with Hugging Face, stores it encrypted for your Windows account, and sends it only to huggingface.co.</p>
+      {#if tokenError}<p class="err small">{tokenError}</p>{/if}
+    </form>
+  {/if}
+  {#if tokenError && !showToken}<p class="err small">{tokenError}</p>{/if}
+
   <div class="split-view">
     <div class="left">
       <input class="search" placeholder="Search Hugging Face for GGUF models" bind:value={query} />
@@ -216,7 +276,18 @@
 
         <h4>Download options <span class="muted small">(fit at {detail.defaultCtx.toLocaleString()} tokens{sizing ? '; sizing from Hugging Face…' : ''})</span></h4>
         {#if detail.gated}
-          <p class="warn small">This model is gated: it needs a Hugging Face account and accepted terms. Open it on Hugging Face to download it, then add its folder in Models.</p>
+          {#if account?.signedIn}
+            <p class="warn small">
+              This model is gated. Before downloading, accept its terms on
+              <button class="link" onclick={() => ExploreService.OpenWeb(detail!.id)}>its Hugging Face page</button>
+              (signed in as {account.user || 'you'}).
+            </p>
+          {:else}
+            <p class="warn small">
+              This model is gated: it needs a Hugging Face account. <button class="link" onclick={() => (showToken = true)}>Add your token</button>
+              and accept the model's terms on its page to download it here.
+            </p>
+          {/if}
         {/if}
         <div class="quants" role="radiogroup" aria-label="Quantisation">
           {#each detail.quants ?? [] as q (q.id)}
@@ -242,7 +313,7 @@
           {/each}
         </div>
 
-        {#if quant && !detail.gated}
+        {#if quant && (!detail.gated || account?.signedIn)}
           <div class="download">
             {#if detail.mmproj?.length}
               <label class="small"><input type="checkbox" bind:checked={withVision} /> Include the vision adapter ({mmprojMiB} MiB)</label>
@@ -349,6 +420,11 @@
   .dot.fits::before { background: var(--ok); }
   .dot.fits-when-free::before { background: var(--warn); }
   .dot.too-big::before { background: var(--err); }
+  .account { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+  .token { display: grid; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg); max-width: 640px; }
+  .token label { display: grid; gap: 6px; }
+  .token input { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; }
+  .token .primary { justify-self: start; padding: 5px 14px; }
   .readme-box { border: 1px solid var(--border); border-radius: 8px; padding: 4px 16px; background: var(--bg); }
   .download { display: grid; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg); }
 </style>

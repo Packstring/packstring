@@ -164,7 +164,7 @@ func TestFetchResumes(t *testing.T) {
 	defer srv.Close()
 	dest := filepath.Join(t.TempDir(), "a", "m.gguf")
 
-	err := Fetch(context.Background(), srv.Client(), srv.URL, dest, int64(len(body)), shaOf(body), func(int64) {})
+	err := Fetch(context.Background(), srv.Client(), srv.URL, dest, int64(len(body)), shaOf(body), "", func(int64) {})
 	if err == nil {
 		t.Fatal("first attempt should fail when the connection drops")
 	}
@@ -172,7 +172,7 @@ func TestFetchResumes(t *testing.T) {
 		t.Fatalf("no .part left to resume from: %v", err)
 	}
 	var last int64
-	if err := Fetch(context.Background(), srv.Client(), srv.URL, dest, int64(len(body)), shaOf(body), func(n int64) { last = n }); err != nil {
+	if err := Fetch(context.Background(), srv.Client(), srv.URL, dest, int64(len(body)), shaOf(body), "", func(n int64) { last = n }); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(dest)
@@ -183,7 +183,7 @@ func TestFetchResumes(t *testing.T) {
 		t.Error(".part left behind")
 	}
 	// A second call finds it already there.
-	if err := Fetch(context.Background(), srv.Client(), "http://unused.invalid", dest, int64(len(body)), shaOf(body), func(int64) {}); err != nil {
+	if err := Fetch(context.Background(), srv.Client(), "http://unused.invalid", dest, int64(len(body)), shaOf(body), "", func(int64) {}); err != nil {
 		t.Errorf("existing file not recognised: %v", err)
 	}
 }
@@ -193,7 +193,7 @@ func TestFetchChecksum(t *testing.T) {
 	srv := fileServer(t, body, 0)
 	defer srv.Close()
 	dest := filepath.Join(t.TempDir(), "m.gguf")
-	err := Fetch(context.Background(), srv.Client(), srv.URL, dest, int64(len(body)), strings.Repeat("0", 64), func(int64) {})
+	err := Fetch(context.Background(), srv.Client(), srv.URL, dest, int64(len(body)), strings.Repeat("0", 64), "", func(int64) {})
 	if !errors.Is(err, ErrChecksum) {
 		t.Fatalf("err = %v, want ErrChecksum", err)
 	}

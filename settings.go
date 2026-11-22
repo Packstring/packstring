@@ -27,6 +27,10 @@ type Settings struct {
 
 	// Zoom is the text/UI size, 1 = 100 %. 0 means 100 %.
 	Zoom float64 `json:"zoom"`
+
+	// HFUser is the Hugging Face account name of the saved token, for
+	// display. The token itself is stored encrypted in hf-token.bin.
+	HFUser string `json:"hfUser"`
 }
 
 func defaultSettings() Settings {

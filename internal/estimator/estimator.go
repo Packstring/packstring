@@ -89,6 +89,21 @@ func EstimateHF(ctx context.Context, repo, file string, ctxSize int) (Result, er
 	if err != nil {
 		return Result{}, err
 	}
+	return remoteResult(f, ctxSize), nil
+}
+
+// EstimateURL sizes a single-file model at a URL (e.g. a signed link for a
+// gated model). No credentials are sent: the parser adds its auth header to
+// every request, redirects included, so it is never given a token.
+func EstimateURL(ctx context.Context, rawURL string, ctxSize int) (Result, error) {
+	f, err := gguf.ParseGGUFFileRemote(ctx, rawURL, gguf.SkipLargeMetadata())
+	if err != nil {
+		return Result{}, err
+	}
+	return remoteResult(f, ctxSize), nil
+}
+
+func remoteResult(f *gguf.GGUFFile, ctxSize int) Result {
 	a := f.Architecture()
 	if ctxSize <= 0 || (a.MaximumContextLength > 0 && ctxSize > int(a.MaximumContextLength)) {
 		ctxSize = min(8192, max(int(a.MaximumContextLength), 512))
@@ -104,7 +119,7 @@ func EstimateHF(ctx context.Context, repo, file string, ctxSize int) (Result, er
 	for _, v := range s.VRAMs {
 		out.PerGPUMiB = append(out.PerGPUMiB, int(uint64(v.NonUMA)>>20)+overheadMiB)
 	}
-	return out, nil
+	return out
 }
 
 // Estimate runs the parser's llama.cpp estimate for a full GPU offload.

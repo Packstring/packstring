@@ -7,6 +7,7 @@ package hf
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // DefaultBase is Hugging Face.
@@ -24,6 +26,9 @@ const DefaultBase = "https://huggingface.co"
 type Client struct {
 	HTTP *http.Client
 	Base string // DefaultBase, or a test server
+
+	mu    sync.RWMutex
+	token string // user access token for gated models; "" = anonymous
 }
 
 func (c *Client) base() string {
@@ -33,12 +38,120 @@ func (c *Client) base() string {
 	return strings.TrimRight(c.Base, "/")
 }
 
+// SetToken sets (or with "" clears) the access token used for requests.
+func (c *Client) SetToken(t string) {
+	c.mu.Lock()
+	c.token = strings.TrimSpace(t)
+	c.mu.Unlock()
+}
+
+// HasToken reports whether a token is set.
+func (c *Client) HasToken() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.token != ""
+}
+
+// AuthHeader returns the Authorization value for rawURL: the token, but
+// only when rawURL is on Hugging Face's own host. It is never sent anywhere
+// else (Go's client also drops it on redirects to other domains, such as
+// Hugging Face's CDN).
+func (c *Client) AuthHeader(rawURL string) string {
+	c.mu.RLock()
+	t := c.token
+	c.mu.RUnlock()
+	if t == "" {
+		return ""
+	}
+	u, err := url.Parse(rawURL)
+	b, berr := url.Parse(c.base())
+	if err != nil || berr != nil || !strings.EqualFold(u.Hostname(), b.Hostname()) || u.Scheme != b.Scheme {
+		return ""
+	}
+	return "Bearer " + t
+}
+
+func (c *Client) newRequest(ctx context.Context, method, u string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Packstring")
+	if a := c.AuthHeader(u); a != "" {
+		req.Header.Set("Authorization", a)
+	}
+	return req, nil
+}
+
+// ErrBadToken means Hugging Face rejected the token.
+var ErrBadToken = errors.New("Hugging Face didn't accept this token")
+
+// WhoAmI checks a token and returns the account name it belongs to. It
+// doesn't change the client's own token.
+func (c *Client) WhoAmI(ctx context.Context, token string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base()+"/api/whoami-v2", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "Packstring")
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return "", ErrBadToken
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("Hugging Face: %s", resp.Status)
+	}
+	var who struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&who); err != nil {
+		return "", err
+	}
+	return who.Name, nil
+}
+
+// ResolveURL asks Hugging Face where a file really is (a signed CDN link),
+// sending the token only to Hugging Face and not following the redirect.
+// The signed link works without the token, so tools that would send their
+// auth header everywhere (like gguf-parser) can read gated files safely.
+func (c *Client) ResolveURL(ctx context.Context, id string, f File) (string, error) {
+	u := c.FileURL(id, f)
+	req, err := c.newRequest(ctx, http.MethodHead, u)
+	if err != nil {
+		return "", err
+	}
+	noFollow := *c.HTTP
+	noFollow.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noFollow.Do(req)
+	if err != nil {
+		return "", err
+	}
+	resp.Body.Close()
+	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		loc, err := resp.Location()
+		if err != nil {
+			return "", err
+		}
+		return loc.String(), nil
+	case resp.StatusCode == http.StatusOK:
+		return u, nil
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return "", errors.New("no access: add a Hugging Face token and accept the model's terms on its page")
+	}
+	return "", fmt.Errorf("Hugging Face: %s", resp.Status)
+}
+
 func (c *Client) getJSON(ctx context.Context, u string, v any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := c.newRequest(ctx, http.MethodGet, u)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "Packstring")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return err
@@ -332,11 +445,10 @@ func (c *Client) Readme(ctx context.Context, id string) (string, error) {
 	if !validID(id) {
 		return "", fmt.Errorf("not a Hugging Face model id: %q", id)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base()+"/"+id+"/raw/main/README.md", nil)
+	req, err := c.newRequest(ctx, http.MethodGet, c.base()+"/"+id+"/raw/main/README.md")
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "Packstring")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return "", err
