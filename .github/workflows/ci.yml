@@ -46,6 +46,13 @@ jobs:
       - name: Build app
         run: wails3 build
 
+      # The top-level package embeds frontend/dist, so it only compiles after
+      # the app build has produced it.
+      - name: Go vet and test (app package)
+        run: |
+          go vet .
+          go test . -v
+
       - uses: actions/upload-artifact@v4
         with:
           name: packstring-windows-amd64
