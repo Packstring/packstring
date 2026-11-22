@@ -1,0 +1,331 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { ExploreService } from '../bindings/github.com/packstring/packstring';
+  import type { ExploreDetail, ModelDownload } from '../bindings/github.com/packstring/packstring/models';
+  import type { Repo } from '../bindings/github.com/packstring/packstring/internal/hf/models';
+  import type { GPU } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
+
+  let { onOpenModels }: { onOpenModels?: () => void } = $props();
+
+  let query = $state('');
+  let sortBy = $state('trendingScore');
+  let results = $state<Repo[]>([]);
+  let searching = $state(false);
+  let searchError = $state('');
+
+  let selected = $state('');
+  let detail = $state<ExploreDetail | null>(null);
+  let detailError = $state('');
+  let loadingDetail = $state(false);
+
+  let chosenQuant = $state('');
+  let withVision = $state(true);
+  let folder = $state('');
+  let downloads = $state<ModelDownload[]>([]);
+  let actionError = $state('');
+
+  async function search() {
+    searching = true;
+    searchError = '';
+    try {
+      results = (await ExploreService.Search(query, sortBy)) ?? [];
+    } catch (e) {
+      searchError = String(e);
+    } finally {
+      searching = false;
+    }
+  }
+
+  // Search as you type, after a pause.
+  $effect(() => {
+    query;
+    sortBy;
+    const t = setTimeout(search, 350);
+    return () => clearTimeout(t);
+  });
+
+  async function open(id: string) {
+    selected = id;
+    detail = null;
+    detailError = '';
+    chosenQuant = '';
+    loadingDetail = true;
+    actionError = '';
+    try {
+      detail = await ExploreService.Detail(id);
+      if (!folder && detail.folders?.length) folder = detail.folders[0].path;
+    } catch (e) {
+      detailError = String(e);
+    } finally {
+      loadingDetail = false;
+    }
+  }
+
+  // Fit estimates fill in in the background: poll until they're all done.
+  const sizing = $derived(!!detail && Object.values(detail.fits ?? {}).some((f) => !f?.done));
+  async function refreshDetail() {
+    if (!selected || !detail) return;
+    const id = selected;
+    const d = await ExploreService.Detail(id);
+    if (selected === id) detail = d;
+  }
+  async function refreshDownloads() {
+    const before = downloads.filter((d) => d.state === 'running').length;
+    downloads = (await ExploreService.Downloads()) ?? [];
+    if (downloads.filter((d) => d.state === 'running').length < before) await refreshDetail(); // update "in library"
+  }
+  onMount(() => {
+    refreshDownloads();
+    const t = setInterval(() => {
+      if (sizing) refreshDetail();
+      if (downloads.some((d) => d.state === 'running')) refreshDownloads();
+    }, 1000);
+    return () => clearInterval(t);
+  });
+
+  const quant = $derived(detail?.quants?.find((q) => q.id === (chosenQuant || detail?.recommended)) ?? null);
+  const jobFor = (qid: string) => downloads.find((d) => d.repo === selected && d.quant === qid);
+
+  async function download() {
+    if (!detail || !quant) return;
+    actionError = '';
+    try {
+      await ExploreService.Download(detail.id, quant.id, withVision && (detail.mmproj?.length ?? 0) > 0, folder);
+      await refreshDownloads();
+    } catch (e) {
+      actionError = String(e);
+    }
+  }
+
+  const gpuBy = $derived(Object.fromEntries((detail?.gpus ?? []).map((g) => [g.index, g])) as Record<number, GPU>);
+  const short = (g: GPU | undefined) => {
+    if (!g) return '?';
+    const m = g.name.match(/\b(?:RTX|GTX|RX|Arc)\s+(.*)$/i);
+    return m ? m[1] : g.name;
+  };
+  const gb = (bytes: number) => (bytes / 1e9).toFixed(2);
+  const gib = (mib: number) => (mib / 1024).toFixed(1);
+  const fitText: Record<string, string> = {
+    fits: 'Fits',
+    'fits-when-free': 'Fits when free',
+    split: 'Split only',
+    'too-big': 'Too large',
+  };
+  const compact = (n: number) => Intl.NumberFormat(undefined, { notation: 'compact' }).format(n);
+  function ago(iso: string) {
+    const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
+    if (!isFinite(days)) return '';
+    return days <= 0 ? 'today' : days === 1 ? '1 day ago' : days < 60 ? `${days} days ago` : `${Math.round(days / 30)} months ago`;
+  }
+  const params = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${Math.round(n / 1e6)}M` : '');
+  const mmprojMiB = $derived(detail?.mmproj?.length ? Math.round(detail.mmproj[0].size / 1048576) : 0);
+</script>
+
+<section class="panel">
+  {#if downloads.length}
+    <div class="downloads">
+      {#each downloads as d (d.key)}
+        <div class="dl">
+          <div class="row between small">
+            <span class="ellipsis"><strong>{d.repo}</strong> · {d.label}</span>
+            <span class={d.state === 'failed' ? 'err' : d.state === 'done' ? 'ok' : 'muted'}>
+              {#if d.state === 'running'}{gb(d.done)} / {gb(d.total)} GB{:else if d.state === 'done'}Downloaded{:else}{d.state}{/if}
+            </span>
+          </div>
+          <div class="bar"><div class="fill {d.state}" style="width:{d.total ? (d.done / d.total) * 100 : 0}%"></div></div>
+          {#if d.state === 'running'}
+            <div class="row between small muted"><span class="ellipsis">{d.file}</span><button class="link" onclick={() => ExploreService.CancelDownload(d.key)}>Cancel</button></div>
+          {:else if d.state === 'done'}
+            <div class="small"><button class="link" onclick={() => onOpenModels?.()}>Open in Models to load it onto a GPU</button></div>
+          {:else if d.error}
+            <div class="small err">{d.error}</div>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  <div class="split-view">
+    <div class="left">
+      <input class="search" placeholder="Search Hugging Face for GGUF models" bind:value={query} />
+      <div class="row between small">
+        <span class="muted">{query.trim() ? 'Results' : 'Popular GGUF models'}{searching ? ' …' : ''}</span>
+        <select bind:value={sortBy} aria-label="Sort by">
+          <option value="trendingScore">Trending</option>
+          <option value="downloads">Most downloaded</option>
+          <option value="likes">Most liked</option>
+          <option value="lastModified">Recently updated</option>
+        </select>
+      </div>
+      {#if searchError}<p class="err small">{searchError}</p>{/if}
+      <div class="list" role="listbox" aria-label="Hugging Face models">
+        {#each results as r (r.id)}
+          <button class="item" class:sel={r.id === selected} role="option" aria-selected={r.id === selected} onclick={() => open(r.id)}>
+            <div class="row between">
+              <strong class="ellipsis">{r.name}</strong>
+              <span class="muted small nowrap">{ago(r.updated)}</span>
+            </div>
+            <div class="row between small muted">
+              <span class="ellipsis">{r.author}</span>
+              <span class="nowrap">↓ {compact(r.downloads)} · ♥ {compact(r.likes)}{r.vision ? ' · vision' : ''}{r.gated ? ' · gated' : ''}</span>
+            </div>
+          </button>
+        {:else}
+          {#if !searching}<p class="muted pad small">No GGUF models found.</p>{/if}
+        {/each}
+      </div>
+    </div>
+
+    <div class="detail">
+      {#if loadingDetail}
+        <p class="muted pad">Loading {selected}…</p>
+      {:else if detailError}
+        <p class="err pad">{detailError}</p>
+      {:else if !detail}
+        <p class="muted pad">Pick a model to see its quantisations, which GPU each fits on, and download it.</p>
+      {:else}
+        <div>
+          <h3 class="ellipsis">{detail.name}</h3>
+          <p class="muted small">{detail.id}</p>
+        </div>
+        <div class="row wrap chips">
+          <span class="chip">↓ {compact(detail.downloads)}</span>
+          <span class="chip">♥ {compact(detail.likes)}</span>
+          <span class="chip">Updated {ago(detail.updated)}</span>
+          {#if detail.gated}<span class="chip warn">Gated</span>{/if}
+          <button onclick={() => ExploreService.OpenWeb(detail!.id)}>Open on Hugging Face ↗</button>
+        </div>
+
+        <div class="row wrap chips small">
+          {#if detail.params}<span class="chip">Parameters {params(detail.params)}</span>{/if}
+          {#if detail.arch}<span class="chip">Architecture {detail.arch}</span>{/if}
+          {#if detail.maxCtx}<span class="chip">Context {detail.maxCtx.toLocaleString()}</span>{/if}
+          {#if detail.vision}<span class="chip cap">Vision</span>{/if}
+          {#if detail.tools}<span class="chip cap">Tools</span>{/if}
+          {#if detail.reasoning}<span class="chip cap">Reasoning</span>{/if}
+        </div>
+
+        <h4>Download options <span class="muted small">(fit at {detail.defaultCtx.toLocaleString()} tokens{sizing ? '; sizing from Hugging Face…' : ''})</span></h4>
+        {#if detail.gated}
+          <p class="warn small">This model is gated: it needs a Hugging Face account and accepted terms. Open it on Hugging Face to download it, then add its folder in Models.</p>
+        {/if}
+        <div class="quants" role="radiogroup" aria-label="Quantisation">
+          {#each detail.quants ?? [] as q (q.id)}
+            {@const f = detail.fits?.[q.id]}
+            {@const job = jobFor(q.id)}
+            <button class="quant" class:sel={quant?.id === q.id} role="radio" aria-checked={quant?.id === q.id} onclick={() => (chosenQuant = q.id)}>
+              <span class="ql"><code>{q.label}</code>{#if (q.files?.length ?? 0) > 1}<span class="muted small"> · {q.files?.length} parts</span>{/if}</span>
+              <span class="small">{gb(q.bytes)} GB</span>
+              <span class="small fitcell">
+                {#if !f?.done}<span class="muted">sizing…</span>
+                {:else}
+                  {#each f.fits ?? [] as gf}<span class="dot {gf.status}" title="{gpuBy[gf.gpu]?.name}: {fitText[gf.status]}">{short(gpuBy[gf.gpu])}</span>{/each}
+                {/if}
+              </span>
+              <span class="small tags">
+                {#if detail.recommended === q.id}<span class="tag rec">Recommended</span>{/if}
+                {#if detail.inLibrary?.[q.id]}<span class="tag on">In library</span>{:else if job?.state === 'running'}<span class="tag">{Math.round((job.done / job.total) * 100)}%</span>{/if}
+                {#if f?.done}<span class="fit {f.overall}" title="needs ~{gib(f.needMiB)} GiB{f.error ? ' (estimated from file size: ' + f.error + ')' : ''}">{fitText[f.overall]}</span>{/if}
+              </span>
+            </button>
+          {:else}
+            <p class="muted small">No GGUF files in this repo.</p>
+          {/each}
+        </div>
+
+        {#if quant && !detail.gated}
+          <div class="download">
+            {#if detail.mmproj?.length}
+              <label class="small"><input type="checkbox" bind:checked={withVision} /> Include the vision adapter ({mmprojMiB} MiB)</label>
+            {/if}
+            <label class="small row">
+              Save to
+              <select bind:value={folder}>
+                {#each detail.folders ?? [] as d (d.path)}<option value={d.path}>{d.source === 'LM Studio' ? 'LM Studio: ' : ''}{d.path}{d.source === 'new' ? ' (will be created)' : ''}</option>{/each}
+              </select>
+            </label>
+            {#if detail.inLibrary?.[quant.id]}
+              <p class="ok small">Already downloaded: {detail.inLibrary[quant.id]}. <button class="link" onclick={() => onOpenModels?.()}>Load it from Models</button></p>
+            {:else}
+              <button class="primary" disabled={jobFor(quant.id)?.state === 'running' || !folder} onclick={download}>
+                {jobFor(quant.id)?.state === 'running' ? 'Downloading…' : `Download ${quant.label} · ${gb(quant.bytes + (withVision && detail.mmproj?.length ? detail.mmproj[0].size : 0))} GB`}
+              </button>
+            {/if}
+            {#if actionError}<p class="err small">{actionError}</p>{/if}
+          </div>
+        {/if}
+      {/if}
+    </div>
+  </div>
+</section>
+
+<style>
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: grid; gap: 12px; }
+  h3 { font-size: 18px; }
+  h4 { font-size: 14px; margin: 4px 0 0; font-weight: 600; }
+  p { margin: 0; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .between { justify-content: space-between; }
+  .wrap { flex-wrap: wrap; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .err { color: var(--err); }
+  .warn { color: var(--warn); }
+  .ok { color: var(--ok); }
+  .pad { padding: 12px; }
+  .nowrap { white-space: nowrap; }
+  .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  input:not([type='checkbox']), select { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); min-width: 0; }
+  button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; justify-self: end; padding: 8px 16px; }
+  button.link { border: none; background: none; padding: 0; color: var(--accent); }
+
+  .downloads { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
+  .dl { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: grid; gap: 4px; background: var(--bg); }
+  .bar { height: 6px; border-radius: 3px; background: var(--code-bg); overflow: hidden; }
+  .bar .fill { height: 100%; background: var(--accent); transition: width 0.4s; }
+  .bar .fill.done { background: var(--ok); }
+  .bar .fill.failed { background: var(--err); }
+
+  .split-view { display: grid; grid-template-columns: minmax(280px, 2fr) 3fr; gap: 12px; }
+  @media (max-width: 860px) { .split-view { grid-template-columns: 1fr; } }
+  .left { display: grid; gap: 8px; align-content: start; min-width: 0; }
+  .search { width: 100%; padding: 8px 10px; }
+  .list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden auto; max-height: max(260px, 64vh); background: var(--bg); }
+  .item { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--border); border-radius: 0; padding: 10px 12px; background: none; }
+  .item .row { min-width: 0; }
+  .item.sel { background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+
+  /* The panel grows with its content and the window scrolls; only the
+     quant list has its own scroll, so nothing gets squashed on small screens. */
+  .detail { border: 1px solid var(--border); border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .detail > * { flex: none; }
+  .chips { gap: 6px; }
+  .chip { border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+  .chip.cap { color: var(--accent); border-color: var(--accent); }
+  .chip.warn { color: var(--warn); border-color: var(--warn); }
+
+  .quants { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow: hidden auto; max-height: max(220px, 45vh); }
+  .quant { flex: none; display: grid; grid-template-columns: minmax(0, 1.3fr) auto minmax(0, 1.4fr) auto; align-items: center; gap: 6px 10px; text-align: left; border: none; border-bottom: 1px solid var(--border); border-radius: 0; padding: 8px 10px; background: none; }
+  .quant .fitcell { font-size: 11px; gap: 2px 8px; }
+  .quant .tags { flex-wrap: nowrap; }
+  .quant.sel { background: var(--bg); box-shadow: inset 3px 0 0 var(--accent); }
+  .ql { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fitcell { display: flex; gap: 8px; flex-wrap: wrap; }
+  .tags { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+  .tag { border: 1px solid var(--border); border-radius: 999px; padding: 0 8px; font-size: 11px; }
+  .tag.rec { color: var(--accent); border-color: var(--accent); }
+  .tag.on { color: var(--ok); border-color: var(--ok); }
+  .fit { font-size: 11px; padding: 0 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+  .fit.fits { color: var(--ok); }
+  .fit.fits-when-free { color: var(--warn); }
+  .fit.split { color: var(--accent); }
+  .fit.too-big { color: var(--err); }
+  .dot { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .dot::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.fits::before { background: var(--ok); }
+  .dot.fits-when-free::before { background: var(--warn); }
+  .dot.too-big::before { background: var(--err); }
+  .download { display: grid; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg); }
+</style>

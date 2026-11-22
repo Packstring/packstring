@@ -27,6 +27,7 @@ func main() {
 	lanesSvc := NewLanesService(sup, gpus)
 	cfgSvc := NewConfigService(sup)
 	cfgSvc.lanes = lanesSvc
+	modelsSvc := NewModelsService(settings, sup, cfgSvc, lanesSvc)
 
 	app := application.New(application.Options{
 		Name:        appName,
@@ -36,7 +37,8 @@ func main() {
 			application.NewService(cfgSvc),
 			application.NewService(gpus),
 			application.NewService(lanesSvc),
-			application.NewService(NewModelsService(settings, sup, cfgSvc, lanesSvc)),
+			application.NewService(modelsSvc),
+			application.NewService(NewExploreService(modelsSvc, settings)),
 			application.NewService(&PlacementService{}),
 		},
 		Assets: application.AssetOptions{

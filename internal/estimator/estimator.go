@@ -7,6 +7,7 @@
 package estimator
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -78,6 +79,32 @@ func kvType(s string) (gguf.GGMLType, error) {
 		return gguf.GGMLTypeF32, nil
 	}
 	return 0, fmt.Errorf("unknown KV cache type %q", s)
+}
+
+// EstimateHF sizes a model on Hugging Face without downloading it: the
+// parser reads just the GGUF headers with HTTP range requests (all shards
+// when file is the first of a split set). One GPU, f16 KV, flash attention.
+func EstimateHF(ctx context.Context, repo, file string, ctxSize int) (Result, error) {
+	f, err := gguf.ParseGGUFFileFromHuggingFace(ctx, repo, file, gguf.SkipLargeMetadata())
+	if err != nil {
+		return Result{}, err
+	}
+	a := f.Architecture()
+	if ctxSize <= 0 || (a.MaximumContextLength > 0 && ctxSize > int(a.MaximumContextLength)) {
+		ctxSize = min(8192, max(int(a.MaximumContextLength), 512))
+	}
+	e := f.EstimateLLaMACppRun(gguf.WithParallelSize(1), gguf.WithFlashAttention(),
+		gguf.WithLLaMACppContextSize(int32(ctxSize)))
+	s := e.SummarizeItem(true, 0, 0)
+	out := Result{
+		Arch: a.Architecture, Name: f.Metadata().Name, MaxCtx: int(a.MaximumContextLength),
+		Layers: int(a.BlockCount), Parameters: f.Metadata().Parameters.String(), Type: a.Type,
+		Quant: f.Metadata().FileTypeDescriptor, FullOnGPU: s.FullOffloaded,
+	}
+	for _, v := range s.VRAMs {
+		out.PerGPUMiB = append(out.PerGPUMiB, int(uint64(v.NonUMA)>>20)+overheadMiB)
+	}
+	return out, nil
 }
 
 // Estimate runs the parser's llama.cpp estimate for a full GPU offload.

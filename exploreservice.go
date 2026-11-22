@@ -1,0 +1,363 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"github.com/packstring/packstring/internal/estimator"
+	"github.com/packstring/packstring/internal/gpu"
+	"github.com/packstring/packstring/internal/hf"
+	"github.com/packstring/packstring/internal/library"
+)
+
+// ExploreService is the Explore tab: find GGUF models on Hugging Face, see
+// which quantisation fits which GPU before downloading, and download into
+// one of the user's model folders.
+type ExploreService struct {
+	models *ModelsService
+	st     *settingsStore
+	hub    *hf.Client
+
+	mu      sync.Mutex
+	details map[string]hf.Detail
+	fits    map[string]*QuantFit // repo|quant -> estimate
+	jobs    map[string]*ModelDownload
+	sem     chan struct{} // limits concurrent remote estimates
+}
+
+func NewExploreService(m *ModelsService, st *settingsStore) *ExploreService {
+	return &ExploreService{
+		models: m, st: st,
+		hub:     &hf.Client{HTTP: &http.Client{Timeout: 30 * time.Second}},
+		details: map[string]hf.Detail{}, fits: map[string]*QuantFit{}, jobs: map[string]*ModelDownload{},
+		sem: make(chan struct{}, 4),
+	}
+}
+
+// Search lists GGUF repos on Hugging Face. sortBy: trendingScore (default),
+// downloads, likes, lastModified.
+func (e *ExploreService) Search(query, sortBy string) ([]hf.Repo, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return e.hub.Search(ctx, query, sortBy, 40)
+}
+
+// QuantFit is the estimate for one quant, filled in in the background.
+type QuantFit struct {
+	Done    bool     `json:"done"`
+	NeedMiB int      `json:"needMiB"` // one GPU at the default context
+	Fits    []GPUFit `json:"fits"`
+	Overall string   `json:"overall"`
+	Error   string   `json:"error"`
+}
+
+// ExploreDetail is the details panel.
+type ExploreDetail struct {
+	hf.Detail
+	Fits        map[string]QuantFit `json:"fits"`        // by quant ID
+	Recommended string              `json:"recommended"` // quant ID
+	InLibrary   map[string]string   `json:"inLibrary"`   // quant ID -> local path
+	Folders     []ModelDir          `json:"folders"`     // where downloads can go
+	GPUs        []gpu.GPU           `json:"gpus"`
+	DefaultCtx  int                 `json:"defaultCtx"`
+}
+
+// Detail returns a repo's quants. The first call starts sizing every quant
+// from Hugging Face (a few seconds each, four at a time); call again to see
+// the fits fill in.
+func (e *ExploreService) Detail(id string) (ExploreDetail, error) {
+	e.mu.Lock()
+	d, ok := e.details[id]
+	e.mu.Unlock()
+	if !ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		var err error
+		if d, err = e.hub.Detail(ctx, id); err != nil {
+			return ExploreDetail{}, err
+		}
+		e.mu.Lock()
+		e.details[id] = d
+		e.mu.Unlock()
+	}
+
+	gpus := e.models.discrete()
+	free := e.models.freeMiB()
+	totalPool := 0
+	for _, g := range gpus {
+		totalPool += g.TotalMiB - headroomMiB
+	}
+	out := ExploreDetail{
+		Detail: d, Fits: map[string]QuantFit{}, InLibrary: map[string]string{},
+		Folders: e.folders(), GPUs: gpus, DefaultCtx: defaultCtx,
+	}
+	for _, q := range d.Quants {
+		key := id + "|" + q.ID
+		e.mu.Lock()
+		f, started := e.fits[key]
+		if !started {
+			f = &QuantFit{}
+			e.fits[key] = f
+		}
+		snap := *f
+		e.mu.Unlock()
+		if !started {
+			go e.size(id, q, f)
+		}
+		if snap.Done && snap.Error == "" {
+			// Fits are judged against free VRAM now, not when sized.
+			snap.Fits, snap.Overall = judge(snap.NeedMiB, gpus, free, totalPool)
+		}
+		out.Fits[q.ID] = snap
+		if p := e.inLibrary(id, q, out.Folders); p != "" {
+			out.InLibrary[q.ID] = p
+		}
+	}
+	out.Recommended = recommend(d.Quants, out.Fits)
+	return out, nil
+}
+
+func (e *ExploreService) size(id string, q hf.Quant, f *QuantFit) {
+	e.sem <- struct{}{}
+	defer func() { <-e.sem }()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	est, err := estimator.EstimateHF(ctx, id, q.Files[0].Path, defaultCtx)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	f.Done = true
+	switch {
+	case err != nil:
+		f.Error = err.Error()
+		// Fall back to the download size; better than nothing.
+		f.NeedMiB = q.SizeMiB + 1024
+	case len(est.PerGPUMiB) == 0:
+		f.Error = "couldn't size it"
+		f.NeedMiB = q.SizeMiB + 1024
+	default:
+		f.NeedMiB = est.PerGPUMiB[0]
+	}
+}
+
+func judge(need int, gpus []gpu.GPU, free map[int]int, totalPool int) ([]GPUFit, string) {
+	rank := map[string]int{FitNow: 0, FitWhenFree: 1, FitSplit: 2, FitTooBig: 3}
+	best := FitTooBig
+	var fits []GPUFit
+	for _, g := range gpus {
+		s := fitOn(need, g, free)
+		fits = append(fits, GPUFit{GPU: g.Index, Status: s})
+		if rank[s] < rank[best] {
+			best = s
+		}
+	}
+	if best == FitTooBig && len(gpus) > 1 && need <= totalPool {
+		best = FitSplit
+	}
+	return fits, best
+}
+
+// recommend picks, like LM Studio, the biggest (best quality) quant that
+// fits a GPU now; else the biggest that fits once the card is free; else
+// the biggest that fits split; else the smallest.
+func recommend(qs []hf.Quant, fits map[string]QuantFit) string {
+	for _, want := range []string{FitNow, FitWhenFree, FitSplit} {
+		for i := len(qs) - 1; i >= 0; i-- {
+			if f := fits[qs[i].ID]; f.Done && f.Overall == want {
+				return qs[i].ID
+			}
+		}
+	}
+	if len(qs) > 0 {
+		return qs[0].ID
+	}
+	return ""
+}
+
+// folders are the model folders downloads can go to. With none set up,
+// it offers %USERPROFILE%\models (created on first download).
+func (e *ExploreService) folders() []ModelDir {
+	ds := e.models.dirs()
+	if len(ds) == 0 {
+		if home, err := os.UserHomeDir(); err == nil {
+			p := filepath.Join(home, "models")
+			ds = append(ds, ModelDir{Path: p, Source: "new", Exists: isDir(p)})
+		}
+	}
+	return ds
+}
+
+func (e *ExploreService) inLibrary(id string, q hf.Quant, folders []ModelDir) string {
+	for _, d := range folders {
+		ok := true
+		for _, f := range q.Files {
+			st, err := os.Stat(hf.LocalPath(d.Path, id, f))
+			if err != nil || st.Size() != f.Size {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return hf.LocalPath(d.Path, id, q.Files[0])
+		}
+	}
+	return ""
+}
+
+// ModelDownload is one model download, for the progress display.
+type ModelDownload struct {
+	Key    string `json:"key"`
+	Repo   string `json:"repo"`
+	Quant  string `json:"quant"`
+	Label  string `json:"label"`
+	Folder string `json:"folder"`
+	Done   int64  `json:"done"`
+	Total  int64  `json:"total"`
+	File   string `json:"file"`  // file being fetched
+	State  string `json:"state"` // running | done | failed | cancelled
+	Error  string `json:"error"`
+	Path   string `json:"path"` // the model's .gguf when done
+	cancel context.CancelFunc
+}
+
+var modelClient = &http.Client{} // no overall timeout: files can be tens of GB
+
+// Download fetches a quant (all shards), plus the vision projector if
+// withVision, into folder. folder must be one of the offered folders.
+func (e *ExploreService) Download(id, quantID string, withVision bool, folder string) error {
+	e.mu.Lock()
+	d, ok := e.details[id]
+	e.mu.Unlock()
+	if !ok {
+		return errors.New("open the model first")
+	}
+	qi := slices.IndexFunc(d.Quants, func(q hf.Quant) bool { return q.ID == quantID })
+	if qi < 0 {
+		return errors.New("no such quant: " + quantID)
+	}
+	q := d.Quants[qi]
+	if d.Gated {
+		return errors.New("this model is gated: it needs a Hugging Face account; download it from the web page")
+	}
+	fi := slices.IndexFunc(e.folders(), func(m ModelDir) bool { return strings.EqualFold(filepath.Clean(m.Path), filepath.Clean(folder)) })
+	if fi < 0 {
+		return errors.New("choose one of your model folders")
+	}
+	if !isDir(folder) {
+		if err := os.MkdirAll(folder, 0o755); err != nil {
+			return err
+		}
+	}
+	e.rememberFolder(folder)
+
+	files := append([]hf.File(nil), q.Files...)
+	if withVision && len(d.MMProj) > 0 {
+		files = append(files, d.MMProj[0])
+	}
+	key := id + "|" + q.ID
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &ModelDownload{Key: key, Repo: id, Quant: q.ID, Label: q.Label, Folder: folder, State: "running", cancel: cancel}
+	for _, f := range files {
+		job.Total += f.Size
+	}
+	e.mu.Lock()
+	if j, ok := e.jobs[key]; ok && j.State == "running" {
+		e.mu.Unlock()
+		cancel()
+		return nil
+	}
+	e.jobs[key] = job
+	e.mu.Unlock()
+
+	go func() {
+		defer cancel()
+		var before int64
+		for _, f := range files {
+			dest := hf.LocalPath(folder, id, f)
+			e.mu.Lock()
+			job.File = filepath.Base(dest)
+			e.mu.Unlock()
+			err := hf.Fetch(ctx, modelClient, e.hub.FileURL(id, f), dest, f.Size, f.SHA256, func(n int64) {
+				e.mu.Lock()
+				job.Done = before + n
+				e.mu.Unlock()
+			})
+			if err != nil {
+				e.mu.Lock()
+				if ctx.Err() != nil {
+					job.State, job.Error = "cancelled", "cancelled; downloading again resumes where it stopped"
+				} else {
+					job.State, job.Error = "failed", err.Error()
+				}
+				e.mu.Unlock()
+				return
+			}
+			before += f.Size
+		}
+		e.mu.Lock()
+		job.State, job.Done, job.File = "done", job.Total, ""
+		job.Path = hf.LocalPath(folder, id, q.Files[0])
+		e.mu.Unlock()
+	}()
+	return nil
+}
+
+// rememberFolder adds a folder (the default %USERPROFILE%\models) to the
+// library's folders, so the download shows up in Models.
+func (e *ExploreService) rememberFolder(p string) {
+	if strings.EqualFold(filepath.Clean(p), filepath.Clean(libraryLMStudioDir())) {
+		return
+	}
+	set := e.st.get()
+	if slices.ContainsFunc(set.ModelDirs, func(d string) bool { return strings.EqualFold(filepath.Clean(d), filepath.Clean(p)) }) {
+		return
+	}
+	set.ModelDirs = append(set.ModelDirs, p)
+	_ = e.st.set(set)
+}
+
+// Downloads lists this session's model downloads.
+func (e *ExploreService) Downloads() []ModelDownload {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]ModelDownload, 0, len(e.jobs))
+	for _, j := range e.jobs {
+		c := *j
+		c.cancel = nil
+		out = append(out, c)
+	}
+	slices.SortFunc(out, func(a, b ModelDownload) int { return strings.Compare(a.Key, b.Key) })
+	return out
+}
+
+// CancelDownload stops a download; its partial file stays so a later
+// download resumes.
+func (e *ExploreService) CancelDownload(key string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if j, ok := e.jobs[key]; ok && j.cancel != nil && j.State == "running" {
+		j.cancel()
+	}
+}
+
+// OpenWeb opens a model's Hugging Face page in the browser (only for a
+// model the user opened in Explore).
+func (e *ExploreService) OpenWeb(id string) error {
+	e.mu.Lock()
+	d, ok := e.details[id]
+	e.mu.Unlock()
+	if !ok {
+		return errors.New("unknown model")
+	}
+	return application.Get().Browser.OpenURL(d.WebURL)
+}
+
+func libraryLMStudioDir() string { return library.LMStudioModelsDir() }

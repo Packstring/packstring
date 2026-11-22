@@ -4,11 +4,13 @@
   import ConfigPage from './ConfigPage.svelte';
   import LanesPage from './LanesPage.svelte';
   import ModelsPage from './ModelsPage.svelte';
+  import ExplorePage from './ExplorePage.svelte';
 
-  // "#config" / "#overview" / "#models" in the URL opens that tab directly; GPU lanes is home.
-  type Tab = 'lanes' | 'models' | 'overview' | 'config';
+  // "#config" / "#overview" / "#models" / "#explore" in the URL opens that tab directly; GPU lanes is home.
+  type Tab = 'lanes' | 'models' | 'explore' | 'overview' | 'config';
   const hashTab = location.hash.slice(1);
-  const startTab: Tab = (['config', 'overview', 'models'] as const).find((t) => t === hashTab) ?? 'lanes';
+  const startTab: Tab = (['config', 'overview', 'models', 'explore'] as const).find((t) => t === hashTab) ?? 'lanes';
+  let exploreMounted = $state(startTab === 'explore');
   let tab = $state<Tab>(startTab);
   let configMounted = $state(startTab === 'config');
   const openConfig = () => { tab = 'config'; configMounted = true; };
@@ -132,12 +134,13 @@
   }
 </script>
 
-<main class:wide={tab === 'config' || tab === 'models'}>
+<main class:wide={tab === 'config' || tab === 'models' || tab === 'explore'}>
   <header>
     <h1>Packstring</h1>
     <nav>
       <button class:active={tab === 'lanes'} onclick={() => (tab = 'lanes')}>GPU lanes</button>
       <button class:active={tab === 'models'} onclick={() => openModels(null)}>Models</button>
+      <button class:active={tab === 'explore'} onclick={() => { tab = 'explore'; exploreMounted = true; }}>Explore</button>
       <button class:active={tab === 'overview'} onclick={() => (tab = 'overview')}>llama-swap</button>
       <button class:active={tab === 'config'} onclick={openConfig}>Config</button>
     </nav>
@@ -151,6 +154,10 @@
     {#key modelsKey}
       <div class="tab"><ModelsPage {preselect} /></div>
     {/key}
+  {/if}
+  <!-- Explore stays mounted once opened, so searches and downloads keep their place. -->
+  {#if exploreMounted}
+    <div class="tab" hidden={tab !== 'explore'}><ExplorePage onOpenModels={() => openModels(null)} /></div>
   {/if}
 
   <!-- Config stays mounted once opened so unsaved edits survive tab switches. -->

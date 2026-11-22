@@ -1,0 +1,337 @@
+// Package hf finds and downloads GGUF models on Hugging Face: search,
+// a repo's quantisations, and resumable, checksum-verified downloads.
+// No account is needed for public models; gated ones are reported so the
+// UI can send the user to the web page.
+package hf
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// DefaultBase is Hugging Face.
+const DefaultBase = "https://huggingface.co"
+
+// Client talks to the Hugging Face Hub API.
+type Client struct {
+	HTTP *http.Client
+	Base string // DefaultBase, or a test server
+}
+
+func (c *Client) base() string {
+	if c.Base == "" {
+		return DefaultBase
+	}
+	return strings.TrimRight(c.Base, "/")
+}
+
+func (c *Client) getJSON(ctx context.Context, u string, v any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "Packstring")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("Hugging Face: %s", resp.Status)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(v)
+}
+
+// Repo is one search result.
+type Repo struct {
+	ID        string   `json:"id"`     // "unsloth/Qwen3.8-27B-GGUF"
+	Author    string   `json:"author"` // "unsloth"
+	Name      string   `json:"name"`   // "Qwen3.8-27B-GGUF"
+	Downloads int      `json:"downloads"`
+	Likes     int      `json:"likes"`
+	Updated   string   `json:"updated"`
+	Gated     bool     `json:"gated"` // needs an account and accepted terms
+	Pipeline  string   `json:"pipeline"`
+	Tags      []string `json:"tags"`
+	Vision    bool     `json:"vision"`
+}
+
+type apiModel struct {
+	ID           string          `json:"id"`
+	Author       string          `json:"author"`
+	Downloads    int             `json:"downloads"`
+	Likes        int             `json:"likes"`
+	LastModified string          `json:"lastModified"`
+	Gated        json.RawMessage `json:"gated"` // false, or "auto"/"manual"
+	Pipeline     string          `json:"pipeline_tag"`
+	Tags         []string        `json:"tags"`
+	GGUF         *struct {
+		Total        int64  `json:"total"`
+		Architecture string `json:"architecture"`
+		ContextLen   int    `json:"context_length"`
+		ChatTemplate string `json:"chat_template"`
+	} `json:"gguf"`
+	Siblings []struct {
+		Path string `json:"rfilename"`
+		Size int64  `json:"size"`
+		LFS  *struct {
+			SHA256 string `json:"sha256"`
+		} `json:"lfs"`
+	} `json:"siblings"`
+}
+
+func (m apiModel) repo() Repo {
+	r := Repo{
+		ID: m.ID, Author: m.Author, Downloads: m.Downloads, Likes: m.Likes,
+		Updated: m.LastModified, Pipeline: m.Pipeline, Tags: m.Tags,
+	}
+	if i := strings.Index(m.ID, "/"); i >= 0 {
+		if r.Author == "" {
+			r.Author = m.ID[:i]
+		}
+		r.Name = m.ID[i+1:]
+	} else {
+		r.Name = m.ID
+	}
+	g := strings.TrimSpace(string(m.Gated))
+	r.Gated = g != "" && g != "false" && g != "null"
+	r.Vision = m.Pipeline == "image-text-to-text" || hasTag(m.Tags, "vision") || hasTag(m.Tags, "multimodal")
+	return r
+}
+
+func hasTag(tags []string, t string) bool {
+	for _, x := range tags {
+		if strings.EqualFold(x, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// Sorts the search supports.
+var sorts = map[string]bool{"trendingScore": true, "downloads": true, "likes": true, "lastModified": true}
+
+// Search finds GGUF repos. An empty query lists them by sortBy (default
+// trending), which stands in for LM Studio's staff picks.
+func (c *Client) Search(ctx context.Context, query, sortBy string, limit int) ([]Repo, error) {
+	if !sorts[sortBy] {
+		sortBy = "trendingScore"
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 40
+	}
+	q := url.Values{}
+	q.Set("filter", "gguf")
+	q.Set("sort", sortBy)
+	q.Set("direction", "-1")
+	q.Set("limit", fmt.Sprint(limit))
+	q.Set("full", "true")
+	if s := strings.TrimSpace(query); s != "" {
+		q.Set("search", s)
+	}
+	var ms []apiModel
+	if err := c.getJSON(ctx, c.base()+"/api/models?"+q.Encode(), &ms); err != nil {
+		return nil, err
+	}
+	out := make([]Repo, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, m.repo())
+	}
+	return out, nil
+}
+
+// File is one file in a repo.
+type File struct {
+	Path   string `json:"path"` // path in the repo, e.g. "BF16/x-00001-of-00002.gguf"
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+// Quant is one downloadable model variant: a single .gguf, or the shards
+// of a split one.
+type Quant struct {
+	ID      string `json:"id"`    // file path without shard suffix/.gguf; unique in the repo
+	Label   string `json:"label"` // e.g. "Q4_K_M", "UD-Q4_K_XL"; the file name if no quant is found
+	Files   []File `json:"files"`
+	SizeMiB int    `json:"sizeMiB"`
+	Bytes   int64  `json:"bytes"`
+}
+
+// Detail is a repo with its quants.
+type Detail struct {
+	Repo
+	Params    int64   `json:"params"`
+	Arch      string  `json:"arch"`
+	MaxCtx    int     `json:"maxCtx"`
+	Tools     bool    `json:"tools"`
+	Reasoning bool    `json:"reasoning"`
+	Quants    []Quant `json:"quants"`  // smallest first
+	Helpers   []Quant `json:"helpers"` // other GGUFs (draft/MTP heads): not offered as downloads
+	MMProj    []File  `json:"mmproj"`  // vision projectors
+	WebURL    string  `json:"webURL"`
+}
+
+var (
+	shardRE = regexp.MustCompile(`(?i)-(\d{5})-of-(\d{5})\.gguf$`)
+	quantRE = regexp.MustCompile(`(?i)(?:UD-)?(?:I?Q[1-8](?:_[A-Z0-9]+)*|TQ[12]_0|MXFP4(?:_MOE)?|BF16|F16|F32)`)
+)
+
+// skip reports files that are GGUF but not a standalone model: vision
+// projectors (handled separately), draft/MTP heads and imatrix data.
+func skip(p string) bool {
+	low := strings.ToLower(path.Base(p))
+	dir := strings.ToLower(path.Dir(p))
+	return strings.HasPrefix(low, "mmproj") || strings.HasPrefix(low, "mtp-") || dir == "mtp" ||
+		strings.Contains(low, "imatrix")
+}
+
+// Detail lists a repo's quants with sizes and SHA-256s.
+func (c *Client) Detail(ctx context.Context, id string) (Detail, error) {
+	if !validID(id) {
+		return Detail{}, fmt.Errorf("not a Hugging Face model id: %q", id)
+	}
+	var m apiModel
+	if err := c.getJSON(ctx, c.base()+"/api/models/"+id+"?blobs=true", &m); err != nil {
+		return Detail{}, err
+	}
+	d := Detail{Repo: m.repo(), WebURL: DefaultBase + "/" + id}
+	if m.GGUF != nil {
+		d.Params, d.Arch, d.MaxCtx = m.GGUF.Total, m.GGUF.Architecture, m.GGUF.ContextLen
+		t := m.GGUF.ChatTemplate
+		d.Tools = strings.Contains(t, "tools") || strings.Contains(t, "tool_call")
+		d.Reasoning = strings.Contains(t, "<think>") || strings.Contains(t, "enable_thinking") || strings.Contains(t, "reasoning")
+	}
+	byID := map[string]*Quant{}
+	for _, s := range m.Siblings {
+		if !strings.EqualFold(path.Ext(s.Path), ".gguf") {
+			continue
+		}
+		f := File{Path: s.Path, Size: s.Size}
+		if s.LFS != nil {
+			f.SHA256 = s.LFS.SHA256
+		}
+		if strings.HasPrefix(strings.ToLower(path.Base(s.Path)), "mmproj") {
+			d.MMProj = append(d.MMProj, f)
+			continue
+		}
+		if skip(s.Path) {
+			continue
+		}
+		// Strip the shard suffix (which includes .gguf) or just .gguf.
+		qid := shardRE.ReplaceAllString(s.Path, "")
+		if qid == s.Path {
+			qid = s.Path[:len(s.Path)-len(".gguf")]
+		}
+		q := byID[qid]
+		if q == nil {
+			q = &Quant{ID: qid, Label: quantLabel(path.Base(qid))}
+			byID[qid] = q
+		}
+		q.Files = append(q.Files, f)
+	}
+	if len(d.MMProj) > 0 {
+		d.Vision = true
+	}
+	for _, q := range byID {
+		sort.Slice(q.Files, func(i, j int) bool { return q.Files[i].Path < q.Files[j].Path })
+		var total int64
+		for _, f := range q.Files {
+			total += f.Size
+		}
+		q.SizeMiB, q.Bytes = int(total>>20), total
+		d.Quants = append(d.Quants, *q)
+	}
+	d.Quants, d.Helpers = splitHelpers(d.Quants)
+	sort.Slice(d.Quants, func(i, j int) bool { return d.Quants[i].Bytes < d.Quants[j].Bytes })
+	// Prefer F16 for the projector (good quality, half the size of F32).
+	sort.SliceStable(d.MMProj, func(i, j int) bool { return mmprojRank(d.MMProj[i].Path) < mmprojRank(d.MMProj[j].Path) })
+	return d, nil
+}
+
+// modelBase is a quant's file name without its quantisation:
+// "Inkling-2-Mini-UD-Q4_K_M" -> "inkling-2-mini".
+func modelBase(id string) string {
+	name := path.Base(id)
+	if loc := quantRE.FindAllStringIndex(name, -1); len(loc) > 0 {
+		name = name[:loc[len(loc)-1][0]]
+	}
+	return strings.ToLower(strings.TrimRight(name, "-_."))
+}
+
+// splitHelpers keeps the repo's main model: the base name most files
+// share. Files with another base (draft heads such as
+// "dspark-Inkling-2-Mini-Q8_0", MTP heads) become helpers. With a tie, all
+// stay.
+func splitHelpers(qs []Quant) (main, helpers []Quant) {
+	count := map[string]int{}
+	for _, q := range qs {
+		count[modelBase(q.ID)]++
+	}
+	best, bestN, tie := "", 0, false
+	for b, n := range count {
+		switch {
+		case n > bestN:
+			best, bestN, tie = b, n, false
+		case n == bestN:
+			tie = true
+		}
+	}
+	if tie || bestN < 2 {
+		return qs, nil
+	}
+	for _, q := range qs {
+		if modelBase(q.ID) == best {
+			main = append(main, q)
+		} else {
+			helpers = append(helpers, q)
+		}
+	}
+	return main, helpers
+}
+
+func mmprojRank(p string) int {
+	low := strings.ToLower(p)
+	switch {
+	case strings.Contains(low, "f16") && !strings.Contains(low, "bf16"):
+		return 0
+	case strings.Contains(low, "bf16"):
+		return 1
+	case strings.Contains(low, "q8"):
+		return 2
+	case strings.Contains(low, "f32"):
+		return 3
+	}
+	return 4
+}
+
+// quantLabel picks the quantisation name out of a file name
+// ("Qwen3.8-27B-UD-Q4_K_XL" -> "UD-Q4_K_XL").
+func quantLabel(name string) string {
+	ms := quantRE.FindAllString(name, -1)
+	if len(ms) == 0 {
+		return name
+	}
+	return strings.ToUpper(ms[len(ms)-1])
+}
+
+var idRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+func validID(id string) bool { return idRE.MatchString(id) && !strings.Contains(id, "..") }
+
+// FileURL is where a repo file downloads from (Hugging Face redirects to
+// its CDN).
+func (c *Client) FileURL(id string, f File) string {
+	parts := strings.Split(f.Path, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return c.base() + "/" + id + "/resolve/main/" + strings.Join(parts, "/")
+}

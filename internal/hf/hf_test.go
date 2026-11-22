@@ -1,0 +1,181 @@
+package hf
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const detailJSON = `{
+  "id": "unsloth/Qwen3.8-27B-GGUF", "author": "unsloth", "downloads": 7532043, "likes": 6271,
+  "lastModified": "2026-11-12T02:15:52.000Z", "gated": false, "tags": ["gguf", "imatrix"],
+  "gguf": {"total": 27320697856, "architecture": "qwen35", "context_length": 262144,
+           "chat_template": "{%- if tools %}<tool_call>{%- endif %}<think>"},
+  "siblings": [
+    {"rfilename": ".gitattributes", "size": 10},
+    {"rfilename": "BF16/Qwen3.8-27B-BF16-00001-of-00002.gguf", "size": 300, "lfs": {"sha256": "a"}},
+    {"rfilename": "BF16/Qwen3.8-27B-BF16-00002-of-00002.gguf", "size": 200, "lfs": {"sha256": "b"}},
+    {"rfilename": "MTP/mtp-Qwen3.8-27B-Q4_0.gguf", "size": 5, "lfs": {"sha256": "c"}},
+    {"rfilename": "Qwen3.8-27B-UD-Q4_K_XL.gguf", "size": 100, "lfs": {"sha256": "d"}},
+    {"rfilename": "Qwen3.8-27B-Q8_0.gguf", "size": 150, "lfs": {"sha256": "e"}},
+    {"rfilename": "imatrix_unsloth.gguf", "size": 3, "lfs": {"sha256": "f"}},
+    {"rfilename": "mmproj-F32.gguf", "size": 9, "lfs": {"sha256": "g"}},
+    {"rfilename": "mmproj-F16.gguf", "size": 5, "lfs": {"sha256": "h"}}
+  ]
+}`
+
+func TestDetail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/models/unsloth/Qwen3.8-27B-GGUF" || r.URL.Query().Get("blobs") != "true" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, detailJSON)
+	}))
+	defer srv.Close()
+	c := &Client{HTTP: srv.Client(), Base: srv.URL}
+	d, err := c.Detail(context.Background(), "unsloth/Qwen3.8-27B-GGUF")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var labels []string
+	for _, q := range d.Quants {
+		labels = append(labels, q.Label)
+	}
+	// Smallest first; MTP, imatrix and mmproj aren't quants; shards are one quant.
+	if strings.Join(labels, ",") != "UD-Q4_K_XL,Q8_0,BF16" {
+		t.Errorf("quants = %v", labels)
+	}
+	if bf := d.Quants[2]; len(bf.Files) != 2 || bf.ID != "BF16/Qwen3.8-27B-BF16" {
+		t.Errorf("BF16 = %+v", bf)
+	}
+	if !d.Vision || len(d.MMProj) != 2 || d.MMProj[0].Path != "mmproj-F16.gguf" {
+		t.Errorf("mmproj = %+v (F16 should come first)", d.MMProj)
+	}
+	if !d.Tools || !d.Reasoning || d.Arch != "qwen35" || d.MaxCtx != 262144 || d.Name != "Qwen3.8-27B-GGUF" {
+		t.Errorf("detail = %+v", d)
+	}
+	if _, err := c.Detail(context.Background(), "../etc/passwd"); err == nil {
+		t.Error("bad id accepted")
+	}
+}
+
+// Real file list of unsloth/Inkling-2-Mini-GGUF (sizes in MiB).
+func TestSplitHelpers(t *testing.T) {
+	var qs []Quant
+	for _, id := range []string{
+		"dspark-Inkling-2-Mini-Q8_0", "dspark/dspark-Inkling-2-Mini-BF16",
+		"Inkling-2-Mini-UD-IQ1_S", "Inkling-2-Mini-UD-IQ2_XXS", "Inkling-2-Mini-UD-Q4_K_M", "Inkling-2-Mini-UD-Q8_K_XL",
+	} {
+		qs = append(qs, Quant{ID: id})
+	}
+	main, helpers := splitHelpers(qs)
+	if len(main) != 4 || len(helpers) != 2 || helpers[1].ID != "dspark/dspark-Inkling-2-Mini-BF16" {
+		t.Errorf("main=%v helpers=%v", main, helpers)
+	}
+	// A repo with one model per quant name pattern keeps everything.
+	if m, h := splitHelpers([]Quant{{ID: "a-Q4_0"}, {ID: "b-Q4_0"}}); len(m) != 2 || h != nil {
+		t.Errorf("tie: %v %v", m, h)
+	}
+}
+
+func TestQuantLabel(t *testing.T) {
+	for in, want := range map[string]string{
+		"gpt-oss-20b-MXFP4":                     "MXFP4",
+		"Qwen3.8-27B-UD-IQ2_XXS":                "UD-IQ2_XXS",
+		"gemma-4-12b-it-qat-q4_0":               "Q4_0",
+		"Ministral-3-14B-Reasoning-2512-Q5_K_M": "Q5_K_M",
+		"model":                                 "model",
+	} {
+		if got := quantLabel(in); got != want {
+			t.Errorf("quantLabel(%s) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+// fileServer serves body with Range support, optionally cutting the first
+// response short to simulate a dropped connection.
+func fileServer(t *testing.T, body []byte, cutFirstAt int) *httptest.Server {
+	t.Helper()
+	calls := 0
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		start := 0
+		if rg := r.Header.Get("Range"); rg != "" {
+			start, _ = strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(rg, "bytes="), "-"))
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(body)-1, len(body)))
+			w.WriteHeader(http.StatusPartialContent)
+		}
+		if calls == 1 && cutFirstAt > 0 {
+			w.Write(body[start:cutFirstAt])
+			if hj, ok := w.(http.Hijacker); ok { // drop the connection mid-body
+				conn, _, _ := hj.Hijack()
+				conn.Close()
+			}
+			return
+		}
+		w.Write(body[start:])
+	}))
+}
+
+func shaOf(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+
+func TestFetchResumes(t *testing.T) {
+	body := []byte(strings.Repeat("gguf-bytes-", 50000))
+	srv := fileServer(t, body, 100000)
+	defer srv.Close()
+	dest := filepath.Join(t.TempDir(), "a", "m.gguf")
+
+	err := Fetch(context.Background(), srv.Client(), srv.URL, dest, int64(len(body)), shaOf(body), func(int64) {})
+	if err == nil {
+		t.Fatal("first attempt should fail when the connection drops")
+	}
+	if st, err := os.Stat(dest + ".part"); err != nil || st.Size() == 0 {
+		t.Fatalf("no .part left to resume from: %v", err)
+	}
+	var last int64
+	if err := Fetch(context.Background(), srv.Client(), srv.URL, dest, int64(len(body)), shaOf(body), func(n int64) { last = n }); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(dest)
+	if string(got) != string(body) || last != int64(len(body)) {
+		t.Error("resumed file differs")
+	}
+	if _, err := os.Stat(dest + ".part"); err == nil {
+		t.Error(".part left behind")
+	}
+	// A second call finds it already there.
+	if err := Fetch(context.Background(), srv.Client(), "http://unused.invalid", dest, int64(len(body)), shaOf(body), func(int64) {}); err != nil {
+		t.Errorf("existing file not recognised: %v", err)
+	}
+}
+
+func TestFetchChecksum(t *testing.T) {
+	body := []byte("not what was promised")
+	srv := fileServer(t, body, 0)
+	defer srv.Close()
+	dest := filepath.Join(t.TempDir(), "m.gguf")
+	err := Fetch(context.Background(), srv.Client(), srv.URL, dest, int64(len(body)), strings.Repeat("0", 64), func(int64) {})
+	if !errors.Is(err, ErrChecksum) {
+		t.Fatalf("err = %v, want ErrChecksum", err)
+	}
+	if _, err := os.Stat(dest); err == nil {
+		t.Error("bad file kept")
+	}
+}
+
+func TestLocalPath(t *testing.T) {
+	got := LocalPath(`D:\models`, "unsloth/Qwen3.8-27B-GGUF", File{Path: "BF16/x-00001-of-00002.gguf"})
+	if got != filepath.Join(`D:\models`, "unsloth", "Qwen3.8-27B-GGUF", "x-00001-of-00002.gguf") {
+		t.Error(got)
+	}
+}
