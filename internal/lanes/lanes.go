@@ -28,6 +28,7 @@ type Lane struct {
 	GPU     gpu.GPU          `json:"gpu"`
 	Devices []devices.Mapped `json:"devices"` // llama.cpp names for this GPU, across the builds in use
 	Models  []Model          `json:"models"`
+	Others  []Other          `json:"others"` // VRAM used by other apps (LM Studio, the desktop...)
 }
 
 // View is the whole lanes screen.
@@ -49,6 +50,7 @@ type Input struct {
 	DeviceErrors map[string]string
 	Running      map[string]string // model id -> llama-swap state
 	FileMiB      func(path string) int
+	Others       map[int][]Other // gpu index -> other apps' VRAM (see Others)
 }
 
 // Build sorts the models into lanes.
@@ -57,7 +59,7 @@ func Build(in Input) View {
 	laneOf := map[int]int{} // gpu index -> position in v.Lanes
 	addLane := func(g gpu.GPU) {
 		laneOf[g.Index] = len(v.Lanes)
-		v.Lanes = append(v.Lanes, Lane{GPU: g})
+		v.Lanes = append(v.Lanes, Lane{GPU: g, Others: in.Others[g.Index]})
 	}
 	for _, g := range in.GPUs {
 		if !g.Integrated {

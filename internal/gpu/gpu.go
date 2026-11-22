@@ -32,6 +32,13 @@ type Sample struct {
 	PowerW  float64 `json:"powerW"`
 }
 
+// ProcessUsage is one process's dedicated VRAM on one adapter.
+type ProcessUsage struct {
+	PID     int    `json:"pid"`
+	LUID    string `json:"luid"` // matches GPU.LUID
+	UsedMiB int    `json:"usedMiB"`
+}
+
 // Provider is implemented once per data source (windows, nvidia, amd...).
 type Provider interface {
 	Name() string

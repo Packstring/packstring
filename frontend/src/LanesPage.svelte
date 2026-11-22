@@ -120,6 +120,18 @@
                 · {#each l.devices as d, i}{i ? ', ' : ''}<code title={d.description}>{d.name}</code>{#if !d.sure}<span class="warn" title="Matched by order: identical cards">?</span>{/if}{/each}
               {/if}
             </div>
+            {#if l.others?.length}
+              <ul class="others" aria-label="VRAM used outside llama-swap">
+                {#each l.others as o}
+                  <li class:app={o.model || o.app !== 'Desktop and other apps'} title={`PID ${(o.pids ?? []).join(', ')}${o.detail ? ' · ' + o.detail : ''}`}>
+                    <span class="who">
+                      {o.app}{#if o.model}{' '}<span class="muted">· {o.model}</span>{:else if o.detail && o.app === 'Desktop and other apps'}{' '}<span class="muted">({o.detail})</span>{/if}
+                    </span>
+                    <span class="mib">{gib(o.usedMiB)} GiB</span>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
           </div>
           {#each l.models ?? [] as m (m.id)}
             {@render card(m, l.gpu)}
@@ -181,6 +193,11 @@
   .lane { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 8px; align-content: start; background: var(--bg); }
   .lane-head { display: grid; gap: 6px; padding-bottom: 4px; }
   .empty { padding: 12px 0; text-align: center; }
+  .others { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
+  .others li { display: flex; justify-content: space-between; gap: 8px; }
+  .others li.app { color: var(--warn); }
+  .others .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .others .mib { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
   .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; text-transform: uppercase; white-space: nowrap; }
   .tag.amd { color: var(--amd); }

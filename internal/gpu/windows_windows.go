@@ -141,13 +141,76 @@ func (w Windows) Sample() ([]Sample, error) {
 
 // adapterDedicatedUsage returns bytes in use per adapter LUID prefix, summed over physical parts.
 func adapterDedicatedUsage() (map[string]int64, error) {
+	items, err := counterArray(`\GPU Adapter Memory(*)\Dedicated Usage`)
+	if err != nil {
+		return nil, err
+	}
+	usage := map[string]int64{}
+	for _, it := range items {
+		name := strings.ToLower(it.name) // counters print LUID hex in upper case
+		if i := strings.Index(name, "_phys_"); i > 0 {
+			name = name[:i]
+		}
+		usage[name] += it.value
+	}
+	return usage, nil
+}
+
+// Processes reads dedicated VRAM per process and adapter from the
+// "GPU Process Memory" counters (instances look like
+// "pid_47664_luid_0x00000000_0x0001A4A6_phys_0").
+func (Windows) Processes() ([]ProcessUsage, error) {
+	items, err := counterArray(`\GPU Process Memory(*)\Dedicated Usage`)
+	if err != nil {
+		return nil, err
+	}
+	type key struct {
+		pid  int
+		luid string
+	}
+	sum := map[key]int64{}
+	for _, it := range items {
+		name := strings.ToLower(it.name)
+		rest, ok := strings.CutPrefix(name, "pid_")
+		if !ok {
+			continue
+		}
+		pidStr, luidPart, ok := strings.Cut(rest, "_")
+		if !ok {
+			continue
+		}
+		var pid int
+		if _, err := fmt.Sscan(pidStr, &pid); err != nil {
+			continue
+		}
+		if i := strings.Index(luidPart, "_phys_"); i > 0 {
+			luidPart = luidPart[:i]
+		}
+		sum[key{pid, luidPart}] += it.value
+	}
+	out := make([]ProcessUsage, 0, len(sum))
+	for k, v := range sum {
+		if v > 0 {
+			out = append(out, ProcessUsage{PID: k.pid, LUID: k.luid, UsedMiB: int(v >> 20)})
+		}
+	}
+	return out, nil
+}
+
+type counterItem struct {
+	name  string
+	value int64
+}
+
+// counterArray reads every instance of a wildcard PDH counter once.
+func counterArray(counterPath string) ([]counterItem, error) {
 	var query uintptr
 	if r, _, _ := procPdhOpenQuery.Call(0, 0, uintptr(unsafe.Pointer(&query))); r != 0 {
 		return nil, fmt.Errorf("PdhOpenQuery: 0x%08x", r)
 	}
 	defer procPdhCloseQuery.Call(query)
 
-	path, _ := syscall.UTF16PtrFromString(`\GPU Adapter Memory(*)\Dedicated Usage`)
+	path, _ := syscall.UTF16PtrFromString(counterPath)
 	var counter uintptr
 	if r, _, _ := procPdhAddEnglishCounter.Call(query, uintptr(unsafe.Pointer(path)), 0, uintptr(unsafe.Pointer(&counter))); r != 0 {
 		return nil, fmt.Errorf("PdhAddEnglishCounter: 0x%08x", r)
@@ -168,7 +231,7 @@ func adapterDedicatedUsage() (map[string]int64, error) {
 		return nil, fmt.Errorf("PdhGetFormattedCounterArray (size): 0x%08x", r)
 	}
 	if size == 0 {
-		return nil, errors.New("no GPU adapter memory counters")
+		return nil, errors.New("no instances of " + counterPath)
 	}
 	buf := make([]byte, size)
 	r, _, _ = procPdhGetFormattedArray.Call(counter, pdhFmtLarge, uintptr(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&buf[0])))
@@ -177,15 +240,11 @@ func adapterDedicatedUsage() (map[string]int64, error) {
 	}
 
 	items := unsafe.Slice((*item)(unsafe.Pointer(&buf[0])), count)
-	usage := map[string]int64{}
+	out := make([]counterItem, 0, len(items))
 	for _, it := range items {
-		name := strings.ToLower(utf16PtrToString(it.Name)) // counters print LUID hex in upper case
-		if i := strings.Index(name, "_phys_"); i > 0 {
-			name = name[:i]
-		}
-		usage[name] += it.Value
+		out = append(out, counterItem{utf16PtrToString(it.Name), it.Value})
 	}
-	return usage, nil
+	return out, nil
 }
 
 func utf16PtrToString(p *uint16) string {

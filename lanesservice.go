@@ -15,6 +15,7 @@ import (
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/lanes"
+	"github.com/packstring/packstring/internal/procs"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -95,6 +96,8 @@ func (s *LanesService) Get() LanesView {
 		}
 	}
 
+	in.Others = s.others(gpus, info.PID)
+
 	if info.State == supervisor.Running {
 		if r, err := s.running(info.URL); err == nil {
 			in.Running = r
@@ -116,6 +119,31 @@ func (s *LanesService) Get() LanesView {
 	s.mu.Unlock()
 
 	out.View = lanes.Build(in)
+	return out
+}
+
+// others reports, per GPU, the VRAM used by processes llama-swap didn't
+// start: another app's model (e.g. LM Studio) or the desktop. Without it a
+// lane can show a full VRAM bar and "no models".
+func (s *LanesService) others(gpus []gpu.GPU, llamaSwapPID int) map[int][]lanes.Other {
+	usage, err := gpu.Windows{}.Processes()
+	if err != nil {
+		return nil
+	}
+	all, err := procs.Snapshot()
+	if err != nil {
+		return nil
+	}
+	byLUID := map[string][]gpu.ProcessUsage{}
+	for _, u := range usage {
+		byLUID[u.LUID] = append(byLUID[u.LUID], u)
+	}
+	out := map[int][]lanes.Other{}
+	for _, g := range gpus {
+		if o := lanes.Others(byLUID[g.LUID], all, llamaSwapPID, procs.CommandLine); len(o) > 0 {
+			out[g.Index] = o
+		}
+	}
 	return out
 }
 

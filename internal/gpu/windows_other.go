@@ -14,3 +14,6 @@ func (Windows) List() ([]GPU, error) {
 func (Windows) Sample() ([]Sample, error) {
 	return nil, errors.New("windows provider not supported on this OS")
 }
+func (Windows) Processes() ([]ProcessUsage, error) {
+	return nil, errors.New("windows provider not supported on this OS")
+}
