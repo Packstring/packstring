@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { GPUService, LanesService } from '../bindings/github.com/packstring/packstring';
+  import { GPUService, LanesService, ModelsService } from '../bindings/github.com/packstring/packstring';
   import type { LanesView } from '../bindings/github.com/packstring/packstring/models';
   import type { Model } from '../bindings/github.com/packstring/packstring/internal/lanes/models';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
@@ -44,6 +44,63 @@
     }
   }
 
+  // ---- moving models between lanes (drag and drop, or the Move menu) ------
+  const DRAG_TYPE = 'application/x-packstring-model';
+  let dragging = $state<{ id: string; from: number | null } | null>(null);
+  let dropTarget = $state<number | null>(null);
+  let moving = $state<string | null>(null);
+  let moveNote = $state('');
+
+  // A model "sits" on a lane when it's pinned to exactly that GPU.
+  const laneOf = (m: Model) => ((m.gpus?.length ?? 0) === 1 ? m.gpus![0] : null);
+  const movable = (m: Model) => m.cmd.llamaServer;
+
+  async function move(m: Model, gpu: number) {
+    if (laneOf(m) === gpu) return;
+    moving = m.id;
+    moveNote = '';
+    actionError = '';
+    try {
+      const r = await ModelsService.Move(m.id, gpu);
+      if (r.moved) {
+        moveNote = `${m.name || m.id} → ${gpuByIndex[gpu]?.name}: ${(r.notes ?? []).join('; ')}${loaded(m) ? '. Reloading it there.' : ''}`;
+      } else {
+        actionError = `${m.id}: ${r.error}`;
+      }
+      await refresh();
+    } catch (e) {
+      actionError = `${m.id}: ${e}`;
+    } finally {
+      moving = null;
+    }
+  }
+
+  function onDragStart(e: DragEvent, m: Model) {
+    if (!e.dataTransfer || !movable(m)) return;
+    e.dataTransfer.setData(DRAG_TYPE, m.id);
+    e.dataTransfer.effectAllowed = 'move';
+    dragging = { id: m.id, from: laneOf(m) };
+  }
+  function onDragOver(e: DragEvent, gpu: number) {
+    if (!dragging || dragging.from === gpu) return;
+    e.preventDefault(); // allow the drop
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    dropTarget = gpu;
+  }
+  function onDrop(e: DragEvent, gpu: number) {
+    e.preventDefault();
+    const id = e.dataTransfer?.getData(DRAG_TYPE) || dragging?.id;
+    const m = allModels.find((x) => x.id === id);
+    dragging = null;
+    dropTarget = null;
+    if (m) move(m, gpu);
+  }
+  const allModels = $derived([
+    ...(view?.lanes ?? []).flatMap((l) => l.models ?? []),
+    ...(view?.split ?? []),
+    ...(view?.unpinned ?? []),
+  ]);
+
   const gib = (mib: number) => (mib / 1024).toFixed(1);
   const gpuByIndex = $derived(Object.fromEntries((view?.lanes ?? []).map((l) => [l.gpu.index, l.gpu])) as Record<number, GPU>);
   const pct = (g: GPU) => {
@@ -60,10 +117,21 @@
 </script>
 
 {#snippet card(m: Model, laneGPU: GPU | null)}
-  <div class="card" class:on={loaded(m)}>
+  <div
+    class="card"
+    class:on={loaded(m)}
+    class:draggable={movable(m)}
+    class:dragging={dragging?.id === m.id}
+    class:moving={moving === m.id}
+    draggable={movable(m) && moving === null}
+    ondragstart={(e) => onDragStart(e, m)}
+    ondragend={() => { dragging = null; dropTarget = null; }}
+    role="listitem"
+    title={movable(m) ? 'Drag onto another GPU to move it' : ''}
+  >
     <div class="row between">
-      <strong title={m.id}>{m.name || m.id}</strong>
-      <span class="state {m.state || 'stopped'}">{stateLabel(m)}</span>
+      <strong title={m.id}>{#if movable(m)}<span class="grip" aria-hidden="true">⠿</span>{/if}{m.name || m.id}</strong>
+      <span class="state {m.state || 'stopped'}">{moving === m.id ? 'moving…' : stateLabel(m)}</span>
     </div>
     <div class="muted small meta">
       {#if m.name}<span>{m.id}</span>{/if}
@@ -77,15 +145,29 @@
     </div>
     {#each m.notes ?? [] as n}<p class="note">{n}</p>{/each}
     {#if view?.loadErrors?.[m.id]}<p class="err small">Load failed: {view.loadErrors[m.id]}</p>{/if}
-    {#if view?.running}
-      <div class="row">
+    <div class="row">
+      {#if view?.running}
         {#if loaded(m) || m.state === 'stopping'}
           <button disabled={busy[m.id] || m.state === 'stopping'} onclick={() => act(m, LanesService.Unload)}>Unload</button>
         {:else}
           <button disabled={busy[m.id]} onclick={() => act(m, LanesService.Load)}>Load</button>
         {/if}
-      </div>
-    {/if}
+      {/if}
+      {#if movable(m)}
+        <select
+          class="move"
+          aria-label="Move {m.id} to another GPU"
+          disabled={moving !== null}
+          value=""
+          onchange={(e) => { const v = e.currentTarget.value; e.currentTarget.value = ''; if (v !== '') move(m, +v); }}
+        >
+          <option value="" disabled>Move to…</option>
+          {#each view?.lanes ?? [] as l (l.gpu.luid)}
+            {#if laneOf(m) !== l.gpu.index}<option value={l.gpu.index}>{l.gpu.name}</option>{/if}
+          {/each}
+        </select>
+      {/if}
+    </div>
   </div>
 {/snippet}
 
@@ -98,6 +180,7 @@
   </div>
   {#if view?.error}<p class="err">{view.error}</p>{/if}
   {#if actionError}<p class="err">{actionError}</p>{/if}
+  {#if moveNote}<p class="ok small">{moveNote}</p>{/if}
 
   {#if firstLoad}
     <p class="muted">Reading config and asking each llama-server build for its devices…</p>
@@ -105,7 +188,16 @@
     <div class="lanes" style="--n:{Math.max(1, view.lanes?.length ?? 1)}">
       {#each view.lanes ?? [] as l (l.gpu.luid)}
         {@const s = samples[l.gpu.index]}
-        <div class="lane">
+        <div
+          class="lane"
+          class:drop={dropTarget === l.gpu.index}
+          class:can-drop={dragging !== null && dragging.from !== l.gpu.index}
+          role="list"
+          aria-label="Models on {l.gpu.name}"
+          ondragover={(e) => onDragOver(e, l.gpu.index)}
+          ondragleave={() => { if (dropTarget === l.gpu.index) dropTarget = null; }}
+          ondrop={(e) => onDrop(e, l.gpu.index)}
+        >
           <div class="lane-head">
             <div class="row between">
               <strong>{l.gpu.name}</strong>
@@ -190,13 +282,13 @@
   p { margin: 0; }
 
   .lanes { display: grid; grid-template-columns: repeat(var(--n), minmax(240px, 1fr)); gap: 12px; overflow-x: auto; }
-  .lane { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 8px; align-content: start; background: var(--bg); }
+  .lane { min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 8px; align-content: start; background: var(--bg); }
   .lane-head { display: grid; gap: 6px; padding-bottom: 4px; }
   .empty { padding: 12px 0; text-align: center; }
   .others { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
   .others li { display: flex; justify-content: space-between; gap: 8px; }
   .others li.app { color: var(--warn); }
-  .others .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .others .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
   .others .mib { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
   .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; text-transform: uppercase; white-space: nowrap; }
@@ -206,6 +298,14 @@
   .fill { height: 100%; background: var(--accent); transition: width 0.4s; }
 
   .card { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--panel); display: grid; gap: 6px; }
+  .card.draggable { cursor: grab; }
+  .card.dragging { opacity: 0.4; }
+  .card.moving { opacity: 0.6; pointer-events: none; }
+  .grip { color: var(--muted); margin-right: 6px; font-weight: 400; }
+  .lane.can-drop { outline: 2px dashed var(--border); outline-offset: -2px; }
+  .lane.drop { outline: 2px dashed var(--accent); outline-offset: -2px; background: var(--panel); }
+  select.move { padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--muted); font-size: 12px; margin-left: auto; }
+  .ok { color: var(--ok); margin: 0; }
   .card.on { border-color: var(--ok); }
   .card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .meta { display: flex; flex-wrap: wrap; gap: 4px 10px; }

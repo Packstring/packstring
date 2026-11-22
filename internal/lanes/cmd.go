@@ -7,6 +7,7 @@ package lanes
 import (
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -19,6 +20,10 @@ type Cmd struct {
 	Devices     []string `json:"devices"`     // --device / -dev, comma-separated
 	SplitMode   string   `json:"splitMode"`   // -sm / --split-mode
 	TensorSplit string   `json:"tensorSplit"` // -ts / --tensor-split, as written
+	Ctx         int      `json:"ctx"`         // -c / --ctx-size; 0 = llama.cpp's default
+	KV          string   `json:"kv"`          // -ctk / --cache-type-k
+	FlashAttn   string   `json:"flashAttn"`   // -fa / --flash-attn
+	MMProj      string   `json:"mmproj"`      // --mmproj / -mm
 	LlamaServer bool     `json:"llamaServer"` // binary looks like llama-server
 }
 
@@ -135,6 +140,24 @@ func Parse(cmd string) Cmd {
 			c.SplitMode = next()
 		case "-ts", "--tensor-split":
 			c.TensorSplit = next()
+		case "-c", "--ctx-size":
+			c.Ctx, _ = strconv.Atoi(next())
+		case "-ctk", "--cache-type-k":
+			c.KV = next()
+		case "-fa", "--flash-attn":
+			// Older llama.cpp took -fa with no value.
+			c.FlashAttn = "on"
+			if hasEq {
+				c.FlashAttn = val
+			} else if i+1 < len(c.Args) {
+				switch strings.ToLower(c.Args[i+1]) {
+				case "on", "off", "auto", "true", "false", "1", "0":
+					i++
+					c.FlashAttn = c.Args[i]
+				}
+			}
+		case "--mmproj", "-mm":
+			c.MMProj = next()
 		}
 	}
 	return c

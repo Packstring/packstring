@@ -103,6 +103,19 @@ func AddModel(src string, m NewModel, pools map[string]int) (string, error) {
 	return AddMapping(src, []string{"models"}, m.ID, node)
 }
 
+// EnsurePools turns on the capacity router and adds any missing pools
+// (existing pools keep their sizes).
+func EnsurePools(src string, pools map[string]int) (string, error) {
+	mode, err := RoutingMode(src)
+	if err != nil {
+		return "", err
+	}
+	if mode != "" && mode != "capacity" {
+		return "", ErrOtherRouter
+	}
+	return ensureCapacity(src, pools)
+}
+
 func ensureCapacity(src string, pools map[string]int) (string, error) {
 	root, err := parseRoot(src)
 	if err != nil {
