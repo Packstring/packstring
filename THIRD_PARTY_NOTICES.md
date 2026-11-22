@@ -10,6 +10,8 @@ dependency is added. Run `go list -m all` and `npm ls --prod` to review.
 | Svelte | MIT |
 | Monaco Editor 0.52.2 (pinned: monaco-yaml needs its pre-0.55 worker API) | MIT |
 | monaco-yaml | MIT |
+| marked 18.1.3 (model README rendering) | MIT |
+| DOMPurify 3.4.17 (README sanitising) | MPL-2.0 or Apache-2.0 (used under Apache-2.0) |
 | gopkg.in/yaml.v3 | MIT and Apache-2.0 |
 | github.com/santhosh-tekuri/jsonschema/v6 | Apache-2.0 |
 | golang.org/x/sys | BSD-3-Clause |

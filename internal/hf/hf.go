@@ -326,6 +326,51 @@ var idRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9
 
 func validID(id string) bool { return idRE.MatchString(id) && !strings.Contains(id, "..") }
 
+// Readme returns a repo's README.md without its YAML front matter (the
+// metadata block between --- lines), or "" if the repo has none.
+func (c *Client) Readme(ctx context.Context, id string) (string, error) {
+	if !validID(id) {
+		return "", fmt.Errorf("not a Hugging Face model id: %q", id)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base()+"/"+id+"/raw/main/README.md", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "Packstring")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("README: %s", resp.Status)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	return stripFrontMatter(string(b)), nil
+}
+
+func stripFrontMatter(s string) string {
+	s = strings.TrimPrefix(s, string(rune(0xFEFF))) // UTF-8 BOM
+	norm := strings.ReplaceAll(s, "\r\n", "\n")
+	if !strings.HasPrefix(norm, "---\n") {
+		return s
+	}
+	if end := strings.Index(norm[4:], "\n---"); end >= 0 {
+		rest := norm[4+end+4:]
+		if i := strings.IndexByte(rest, '\n'); i >= 0 {
+			return strings.TrimLeft(rest[i+1:], "\n")
+		}
+		return ""
+	}
+	return s
+}
+
 // FileURL is where a repo file downloads from (Hugging Face redirects to
 // its CDN).
 func (c *Client) FileURL(id string, f File) string {

@@ -18,7 +18,37 @@
   let preselect = $state<number | null>(null);
   let modelsKey = $state(0);
   const openModels = (gpu: number | null) => { preselect = gpu; modelsKey++; tab = 'models'; };
-  import { GPUService, LanesService, PlacementService } from '../bindings/github.com/packstring/packstring';
+
+  // ---- Text size: WebView2 zoom, saved in settings ------------------------
+  let zoom = $state(1);
+  async function zoomBy(steps: number) {
+    try {
+      zoom = await UIService.ZoomBy(steps);
+    } catch {
+      /* keep the current size */
+    }
+  }
+  onMount(() => {
+    UIService.Zoom().then((z) => (zoom = z)).catch(() => {});
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (e.key === '=' || e.key === '+') { e.preventDefault(); zoomBy(1); }
+      else if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomBy(-1); }
+      else if (e.key === '0') { e.preventDefault(); zoomBy(0); }
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      zoomBy(e.deltaY < 0 ? 1 : -1);
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('wheel', onWheel);
+    };
+  });
+  import { GPUService, LanesService, PlacementService, UIService } from '../bindings/github.com/packstring/packstring';
   import type { Mapped } from '../bindings/github.com/packstring/packstring/internal/devices/models';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import { SplitMode } from '../bindings/github.com/packstring/packstring/internal/placement/models';
@@ -145,6 +175,11 @@
       <button class:active={tab === 'config'} onclick={openConfig}>Config</button>
     </nav>
     <span class="muted">early preview</span>
+    <div class="zoom" role="group" aria-label="Text size">
+      <button onclick={() => zoomBy(-1)} disabled={zoom <= 0.5} title="Smaller text (Ctrl+−)" aria-label="Smaller text">A−</button>
+      <button class="pct" onclick={() => zoomBy(0)} title="Reset text size (Ctrl+0)">{Math.round(zoom * 100)}%</button>
+      <button onclick={() => zoomBy(1)} disabled={zoom >= 2} title="Larger text (Ctrl++)" aria-label="Larger text">A+</button>
+    </div>
   </header>
 
   {#if tab === 'lanes'}
@@ -272,6 +307,11 @@
   nav { display: flex; gap: 4px; }
   nav button { border: 1px solid transparent; background: none; padding: 5px 12px; border-radius: 6px; cursor: pointer; color: var(--muted); }
   nav button.active { border-color: var(--border); background: var(--panel); color: var(--text); }
+  .zoom { margin-left: auto; display: flex; align-items: center; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .zoom button { border: none; border-radius: 0; padding: 4px 9px; background: var(--panel); color: var(--muted); }
+  .zoom button:hover:not(:disabled) { color: var(--text); }
+  .zoom button:disabled { opacity: 0.4; cursor: default; }
+  .zoom .pct { min-width: 52px; font-variant-numeric: tabular-nums; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
   h1 { font-size: 20px; }
   h2 { font-size: 16px; margin-bottom: 10px; }
   h3 { font-size: 14px; }

@@ -88,6 +88,35 @@ func TestSplitHelpers(t *testing.T) {
 	}
 }
 
+func TestStripFrontMatter(t *testing.T) {
+	in := "---\r\nlicense: apache-2.0\r\ntags:\r\n- gguf\r\n---\r\n\r\n# Qwen\r\nHello"
+	if got := stripFrontMatter(in); got != "# Qwen\nHello" {
+		t.Errorf("got %q", got)
+	}
+	if got := stripFrontMatter("# No front matter\n---\nrule"); got != "# No front matter\n---\nrule" {
+		t.Errorf("changed a README without front matter: %q", got)
+	}
+}
+
+func TestReadme(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/a/b/raw/main/README.md":
+			fmt.Fprint(w, "---\nlicense: mit\n---\n# Model B")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{HTTP: srv.Client(), Base: srv.URL}
+	if got, err := c.Readme(context.Background(), "a/b"); err != nil || got != "# Model B" {
+		t.Errorf("got %q, %v", got, err)
+	}
+	if got, err := c.Readme(context.Background(), "a/none"); err != nil || got != "" {
+		t.Errorf("missing README: %q, %v", got, err)
+	}
+}
+
 func TestQuantLabel(t *testing.T) {
 	for in, want := range map[string]string{
 		"gpt-oss-20b-MXFP4":                     "MXFP4",

@@ -24,6 +24,9 @@ type Settings struct {
 	ModelDirs    []string `json:"modelDirs"`
 	Backends     []string `json:"backends"`
 	SkipLMStudio bool     `json:"skipLMStudio"`
+
+	// Zoom is the text/UI size, 1 = 100 %. 0 means 100 %.
+	Zoom float64 `json:"zoom"`
 }
 
 func defaultSettings() Settings {

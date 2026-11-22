@@ -4,6 +4,10 @@
   import type { ExploreDetail, ModelDownload } from '../bindings/github.com/packstring/packstring/models';
   import type { Repo } from '../bindings/github.com/packstring/packstring/internal/hf/models';
   import type { GPU } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
+  import Readme from './Readme.svelte';
+
+  let readme = $state<string | null>(null); // null = loading
+  let readmeError = $state('');
 
   let { onOpenModels }: { onOpenModels?: () => void } = $props();
 
@@ -51,6 +55,11 @@
     chosenQuant = '';
     loadingDetail = true;
     actionError = '';
+    readme = null;
+    readmeError = '';
+    ExploreService.Readme(id)
+      .then((r) => { if (selected === id) readme = r; })
+      .catch((e) => { if (selected === id) { readme = ''; readmeError = String(e); } });
     try {
       detail = await ExploreService.Detail(id);
       if (!folder && detail.folders?.length) folder = detail.folders[0].path;
@@ -254,6 +263,19 @@
             {#if actionError}<p class="err small">{actionError}</p>{/if}
           </div>
         {/if}
+
+        <h4>README</h4>
+        <div class="readme-box">
+          {#if readme === null}
+            <p class="muted small">Loading the model card…</p>
+          {:else if readmeError}
+            <p class="err small">{readmeError}</p>
+          {:else if !readme.trim()}
+            <p class="muted small">This model has no README.</p>
+          {:else}
+            <Readme id={detail.id} markdown={readme} />
+          {/if}
+        </div>
       {/if}
     </div>
   </div>
@@ -327,5 +349,6 @@
   .dot.fits::before { background: var(--ok); }
   .dot.fits-when-free::before { background: var(--warn); }
   .dot.too-big::before { background: var(--err); }
+  .readme-box { border: 1px solid var(--border); border-radius: 8px; padding: 4px 16px; background: var(--bg); }
   .download { display: grid; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg); }
 </style>

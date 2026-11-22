@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,7 @@ type ExploreService struct {
 
 	mu      sync.Mutex
 	details map[string]hf.Detail
+	readmes map[string]string
 	fits    map[string]*QuantFit // repo|quant -> estimate
 	jobs    map[string]*ModelDownload
 	sem     chan struct{} // limits concurrent remote estimates
@@ -38,7 +40,7 @@ func NewExploreService(m *ModelsService, st *settingsStore) *ExploreService {
 	return &ExploreService{
 		models: m, st: st,
 		hub:     &hf.Client{HTTP: &http.Client{Timeout: 30 * time.Second}},
-		details: map[string]hf.Detail{}, fits: map[string]*QuantFit{}, jobs: map[string]*ModelDownload{},
+		details: map[string]hf.Detail{}, readmes: map[string]string{}, fits: map[string]*QuantFit{}, jobs: map[string]*ModelDownload{},
 		sem: make(chan struct{}, 4),
 	}
 }
@@ -346,6 +348,37 @@ func (e *ExploreService) CancelDownload(key string) {
 	if j, ok := e.jobs[key]; ok && j.cancel != nil && j.State == "running" {
 		j.cancel()
 	}
+}
+
+// Readme returns the model's README (Markdown, front matter removed), or
+// "" if it has none. Cached for the session.
+func (e *ExploreService) Readme(id string) (string, error) {
+	e.mu.Lock()
+	r, ok := e.readmes[id]
+	e.mu.Unlock()
+	if ok {
+		return r, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	r, err := e.hub.Readme(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	e.mu.Lock()
+	e.readmes[id] = r
+	e.mu.Unlock()
+	return r, nil
+}
+
+// OpenLink opens a link from a README in the user's browser. Only http(s)
+// links are opened.
+func (e *ExploreService) OpenLink(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return errors.New("not a web link")
+	}
+	return application.Get().Browser.OpenURL(u.String())
 }
 
 // OpenWeb opens a model's Hugging Face page in the browser (only for a

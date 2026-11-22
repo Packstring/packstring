@@ -28,6 +28,7 @@ func main() {
 	cfgSvc := NewConfigService(sup)
 	cfgSvc.lanes = lanesSvc
 	modelsSvc := NewModelsService(settings, sup, cfgSvc, lanesSvc)
+	uiSvc := &UIService{st: settings}
 
 	app := application.New(application.Options{
 		Name:        appName,
@@ -39,6 +40,7 @@ func main() {
 			application.NewService(lanesSvc),
 			application.NewService(modelsSvc),
 			application.NewService(NewExploreService(modelsSvc, settings)),
+			application.NewService(uiSvc),
 			application.NewService(&PlacementService{}),
 		},
 		Assets: application.AssetOptions{
@@ -64,7 +66,9 @@ func main() {
 		MinHeight:        winMinHeight,
 		BackgroundColour: application.NewRGB(16, 17, 22),
 		URL:              "/" + os.Getenv("PACKSTRING_OPEN"), // e.g. "#config" (dev aid)
+		Zoom:             uiSvc.Zoom(),                       // saved text size
 	})
+	uiSvc.window = window
 	// Closing the window hides it; Quit lives in the tray menu.
 	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		e.Cancel()
