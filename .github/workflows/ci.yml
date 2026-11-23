@@ -33,6 +33,15 @@ jobs:
     # requests from forks run here). Pushes and PRs wait in the queue while
     # it's off; a manual run can pick GitHub's windows-latest instead.
     runs-on: ${{ inputs.runner == 'github' && 'windows-latest' || fromJSON('["self-hosted","Windows"]') }}
+    # The runner service (NETWORK SERVICE) can't run the Microsoft Store
+    # PowerShell 7, so it uses Windows PowerShell, whose default execution
+    # policy blocks the step scripts. Bypass it for these steps only (the
+    # machine's policy is left alone), and exit with the last command's code.
+    # PowerShell doesn't stop when a native command fails, so multi-command
+    # steps check $LASTEXITCODE after each command.
+    defaults:
+      run:
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; & '{0}'; exit $LASTEXITCODE"
     steps:
       - uses: actions/checkout@v7
 
@@ -49,11 +58,13 @@ jobs:
       - name: Install Wails CLI and Task
         run: |
           go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go install github.com/go-task/task/v3/cmd/task@v3.53.1
 
       - name: Go vet and test
         run: |
           go vet ./internal/...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go test ./internal/... -v
 
       - name: Generate bindings
@@ -63,6 +74,7 @@ jobs:
         working-directory: frontend
         run: |
           npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run check
 
       - name: Build app
@@ -73,6 +85,7 @@ jobs:
       - name: Go vet and test (app package)
         run: |
           go vet .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go test . -v
 
       - uses: actions/upload-artifact@v7
