@@ -26,6 +26,9 @@ Each item below is a GitHub issue. The stages are [milestones](https://github.co
 - safe LAN access
 - the flag catalogue
 - split models tested end to end
+- config saves without cutting off running requests
+
+Separate lanes passed their hardware test on 2026-11-23 ([#4](https://github.com/fredheathcote007/packstring/issues/4)).
 
 ## Stage 1: Stabilise
 
@@ -36,8 +39,9 @@ Docs that match the code, real releases, CI enforced, and the core promise prove
 | [#1](https://github.com/fredheathcote007/packstring/issues/1) | Update README and MVP-SPEC to match what is built | P0 |
 | [#2](https://github.com/fredheathcote007/packstring/issues/2) | Versioned releases: tag to GitHub Release with the exe | P0 |
 | [#3](https://github.com/fredheathcote007/packstring/issues/3) | Protect main: require CI to pass | P1 |
-| [#4](https://github.com/fredheathcote007/packstring/issues/4) | Acceptance test: independent lanes on mixed hardware | P0 |
+| [#4](https://github.com/fredheathcote007/packstring/issues/4) | ~~Acceptance test: independent lanes on mixed hardware~~ (passed 2026-11-23) | P0 |
 | [#5](https://github.com/fredheathcote007/packstring/issues/5) | Acceptance test: one model split across both GPUs | P0 |
+| [#33](https://github.com/fredheathcote007/packstring/issues/33) | Remove or fix the early-preview placement tab | P1 |
 
 ## Stage 2: Dependable
 
@@ -54,8 +58,10 @@ Inference that keeps running without the GUI and explains itself when something 
 | [#12](https://github.com/fredheathcote007/packstring/issues/12) | Runtime compatibility checks and flag catalogue | P0 |
 | [#13](https://github.com/fredheathcote007/packstring/issues/13) | Acceptance test: failure and recovery | P0 |
 | [#14](https://github.com/fredheathcote007/packstring/issues/14) | Acceptance test: unattended operation | P0 |
+| [#31](https://github.com/fredheathcote007/packstring/issues/31) | Config saves cut off in-flight requests on every GPU | P0 |
+| [#32](https://github.com/fredheathcote007/packstring/issues/32) | Capacity pools ignore VRAM used by other apps | P1 |
 
-Suggested order: #6 and #7 first, then #9 and #10, then the acceptance tests (#13, #14).
+Suggested order: #31, #6 and #7 first, then #9 and #10, then the acceptance tests (#13, #14).
 
 ## Stage 3: Measurably better
 
