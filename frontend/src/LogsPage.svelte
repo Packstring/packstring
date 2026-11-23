@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { LogService } from '../bindings/github.com/packstring/packstring';
   import type { Entry, Filter } from '../bindings/github.com/packstring/packstring/internal/logstore/models';
 
@@ -19,7 +19,8 @@
   const MAX_ROWS = 3000;
 
   let sources = $state<string[]>(['packstring', 'proxy', 'upstream']);
-  let model = $state('');
+  let { initialModel = '' }: { initialModel?: string } = $props();
+  let model = $state(untrack(() => initialModel));
   let minLevel = $state('');
   let text = $state('');
   let range = $state('24h');

@@ -14,6 +14,7 @@ import (
 
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
+	"github.com/packstring/packstring/internal/diagnose"
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/lanes"
 	"github.com/packstring/packstring/internal/library"
@@ -29,22 +30,27 @@ type LanesService struct {
 	gpus *GPUService
 	devs devices.Cache
 
-	mu      sync.Mutex
-	gpuList []gpu.GPU
-	loadErr map[string]string // model id -> why the last Load failed
-	loading map[string]bool   // Load requested, llama-swap may not show it yet
+	mu       sync.Mutex
+	gpuList  []gpu.GPU
+	loadErr  map[string]string             // model id -> why the last Load failed
+	loading  map[string]bool               // Load requested, llama-swap may not show it yet
+	diag     map[string]diagnose.Diagnosis // model id -> why it failed, in plain words
+	ready    map[string]time.Time          // models seen ready, since when (to notice crashes)
+	stopping map[string]time.Time          // models Packstring is stopping on purpose
 }
 
 func NewLanesService(sup *SupervisorService, gpus *GPUService) *LanesService {
-	return &LanesService{sup: sup, gpus: gpus, loadErr: map[string]string{}, loading: map[string]bool{}}
+	return &LanesService{sup: sup, gpus: gpus, loadErr: map[string]string{}, loading: map[string]bool{},
+		diag: map[string]diagnose.Diagnosis{}, ready: map[string]time.Time{}, stopping: map[string]time.Time{}}
 }
 
 // LanesView is lanes.View plus llama-swap's state.
 type LanesView struct {
 	lanes.View
-	Running    bool              `json:"running"` // llama-swap is up (model states are live)
-	LoadErrors map[string]string `json:"loadErrors"`
-	Error      string            `json:"error"` // config couldn't be read or parsed
+	Running    bool                          `json:"running"` // llama-swap is up (model states are live)
+	LoadErrors map[string]string             `json:"loadErrors"`
+	Diagnoses  map[string]diagnose.Diagnosis `json:"diagnoses"` // why a model failed, when Packstring could tell
+	Error      string                        `json:"error"`     // config couldn't be read or parsed
 }
 
 func (s *LanesService) gpuInfo() []gpu.GPU {
@@ -60,7 +66,7 @@ func (s *LanesService) gpuInfo() []gpu.GPU {
 
 // Get builds the lanes from the saved config.yaml.
 func (s *LanesService) Get() LanesView {
-	out := LanesView{LoadErrors: map[string]string{}}
+	out := LanesView{LoadErrors: map[string]string{}, Diagnoses: map[string]diagnose.Diagnosis{}}
 	info := s.sup.Info()
 	if info.Config == "" {
 		out.Error = "no config file: check Settings"
@@ -109,8 +115,12 @@ func (s *LanesService) Get() LanesView {
 	}
 
 	s.mu.Lock()
+	s.watchExits(in.Running)
 	for id, e := range s.loadErr {
 		out.LoadErrors[id] = e
+	}
+	for id, d := range s.diag {
+		out.Diagnoses[id] = d
 	}
 	if in.Running != nil {
 		for id := range s.loading {
@@ -300,6 +310,7 @@ func (s *LanesService) listed(base, id string) bool {
 // for the reload, then loads them again, plus also (a newly added model the
 // user asked to load) once llama-swap lists it.
 func (s *LanesService) RestoreAfterReload(prev []string, also string) {
+	s.expectStop(prev...) // the reload stops them; that isn't a crash
 	go func() {
 		info := s.sup.Info()
 		if info.State != supervisor.Running {
@@ -381,6 +392,8 @@ func (s *LanesService) Load(id string) error {
 	}
 	s.loading[id] = true
 	delete(s.loadErr, id)
+	delete(s.diag, id)
+	delete(s.stopping, id)
 	s.mu.Unlock()
 
 	logEvent(id, logstore.Info, "Loading %s", id)
@@ -395,6 +408,7 @@ func (s *LanesService) Load(id string) error {
 		s.mu.Unlock()
 		if err != nil {
 			logEvent(id, logstore.Error, "Loading %s failed after %s: %v", id, time.Since(start).Round(time.Second), err)
+			s.diagnoseFailure(id, start, err.Error(), false)
 		} else {
 			logEvent(id, logstore.Info, "%s is ready (took %s)", id, time.Since(start).Round(100*time.Millisecond))
 		}
@@ -410,7 +424,9 @@ func (s *LanesService) Unload(id string) error {
 	}
 	s.mu.Lock()
 	delete(s.loadErr, id)
+	delete(s.diag, id)
 	s.mu.Unlock()
+	s.expectStop(id)
 	logEvent(id, logstore.Info, "Unloading %s", id)
 	if err := s.request(http.MethodPost, base+"/api/models/unload/"+url.PathEscape(id), 2*time.Minute); err != nil {
 		logEvent(id, logstore.Error, "Unloading %s failed: %v", id, err)

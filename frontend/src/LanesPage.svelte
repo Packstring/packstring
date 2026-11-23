@@ -6,9 +6,14 @@
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import { guardSave } from './saveGuardState.svelte';
 
-  let { onOpenConfig, onAddModel }: { onOpenConfig?: () => void; onAddModel?: (gpu: number) => void } = $props();
+  let {
+    onOpenConfig,
+    onAddModel,
+    onOpenLogs,
+  }: { onOpenConfig?: () => void; onAddModel?: (gpu: number) => void; onOpenLogs?: (model: string) => void } = $props();
 
   let view = $state<LanesView | null>(null);
+  const diagOf = (id: string) => view?.diagnoses?.[id];
   let samples: Record<number, Sample> = $state({});
   let busy: Record<string, boolean> = $state({});
   let actionError = $state('');
@@ -146,7 +151,24 @@
       {/if}
     </div>
     {#each m.notes ?? [] as n}<p class="note">{n}</p>{/each}
-    {#if view?.loadErrors?.[m.id]}<p class="err small">Load failed: {view.loadErrors[m.id]}</p>{/if}
+    {#if diagOf(m.id)}
+      {@const d = diagOf(m.id)!}
+      <div class="diag" role="alert">
+        <p class="diag-title">{d.title}</p>
+        <ul>
+          {#each d.advice ?? [] as a}<li>{a}</li>{/each}
+        </ul>
+        {#if d.evidence?.length}
+          <details>
+            <summary>Evidence</summary>
+            {#each d.evidence as line}<pre>{line}</pre>{/each}
+          </details>
+        {/if}
+        <button class="link" onclick={() => onOpenLogs?.(m.id)}>Show in Logs</button>
+      </div>
+    {:else if view?.loadErrors?.[m.id]}
+      <p class="err small">Load failed: {view.loadErrors[m.id]} <span class="muted">(working out why…)</span></p>
+    {/if}
     <div class="row">
       {#if view?.running}
         {#if loaded(m) || m.state === 'stopping'}
@@ -279,6 +301,12 @@
   .muted { color: var(--muted); }
   .small { font-size: 12px; }
   .err { color: var(--err); margin: 0; }
+  .diag { border: 1px solid color-mix(in srgb, var(--err) 45%, transparent); background: color-mix(in srgb, var(--err) 7%, transparent); border-radius: 8px; padding: 8px 10px; display: grid; gap: 4px; font-size: 12px; }
+  .diag-title { margin: 0; font-weight: 600; color: var(--err); font-size: 13px; }
+  .diag ul { margin: 0; padding-left: 18px; }
+  .diag details summary { cursor: pointer; color: var(--muted); }
+  .diag pre { margin: 4px 0 0; padding: 4px 6px; background: var(--code-bg); border-radius: 4px; white-space: pre-wrap; word-break: break-all; font-size: 11px; }
+  .diag .link { justify-self: start; }
   .warn { color: var(--warn); }
   code { font-size: 12px; }
   p { margin: 0; }
