@@ -342,12 +342,11 @@ func (e *ExploreService) rememberFolder(p string) {
 	if strings.EqualFold(filepath.Clean(p), filepath.Clean(libraryLMStudioDir())) {
 		return
 	}
-	set := e.st.get()
-	if slices.ContainsFunc(set.ModelDirs, func(d string) bool { return strings.EqualFold(filepath.Clean(d), filepath.Clean(p)) }) {
-		return
-	}
-	set.ModelDirs = append(set.ModelDirs, p)
-	_ = e.st.set(set)
+	_, _ = e.st.update(func(set *Settings) {
+		if !slices.ContainsFunc(set.ModelDirs, func(d string) bool { return strings.EqualFold(filepath.Clean(d), filepath.Clean(p)) }) {
+			set.ModelDirs = append(set.ModelDirs, p)
+		}
+	})
 }
 
 // Downloads lists this session's model downloads.

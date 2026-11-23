@@ -1,0 +1,44 @@
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"sync"
+	"testing"
+)
+
+// Concurrent changes to different settings must all survive. With the old
+// get-modify-set, a download adding its folder could undo a text-size change
+// made at the same moment.
+func TestSettingsConcurrentUpdates(t *testing.T) {
+	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json"), s: defaultSettings()}
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := st.update(func(s *Settings) { s.ModelDirs = append(s.ModelDirs, fmt.Sprintf(`D:\m%d`, i)) }); err != nil {
+				t.Error(err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := st.update(func(s *Settings) { s.Zoom = 1.2 }); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	got := st.get()
+	if len(got.ModelDirs) != 20 || got.Zoom != 1.2 {
+		t.Errorf("lost updates: %d folders (want 20), zoom %v", len(got.ModelDirs), got.Zoom)
+	}
+	// And it's what's on disk: a fresh load reads the same.
+	again := &settingsStore{path: st.path}
+	if err := again.load(); err != nil {
+		t.Fatal(err)
+	}
+	if len(again.get().ModelDirs) != 20 {
+		t.Errorf("on disk: %d folders", len(again.get().ModelDirs))
+	}
+}

@@ -29,6 +29,7 @@ type SupervisorInfo struct {
 type SupervisorService struct {
 	settings *settingsStore
 	onChange func(SupervisorInfo) // tray updates; set by main
+	saving   sync.Mutex           // one SaveSettings at a time
 
 	mu      sync.Mutex
 	sup     *supervisor.Supervisor
@@ -130,15 +131,22 @@ func (s *SupervisorService) emit() {
 // Info returns the current llama-swap status.
 func (s *SupervisorService) Info() SupervisorInfo { return s.info() }
 
-// Start launches llama-swap.
+// Start launches llama-swap. If the supervisor it picked up was retired by
+// a settings save meanwhile, it tries once more with the new one.
 func (s *SupervisorService) Start() error {
-	s.mu.Lock()
-	sup, binary, lastErr := s.sup, s.binary, s.lastErr
-	s.mu.Unlock()
-	if binary == "" {
-		return errors.New(lastErr)
+	for attempt := 0; ; attempt++ {
+		s.mu.Lock()
+		sup, binary, lastErr := s.sup, s.binary, s.lastErr
+		s.mu.Unlock()
+		if binary == "" {
+			return errors.New(lastErr)
+		}
+		err := sup.Start(context.Background())
+		if errors.Is(err, supervisor.ErrClosed) && attempt == 0 {
+			continue
+		}
+		return err
 	}
-	return sup.Start(context.Background())
 }
 
 // Stop stops llama-swap and every model it started.
@@ -168,16 +176,33 @@ func (s *SupervisorService) Logs(n int) []string {
 // GetSettings returns the app settings.
 func (s *SupervisorService) GetSettings() Settings { return s.settings.get() }
 
-// SaveSettings stores settings and applies them (restarting llama-swap if it was running).
+// SaveSettings applies the llama-swap settings from the llama-swap panel
+// (binary, config file, listen address, auto-start), restarting llama-swap
+// if it was running. Only those fields are taken from set: the panel holds a
+// copy loaded earlier, and other settings (model folders, text size...) may
+// have changed since. Calls are serialised, so two saves can't interleave
+// their stop, write and restart.
 func (s *SupervisorService) SaveSettings(set Settings) error {
-	wasRunning := s.info().State == supervisor.Running
-	if err := s.Stop(); err != nil {
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	st := s.info().State
+	wasRunning := st == supervisor.Running || st == supervisor.Starting
+	// Close, not Stop: the old supervisor is being replaced, so a Start that
+	// grabbed it a moment ago must not bring it back (it would keep running,
+	// unreachable, holding the port).
+	s.mu.Lock()
+	old := s.sup
+	s.mu.Unlock()
+	if err := old.Close(context.Background()); err != nil {
 		return err
 	}
-	if err := s.settings.set(set); err != nil {
+	_, err := s.settings.update(func(cur *Settings) {
+		cur.LlamaSwapPath, cur.ConfigPath, cur.Listen, cur.AutoStart = set.LlamaSwapPath, set.ConfigPath, set.Listen, set.AutoStart
+	})
+	s.rebuild() // even if saving failed: the old supervisor is closed
+	if err != nil {
 		return err
 	}
-	s.rebuild()
 	if wasRunning {
 		return s.Start()
 	}
