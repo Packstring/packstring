@@ -1,7 +1,9 @@
 # Packstring MVP Spec — Windows desktop GUI for llama-swap
 
-> **Status:** Draft v0.1 · 2026-11-20 · Name: **Packstring**
-> **Licence:** MIT · **Backend:** unmodified [llama-swap](https://github.com/mostlygeek/llama-swap) · **Platform:** Windows 10/11 x64, NVIDIA first
+> **Status:** Draft v0.1 · 2026-11-20, updated 2026-11-23 · Name: **Packstring**
+> **Licence:** MIT · **Backend:** unmodified [llama-swap](https://github.com/mostlygeek/llama-swap) · **Platform:** Windows 10/11 x64, NVIDIA and AMD
+>
+> This is the original design. What's built and what's next now live in [ROADMAP.md](ROADMAP.md) and its GitHub issues. Where the build went beyond this spec (Hugging Face downloads, llama.cpp build downloads, a backend per GPU), the sections below are updated or marked.
 
 ---
 
@@ -16,7 +18,7 @@ People running local LLMs on Windows machines with two GPUs have no good GUI:
 
   Nothing keeps these two in step. Users describe maintaining them as "daunting" ([#1004](https://github.com/mostlygeek/llama-swap/issues/1004)) and "a headache" ([#1117](https://github.com/mostlygeek/llama-swap/issues/1117)), and the maintainer confirms GPU allocation is just the hard-coded `CUDA_VISIBLE_DEVICES` value ([#1331](https://github.com/mostlygeek/llama-swap/issues/1331)).
 
-**Mixed vendors make it harder.** The maintainers' own machine pairs an **RX 7900 XTX (24 GB)** with an **RTX 4070 Ti SUPER (16 GB)**, and also has a Ryzen iGPU. CUDA, and therefore LM Studio's CUDA runtime, can't see the Radeon at all. Using both cards means a **Vulkan** build of llama.cpp (`--device Vulkan0,Vulkan1`), or CUDA plus an RPC server running a ROCm/HIP build on the AMD card. No existing GUI helps with this.
+**Mixed vendors make it harder.** The maintainers' own machine pairs an **RX 7900 XTX (24 GB)** with an **RTX 4070 Ti SUPER (16 GB)**, and also has a Ryzen iGPU. CUDA, and therefore LM Studio's CUDA runtime, can't see the Radeon at all. Using both cards for one model means a **Vulkan** build of llama.cpp (`--device Vulkan0,Vulkan2` on that machine, where the iGPU is `Vulkan1`), or CUDA plus an RPC server running a ROCm/HIP build on the AMD card. No existing GUI helps with this.
 
 **Two equally important ways to use two GPUs:**
 
@@ -45,9 +47,9 @@ The same machine moves between the two (separate during the day, split for a big
 | Not in MVP | Instead |
 |---|---|
 | Chat / playground | Link to llama-swap's `/ui` playground |
-| Hugging Face model download | llama.cpp web UI, or a manual path; planned for v0.3 |
-| Benchmarking / automatic split tuning | Help wanted, after MVP |
-| Building or managing llama.cpp versions | The user points at their own `llama-server.exe` |
+| ~~Hugging Face model download~~ | **Built** (Explore tab): search, quant picker with fit per GPU, README, resumable SHA-checked downloads, optional token for gated models |
+| Benchmarking / automatic split tuning | Roadmap Stage 3–4 ([#17](https://github.com/fredheathcote007/packstring/issues/17), [#27](https://github.com/fredheathcote007/packstring/issues/27)) |
+| ~~Building or managing llama.cpp versions~~ | **Downloading is built:** official Vulkan / CUDA / ROCm releases, SHA-checked, plus finding existing builds. Building from source stays out of scope |
 | Vendor-specific extras (AMD ADLX/ROCm telemetry, Intel) | MVP covers NVIDIA **and AMD** through vendor-neutral Windows APIs (§6.4); richer per-vendor stats are help wanted |
 | macOS / Linux | Not blocked, but untested; llama-dash already covers servers |
 | Forking or patching llama-swap | Never; any upstream need goes through an issue |
@@ -108,10 +110,12 @@ The same machine moves between the two (separate during the day, split for a big
 | Area | Choice | Reason / alternative |
 |---|---|---|
 | Shell | Wails v3 (stable since 2026-10-26) | Go, the same language as llama-swap; tray and multi-window built in. Alternative: Tauri (would add Rust) |
-| UI | Svelte 5 + Tailwind 4 | Matches llama-swap `/ui`, so components can move either way. Alternative: React (bigger contributor pool) |
-| YAML (Go) | `goccy/go-yaml` (AST, comment-preserving) | Go side owns writes; frontend sends structured edits |
+| UI | Svelte 5 (plain CSS; Tailwind was planned but not needed) | Matches llama-swap `/ui`, so components can move either way. Alternative: React (bigger contributor pool) |
+| YAML (Go) | `gopkg.in/yaml.v3` node API (comment-preserving) | Go side owns writes; frontend sends structured edits. `goccy/go-yaml` was the first plan |
 | Raw editor | Monaco + `monaco-yaml` | Schema-aware completion and error markers |
-| Schema validation | `google/jsonschema-go` (same as upstream) or `santhosh-tekuri/jsonschema` | Same behaviour as llama-swap |
+| Schema validation | `santhosh-tekuri/jsonschema` v6 | Same behaviour as llama-swap |
+| Hugging Face | Its REST API directly (`/api/models`, `resolve/`), no SDK | Small surface; remote GGUF headers read with gguf-parser-go |
+| Secrets | Windows DPAPI (`CryptProtectData`) | HF token stored encrypted per user |
 | VRAM estimate | `gpustack/gguf-parser-go` | Estimates each GPU under `--tensor-split`. Note: use `-ngl -2` for all layers (v0.28.2+) |
 | GPU telemetry | DXGI adapter list + Windows "GPU Adapter Memory" perf counters, joined by adapter LUID; `nvidia-smi` for NVIDIA extras | Works the same for AMD and NVIDIA; NVIDIA's go-nvml is Linux-only |
 | Device mapping | `llama-server --list-devices` | Maps physical cards to llama.cpp device names (`Vulkan0`, `CUDA0`, `ROCm0`) |
@@ -268,13 +272,14 @@ The llama-swap binary path, config path, listen address and port, child or servi
 
 ## 9. Milestones
 
-| Version | Scope | Exit criteria |
-|---|---|---|
-| **v0.0 — vertical slice** | Tray + supervisor (child mode) · load/validate/save config · placement form for **one** model · generated cmd · hot reload confirmed | Maintainers use it daily for a week |
-| **v0.1 — MVP (public)** | Everything in §6 · installer · README with GIF | Acceptance criteria in §6 pass on two different dual-GPU machines; announce on r/LocalLLaMA and Show HN |
-| v0.2 | Service mode polish · matrix-router visual editor · profiles · "Adopt" for complex cmds · SignPath-signed builds | — |
-| v0.3 | HF browse/download with quant picker (`@huggingface/hub` / hfdownloader) · llama.cpp build manager | — |
-| Later (help wanted) | AMD/Intel providers · split auto-tuning benchmark · non-llama.cpp backend templates (vLLM, whisper, sd.cpp) · i18n | — |
+The version-based plan this section had is replaced by [ROADMAP.md](ROADMAP.md): four stages (Stabilise, Dependable, Measurably better, Beyond one machine), each a GitHub milestone with its issues.
+
+What happened to the original plan:
+
+- **v0.0 vertical slice:** done, and well past it (GPU lanes, drag-and-drop, Models library, Add model).
+- **v0.1 MVP:** most of §6 is built. Still open: service mode ([#9](https://github.com/fredheathcote007/packstring/issues/9)), the flag catalogue ([#12](https://github.com/fredheathcote007/packstring/issues/12)), failure diagnosis ([#7](https://github.com/fredheathcote007/packstring/issues/7)), a split model tested end to end ([#5](https://github.com/fredheathcote007/packstring/issues/5)), an installer and releases ([#2](https://github.com/fredheathcote007/packstring/issues/2)).
+- **v0.3 HF browse/download and llama.cpp builds:** built early, because finding models and builds that fit was the first thing needed to replace LM Studio.
+- **v0.2 and Later** items are spread over Stages 3–4.
 
 ## 10. Upstream asks (each one an issue first, written by a human)
 
@@ -292,13 +297,13 @@ None of these blocks the MVP.
 | Q1 | ~~Project name~~ **Decided 2026-11-20: Packstring.** GitHub org/user, npm and winget names were free; .dev domain taken | Maintainer | Register the GitHub org `packstring` and a domain soon |
 | Q2 | Does LM Studio 0.4.24+ "llama.cpp argument overrides" accept `-ts` and `-ot`? | Maintainer (hands-on test) | Affects how we position the project, not its scope |
 | Q3 | Where to store GUI metadata: the model `metadata` field or a sidecar `config.gui.yaml`? | Ask mostlygeek | Sidecar file (zero schema risk) |
-| Q4 | Should the GUI write capacity pools, groups, or follow whichever router the config already uses? | Team | Follow the existing router; default new configs to `capacity` |
+| Q4 | ~~Should the GUI write capacity pools, groups, or follow whichever router the config already uses?~~ **Decided:** capacity pools, one per GPU. New configs get the `capacity` router; Packstring won't add models to a config that uses another router, and says so | Team | — |
 | Q5 | Svelte vs React | Team, after hearing from early contributors | Svelte (matches upstream) |
 | Q6 | Can the display GPU be detected reliably on Windows (DXGI adapter used by the desktop)? | Spike | Ask the user on first run |
 | Q7 | Minimum supported llama-swap version | Team | The latest release at v0.1 time, then N-10 releases |
 | Q8 | How should it relate to llama-dash (shared schema/YAML library?) | Talk to ndom91 | Stay separate and link to each other |
-| Q9 | **Mixed NVIDIA + AMD strategy *for split models*:** a single Vulkan build for both cards, or CUDA on the 4070 plus `rpc-server` (ROCm/HIP build) on the 7900 XTX? (Separate mode is settled: CUDA build for the 4070, Vulkan or HIP for the 7900 XTX.) | Benchmark on the maintainers' machine | Vulkan (one process, simplest); offer RPC later |
-| Q11 | For 7900 XTX-only models, which build is the default: Vulkan or ROCm/HIP? | Benchmark (prompt processing and generation speed) | Vulkan until benchmarked |
+| Q9 | **Mixed NVIDIA + AMD strategy *for split models*:** a single Vulkan build for both cards, or CUDA on the 4070 plus `rpc-server` (ROCm/HIP build) on the 7900 XTX? (Separate mode is settled: CUDA build for the 4070, ROCm or Vulkan for the 7900 XTX.) | Benchmark on the maintainers' machine | **Vulkan for now** (one process, simplest), which is what Packstring picks for cross-vendor splits. RPC still to benchmark, as part of [#5](https://github.com/fredheathcote007/packstring/issues/5) and [#17](https://github.com/fredheathcote007/packstring/issues/17) |
+| Q11 | ~~For 7900 XTX-only models, which build is the default: Vulkan or ROCm/HIP?~~ **Decided 2026-11-22: ROCm** when installed (needs AMD's HIP SDK), else Vulkan. decider-4b on the XTX: ROCm pp512 5878 / tg128 162 tok/s vs Vulkan 4508 / 185, so ROCm is much faster at prompt processing, a little slower at generation | Benchmark | — |
 | Q10 | Does LM Studio's **Vulkan** runtime already split across both cards on this machine? | Maintainer (hands-on test) | Affects how we position the project, not its scope |
 
 ## 12. Risks
@@ -309,7 +314,7 @@ None of these blocks the MVP.
 | Config schema changes often (about 2 releases/week) | Pin the schema per supported version; CI test against the latest upstream release weekly |
 | VRAM estimates are off on mixed cards | Show the estimate next to actual VRAM after load; allow per-GPU headroom; record the error so estimates can be calibrated |
 | Comment-preserving writes corrupt unusual YAML (anchors, merges) | Byte-identical round-trip tests on real configs; always back up; refuse to save if the round-trip check fails |
-| Vulkan is slower than CUDA on the NVIDIA card | Let the user pick the binary per model (CUDA for 4070-only models, Vulkan for split ones); benchmark in v0.2 |
+| Vulkan is slower than CUDA on the NVIDIA card | Done: each model has its own build, CUDA for NVIDIA-only models, ROCm for AMD-only, Vulkan for split ones; moving a model picks the right build. Measured comparisons in [#17](https://github.com/fredheathcote007/packstring/issues/17) |
 | Matching llama.cpp devices to physical adapters is ambiguous | Match by name and VRAM; ask once and remember |
 | Leftover processes on Windows | Job Objects in child mode; "kill leftover llama-server" tool in Settings |
 | SmartScreen warnings on unsigned v0.1 | Explain in README; apply to SignPath after v0.1 |
