@@ -75,7 +75,7 @@ var rules = []rule{
 	},
 	{
 		MissingFile,
-		regexp.MustCompile(`(?i)(?:failed to open GGUF file|no such file or directory|cannot find the (?:file|path) specified)[^']*'?([A-Za-z]:\\[^'"]+?\.gguf)?`),
+		regexp.MustCompile(`(?i)(?:failed to open GGUF file|no such file or directory|cannot find the (?:file|path) specified)[^']*'?([^'"]+?\.gguf)?`),
 		func(in Input, m []string) (string, []string) {
 			what := "The model file"
 			if len(m) > 1 && m[1] != "" {

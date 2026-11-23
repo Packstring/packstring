@@ -41,6 +41,12 @@ func (s *LanesService) diagnoseFailure(id string, since time.Time, loadErr strin
 	d := diagnose.Diagnose(in)
 
 	s.mu.Lock()
+	// Stale: the model is being loaded again, or has been ready since this
+	// failure, so the diagnosis no longer describes it.
+	if t, ok := s.ready[id]; s.loading[id] || (ok && !t.Before(since)) {
+		s.mu.Unlock()
+		return
+	}
 	s.diag[id] = d
 	s.mu.Unlock()
 	logEvent(id, logstore.Error, "Diagnosis for %s: %s", id, d.Title)
@@ -49,6 +55,9 @@ func (s *LanesService) diagnoseFailure(id string, since time.Time, loadErr strin
 // buildOf returns the llama-server a model runs and the PATH folders its env
 // adds (where a build's runtime DLLs may come from).
 func (s *LanesService) buildOf(id string) (string, []string) {
+	if s.sup == nil {
+		return "", nil
+	}
 	info := s.sup.Info()
 	b, err := os.ReadFile(info.Config)
 	if err != nil {
@@ -69,7 +78,8 @@ func (s *LanesService) buildOf(id string) (string, []string) {
 		}
 		var extra []string
 		for _, e := range library.ExpandEnv(m.Env) {
-			if v, ok := strings.CutPrefix(e, "PATH="); ok {
+			// Windows env names ignore case: PATH, Path and path are one.
+			if k, v, ok := strings.Cut(e, "="); ok && strings.EqualFold(k, "PATH") {
 				extra = append(extra, filepath.SplitList(v)...)
 			}
 		}
@@ -84,6 +94,14 @@ func (s *LanesService) buildOf(id string) (string, []string) {
 // printed a warning or error just before it went.
 func (s *LanesService) checkExit(id string, readySince time.Time) {
 	time.Sleep(streamSettle)
+	// A reload or unload may be marked only after the stop was seen (the
+	// config watcher and llama-swap both poll), so check again now.
+	s.mu.Lock()
+	t, planned := s.stopping[id]
+	s.mu.Unlock()
+	if planned && time.Since(t) < 2*time.Minute {
+		return
+	}
 	if oplog == nil {
 		return
 	}

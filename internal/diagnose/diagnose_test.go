@@ -37,6 +37,11 @@ func TestDiagnose(t *testing.T) {
 			cause: MissingFile, inTitle: `C:\models\does-not-exist.gguf`, evidence: "failed to open GGUF file",
 		},
 		{
+			name:  "missing model file, Unix path",
+			in:    Input{Model: "nofile", Lines: []string{`E gguf_init_from_file: failed to open GGUF file '/models/gone.gguf' (No such file or directory)`}},
+			cause: MissingFile, inTitle: "/models/gone.gguf",
+		},
+		{
 			name: "ROCm build without the HIP SDK",
 			in: Input{Model: "nodll-rocm", LoadError: swapExited, Framework: "ROCm",
 				MissingDLLs: "ggml-hip.dll needs hipblas.dll (from AMD's HIP SDK), which isn't installed",

@@ -23,6 +23,19 @@ func TestWatchExitsUnloadThenReloadThenCrash(t *testing.T) {
 	if _, ok := s.stopping["m"]; ok {
 		t.Error("the old unload mark survived the new run")
 	}
+	// A diagnosis that finishes after the model is loading again is stale.
+	s.loading["m"] = true
+	s.diagnoseFailure("m", time.Now().Add(-time.Minute), "old failure", false)
+	if _, ok := s.diag["m"]; ok {
+		t.Error("stale diagnosis stored while the model is loading again")
+	}
+	s.loading["m"] = false
+	// One for a failure older than the model's current ready run is stale too.
+	s.diagnoseFailure("m", time.Now().Add(-time.Hour), "old failure", false)
+	if _, ok := s.diag["m"]; ok {
+		t.Error("stale diagnosis stored for a model that's been ready since")
+	}
+
 	// llama-swap down: tracking starts over instead of flagging everything.
 	s.watchExits(nil)
 	if len(s.ready) != 0 {
