@@ -95,6 +95,26 @@ func TestRotationAndPrune(t *testing.T) {
 	s.Close()
 }
 
+func TestStrayFilesIgnored(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"packstring-abc.jsonl", "packstring-.jsonl", "packstring-2026-11-23-x.jsonl"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 11, 23, 10, 0, 0, 0, time.Local)
+	s := &Store{Dir: dir, now: fixedClock(&now)}
+	s.Add(Entry{Source: Proxy, Text: "real"}) // opens a file, which prunes
+	got, err := s.Query(Filter{From: now.Add(-time.Hour)})
+	if err != nil || len(got) != 1 || got[0].Text != "real" {
+		t.Errorf("Query = %+v, %v", got, err)
+	}
+	if n := len(s.files()); n != 1 {
+		t.Errorf("files() = %d, want only the real log", n)
+	}
+	s.Close()
+}
+
 func TestFileKeyOrder(t *testing.T) {
 	a := fileKey(`x\packstring-2026-11-23.jsonl`)
 	b := fileKey(`x\packstring-2026-11-23-2.jsonl`)

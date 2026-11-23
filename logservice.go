@@ -230,7 +230,11 @@ func (st *logStream) connect(ctx context.Context, base string) {
 		sc := bufio.NewScanner(resp.Body)
 		sc.Buffer(make([]byte, 64<<10), 1<<20)
 		for sc.Scan() {
-			lines <- sc.Text()
+			select {
+			case lines <- sc.Text():
+			case <-ctx.Done(): // don't block on a full channel nobody reads
+				return
+			}
 		}
 	}()
 	var burst []string
@@ -294,7 +298,9 @@ func (st *logStream) save(lines []string) {
 // already saved (tail). It anchors on the last few saved lines; if they
 // aren't in the burst (first connect, or history rolled over) all of it is new.
 func newLines(tail, burst []string) []string {
-	k := min(3, len(tail))
+	// Anchor on up to three lines; fewer when the replay itself is short,
+	// so a one- or two-line replay is still recognised.
+	k := min(3, len(tail), len(burst))
 	if k == 0 {
 		return burst
 	}

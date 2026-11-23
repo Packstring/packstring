@@ -251,9 +251,15 @@ func (s *Store) open(day string) error {
 	}
 }
 
-// files lists log files oldest first.
+// logNameRE is packstring-YYYY-MM-DD.jsonl or packstring-YYYY-MM-DD-N.jsonl.
+var logNameRE = regexp.MustCompile(`^packstring-\d{4}-\d{2}-\d{2}(-\d+)?\.jsonl$`)
+
+// files lists log files oldest first. Other files in the folder (even ones
+// named packstring-something.jsonl) are ignored, so fileKey can rely on the
+// date being there.
 func (s *Store) files() []string {
 	m, _ := filepath.Glob(filepath.Join(s.Dir, "packstring-*.jsonl"))
+	m = slices.DeleteFunc(m, func(p string) bool { return !logNameRE.MatchString(filepath.Base(p)) })
 	sort.Slice(m, func(i, j int) bool { return fileKey(m[i]) < fileKey(m[j]) })
 	return m
 }

@@ -20,6 +20,8 @@ func TestNewLinesSkipsReplay(t *testing.T) {
 		{"history rolled over", []string{"p", "q"}, []string{"p", "q"}},
 		{"repeated lines anchor on the last three", []string{"c", "d", "b", "c", "d", "z"}, []string{"z"}},
 		{"empty burst", nil, nil},
+		{"short replay already saved", []string{"c", "d"}, []string{}},
+		{"one-line replay already saved", []string{"d"}, []string{}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

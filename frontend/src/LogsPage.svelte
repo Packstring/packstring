@@ -63,8 +63,10 @@
     }
   }
 
+  let tailing = false; // a slow call mustn't overlap the next tick (same lastSeq → duplicates)
   async function tail() {
-    if (!live || loading) return;
+    if (!live || loading || tailing) return;
+    tailing = true;
     try {
       const page = await LogService.Since(lastSeq, filter(500));
       lastSeq = page.lastSeq;
@@ -75,6 +77,8 @@
       }
     } catch {
       /* next tick tries again */
+    } finally {
+      tailing = false;
     }
   }
 
@@ -160,7 +164,7 @@
     {#if !entries.length}
       <p class="muted empty">{loading ? 'Reading the log…' : 'Nothing matches these filters.'}</p>
     {/if}
-    {#each entries as e, i (i)}
+    {#each entries as e (e)}
       <div class="row {e.level}">
         <span class="time">{when(e.time)}</span>
         <span class="src {e.source}">{sourceLabel(e.source)}</span>
