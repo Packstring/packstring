@@ -14,6 +14,7 @@ import (
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/lanes"
 	"github.com/packstring/packstring/internal/library"
+	"github.com/packstring/packstring/internal/logstore"
 )
 
 // MoveResult reports a drag of a model onto another GPU lane.
@@ -86,7 +87,11 @@ func isLMStudioVendorPath(e string) bool {
 // for NVIDIA, Vulkan or ROCm for AMD). Its VRAM reservation moves to the new
 // card's pool. If the model was loaded it is loaded again on the new GPU.
 func (m *ModelsService) Move(id string, gpuIndex int) MoveResult {
-	fail := func(f string, a ...any) MoveResult { return MoveResult{Error: fmt.Sprintf(f, a...)} }
+	fail := func(f string, a ...any) MoveResult {
+		msg := fmt.Sprintf(f, a...)
+		logEvent(id, logstore.Warn, "Couldn't move %s to GPU %d: %s", id, gpuIndex, msg)
+		return MoveResult{Error: msg}
+	}
 
 	d, err := m.loadConfig()
 	if err != nil {
@@ -221,6 +226,7 @@ func (m *ModelsService) Move(id string, gpuIndex int) MoveResult {
 	}
 	// llama-swap stops everything on reload; this brings back what was
 	// running, the moved model included (now on its new GPU).
+	logEvent(id, logstore.Info, "Moved %s: %s", id, strings.Join(notes, "; "))
 	m.lanes.RestoreAfterReload(prev, "")
 	return MoveResult{Moved: true, Notes: notes}
 }

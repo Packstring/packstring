@@ -10,6 +10,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/packstring/packstring/internal/configstore"
+	"github.com/packstring/packstring/internal/logstore"
 )
 
 // ConfigChangedEvent fires when config.yaml changes on disk (any source).
@@ -144,6 +145,14 @@ func (c *ConfigService) Save(text, baseHash string, force bool) (SaveResult, err
 		prev = c.lanes.RunningIDs()
 	}
 	res, err := c.save(text, baseHash, force)
+	switch {
+	case err != nil:
+		logEvent("", logstore.Error, "Saving config.yaml failed: %v", err)
+	case res.Saved:
+		logEvent("", logstore.Info, "Saved config.yaml from the Config editor (%d warnings)", len(res.Problems))
+	case res.Conflict:
+		logEvent("", logstore.Warn, "Didn't save config.yaml: it changed on disk since it was opened")
+	}
 	if err == nil && res.Saved && c.lanes != nil {
 		// llama-swap stops every model when it reloads the file; reload them.
 		c.lanes.RestoreAfterReload(prev, "")
