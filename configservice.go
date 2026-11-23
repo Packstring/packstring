@@ -43,6 +43,12 @@ type ConfigService struct {
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	path   string
+
+	// saveMu makes each save's "file unchanged since it was read?" check
+	// and its write one step, so two saves at once (Add model, Move, the
+	// editor, a queued "save when idle") can't both pass the check and have
+	// the second silently overwrite the first. The loser gets a conflict.
+	saveMu sync.Mutex
 }
 
 func NewConfigService(sup *SupervisorService) *ConfigService { return &ConfigService{sup: sup} }
@@ -168,6 +174,8 @@ func (c *ConfigService) Save(text, baseHash string, force bool) (SaveResult, err
 // save writes text without restoring models afterwards (callers that do
 // their own restore, like ModelsService.Add, use this).
 func (c *ConfigService) save(text, baseHash string, force bool) (SaveResult, error) {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
 	st, err := c.store()
 	if err != nil {
 		return SaveResult{}, err

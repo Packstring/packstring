@@ -284,33 +284,31 @@ func (m *ModelsService) AddFolder() (string, error) {
 	if err != nil || p == "" {
 		return "", err
 	}
-	set := m.st.get()
-	for _, d := range set.ModelDirs {
-		if strings.EqualFold(filepath.Clean(d), filepath.Clean(p)) {
-			return p, nil
+	_, err = m.st.update(func(set *Settings) {
+		if !slices.ContainsFunc(set.ModelDirs, func(d string) bool { return strings.EqualFold(filepath.Clean(d), filepath.Clean(p)) }) {
+			set.ModelDirs = append(set.ModelDirs, p)
 		}
-	}
-	set.ModelDirs = append(set.ModelDirs, p)
-	return p, m.st.set(set)
+	})
+	return p, err
 }
 
 // RemoveFolder stops scanning a folder (LM Studio's: turns it off).
 func (m *ModelsService) RemoveFolder(p string) error {
-	set := m.st.get()
-	if strings.EqualFold(filepath.Clean(p), filepath.Clean(library.LMStudioModelsDir())) {
-		set.SkipLMStudio = true
-	}
-	set.ModelDirs = slices.DeleteFunc(set.ModelDirs, func(d string) bool {
-		return strings.EqualFold(filepath.Clean(d), filepath.Clean(p))
+	_, err := m.st.update(func(set *Settings) {
+		if strings.EqualFold(filepath.Clean(p), filepath.Clean(library.LMStudioModelsDir())) {
+			set.SkipLMStudio = true
+		}
+		set.ModelDirs = slices.DeleteFunc(set.ModelDirs, func(d string) bool {
+			return strings.EqualFold(filepath.Clean(d), filepath.Clean(p))
+		})
 	})
-	return m.st.set(set)
+	return err
 }
 
 // SetUseLMStudio turns LM Studio's models folder and builds on or off.
 func (m *ModelsService) SetUseLMStudio(on bool) error {
-	set := m.st.get()
-	set.SkipLMStudio = !on
-	return m.st.set(set)
+	_, err := m.st.update(func(set *Settings) { set.SkipLMStudio = !on })
+	return err
 }
 
 // ---- Builds ----------------------------------------------------------------
@@ -434,11 +432,12 @@ func (m *ModelsService) AddBackend() (string, error) {
 	if err != nil || p == "" {
 		return "", err
 	}
-	set := m.st.get()
-	if !slices.ContainsFunc(set.Backends, func(b string) bool { return strings.EqualFold(b, p) }) {
-		set.Backends = append(set.Backends, p)
-	}
-	return p, m.st.set(set)
+	_, err = m.st.update(func(set *Settings) {
+		if !slices.ContainsFunc(set.Backends, func(b string) bool { return strings.EqualFold(b, p) }) {
+			set.Backends = append(set.Backends, p)
+		}
+	})
+	return p, err
 }
 
 // ---- Placing a model -------------------------------------------------------

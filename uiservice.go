@@ -38,12 +38,11 @@ func (u *UIService) SetZoom(z float64) (float64, error) {
 	if u.window != nil {
 		u.window.SetZoom(z)
 	}
-	set := u.st.get()
-	if set.Zoom == z {
+	if u.st.get().Zoom == z {
 		return z, nil
 	}
-	set.Zoom = z
-	return z, u.st.set(set)
+	_, err := u.st.update(func(set *Settings) { set.Zoom = z })
+	return z, err
 }
 
 // ZoomBy changes the text size by steps (+1 bigger, -1 smaller, 0 reset).

@@ -56,15 +56,23 @@ func loadSettings() (*settingsStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	st := &settingsStore{path: filepath.Join(dir, "settings.json"), s: defaultSettings()}
+	st := &settingsStore{path: filepath.Join(dir, "settings.json")}
+	return st, st.load()
+}
+
+// load reads the settings file over the defaults; a missing file is fine.
+func (st *settingsStore) load() error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.s = defaultSettings()
 	b, err := os.ReadFile(st.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return st, nil
+		return nil
 	}
 	if err != nil {
-		return st, err
+		return err
 	}
-	return st, json.Unmarshal(b, &st.s)
+	return json.Unmarshal(b, &st.s)
 }
 
 func (st *settingsStore) get() Settings {
@@ -73,9 +81,21 @@ func (st *settingsStore) get() Settings {
 	return st.s
 }
 
-func (st *settingsStore) set(s Settings) error {
+// update changes settings under the lock and saves them, so two changes at
+// once (say a download adding its folder while the text size changes) can't
+// overwrite each other the way get-modify-set can.
+func (st *settingsStore) update(fn func(*Settings)) (Settings, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	s := st.s
+	fn(&s)
+	if err := st.writeLocked(s); err != nil {
+		return st.s, err
+	}
+	return s, nil
+}
+
+func (st *settingsStore) writeLocked(s Settings) error {
 	if err := os.MkdirAll(filepath.Dir(st.path), 0o755); err != nil {
 		return err
 	}

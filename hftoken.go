@@ -72,9 +72,7 @@ func (e *ExploreService) SetToken(token string) (HFAccount, error) {
 		return e.Account(), err
 	}
 	e.hub.SetToken(token)
-	set := e.st.get()
-	set.HFUser = user
-	_ = e.st.set(set)
+	_, _ = e.st.update(func(set *Settings) { set.HFUser = user })
 	e.mu.Lock()
 	e.tokenErr = ""
 	e.resetGatedFits()
@@ -86,9 +84,7 @@ func (e *ExploreService) SetToken(token string) (HFAccount, error) {
 func (e *ExploreService) ClearToken() (HFAccount, error) {
 	e.hub.SetToken("")
 	err := tokenFile().Delete()
-	set := e.st.get()
-	set.HFUser = ""
-	_ = e.st.set(set)
+	_, _ = e.st.update(func(set *Settings) { set.HFUser = "" })
 	e.mu.Lock()
 	e.tokenErr = ""
 	e.resetGatedFits()

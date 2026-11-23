@@ -284,7 +284,15 @@ func slotsBusy(ctx context.Context, base string) int {
 
 // listed reports whether llama-swap's /v1/models has id.
 func (s *LanesService) listed(base, id string) bool {
-	resp, err := http.Get(base + "/v1/models")
+	// Bounded: RestoreAfterReload calls this in a loop, and a hung
+	// llama-swap mustn't pile up goroutines waiting on it.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return false
 	}

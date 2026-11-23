@@ -65,6 +65,11 @@ type Controller interface {
 type Supervisor struct {
 	opts Options
 
+	// launch serialises the quick part of Start (checks, starting the
+	// process, recording it), so two Starts can't both launch llama-swap.
+	// The slower wait for /health happens outside it, so Stop isn't blocked.
+	launch sync.Mutex
+
 	mu        sync.Mutex
 	status    Status
 	cmd       *exec.Cmd
@@ -99,28 +104,69 @@ func New(opts Options) *Supervisor {
 // ErrPortInUse is returned when something else already listens on the address.
 var ErrPortInUse = errors.New("listen address is already in use")
 
-// Start launches llama-swap and waits until /health answers.
+// Start launches llama-swap and waits until /health answers. Calls while it
+// is already starting or running return at once; a call while it is
+// stopping waits for that to finish first.
 func (s *Supervisor) Start(ctx context.Context) error {
-	s.mu.Lock()
-	if s.status.State == Starting || s.status.State == Running {
-		s.mu.Unlock()
-		return nil
+	done, err := s.launchOnce(ctx)
+	if err != nil || done == nil {
+		return err
 	}
+	if err := s.waitHealthy(ctx, done); err != nil {
+		s.mu.Lock()
+		userStopped := s.stopping
+		s.mu.Unlock()
+		_ = s.Stop(context.Background())
+		if userStopped {
+			return nil // Stop was pressed while it was starting: not a crash
+		}
+		return s.fail(err)
+	}
+	s.mu.Lock()
+	st := s.status
+	st.State = Running
+	s.setLocked(st)
 	s.mu.Unlock()
+	return nil
+}
+
+// launchOnce starts the llama-swap process unless one is already starting or
+// running. It returns the new process's done channel, or nil if there was
+// nothing to do.
+func (s *Supervisor) launchOnce(ctx context.Context) (chan struct{}, error) {
+	s.launch.Lock()
+	defer s.launch.Unlock()
+	for {
+		s.mu.Lock()
+		state, prev := s.status.State, s.done
+		s.mu.Unlock()
+		switch state {
+		case Starting, Running:
+			return nil, nil
+		case Stopping:
+			select { // let the old process go before starting a new one
+			case <-prev:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		break
+	}
 
 	if s.opts.Binary == "" {
-		return s.fail(errors.New("llama-swap binary not set"))
+		return nil, s.fail(errors.New("llama-swap binary not set"))
 	}
 	if _, err := os.Stat(s.opts.Binary); err != nil {
-		return s.fail(fmt.Errorf("llama-swap binary: %w", err))
+		return nil, s.fail(fmt.Errorf("llama-swap binary: %w", err))
 	}
 	if s.opts.Config != "" {
 		if _, err := os.Stat(s.opts.Config); err != nil {
-			return s.fail(fmt.Errorf("config file: %w", err))
+			return nil, s.fail(fmt.Errorf("config file: %w", err))
 		}
 	}
 	if !PortFree(s.opts.Listen) {
-		return s.fail(fmt.Errorf("%w: %s", ErrPortInUse, s.opts.Listen))
+		return nil, s.fail(fmt.Errorf("%w: %s", ErrPortInUse, s.opts.Listen))
 	}
 
 	args := []string{"-listen", s.opts.Listen}
@@ -140,18 +186,18 @@ func (s *Supervisor) Start(ctx context.Context) error {
 
 	j, err := newJob()
 	if err != nil {
-		return s.fail(fmt.Errorf("job object: %w", err))
+		return nil, s.fail(fmt.Errorf("job object: %w", err))
 	}
 	if err := cmd.Start(); err != nil {
 		j.close()
-		return s.fail(fmt.Errorf("start llama-swap: %w", err))
+		return nil, s.fail(fmt.Errorf("start llama-swap: %w", err))
 	}
 	// Small window between Start and assign: llama-swap starts models lazily,
 	// so no children exist yet. (Startup hooks that preload models could race.)
 	if err := j.assign(cmd.Process); err != nil {
 		_ = cmd.Process.Kill()
 		j.close()
-		return s.fail(fmt.Errorf("assign to job: %w", err))
+		return nil, s.fail(fmt.Errorf("assign to job: %w", err))
 	}
 
 	done := make(chan struct{})
@@ -163,17 +209,7 @@ func (s *Supervisor) Start(ctx context.Context) error {
 
 	go s.pump(pr)
 	go s.wait(cmd, pw, j, done)
-
-	if err := s.waitHealthy(ctx, done); err != nil {
-		_ = s.Stop(context.Background())
-		return s.fail(err)
-	}
-	s.mu.Lock()
-	st := s.status
-	st.State = Running
-	s.setLocked(st)
-	s.mu.Unlock()
-	return nil
+	return done, nil
 }
 
 func (s *Supervisor) waitHealthy(ctx context.Context, done <-chan struct{}) error {

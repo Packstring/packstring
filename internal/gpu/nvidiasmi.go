@@ -1,16 +1,19 @@
 package gpu
 
 import (
+	"context"
 	"encoding/csv"
 	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // NvidiaSMI reads GPU data by running nvidia-smi.
 type NvidiaSMI struct {
-	Path string // defaults to "nvidia-smi"
+	Path    string        // defaults to "nvidia-smi"
+	Timeout time.Duration // defaults to 5s
 }
 
 func (n NvidiaSMI) Name() string { return "nvidia" }
@@ -20,7 +23,20 @@ func (n NvidiaSMI) run(query string) ([][]string, error) {
 	if path == "" {
 		path = "nvidia-smi"
 	}
-	out, err := exec.Command(path, "--query-gpu="+query, "--format=csv,noheader,nounits").Output()
+	timeout := n.Timeout
+	if timeout == 0 {
+		timeout = 5 * time.Second
+	}
+	// nvidia-smi can hang when the driver is in a bad state; without a
+	// deadline that would stall GPU sampling (and the lanes view) for good.
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--query-gpu="+query, "--format=csv,noheader,nounits")
+	cmd.WaitDelay = time.Second // don't wait on pipes a killed process left open
+	out, err := cmd.Output()
+	if ctx.Err() == context.DeadlineExceeded {
+		return nil, fmt.Errorf("nvidia-smi didn't answer within %s", timeout)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("nvidia-smi: %w", err)
 	}

@@ -29,6 +29,7 @@ type SupervisorInfo struct {
 type SupervisorService struct {
 	settings *settingsStore
 	onChange func(SupervisorInfo) // tray updates; set by main
+	saving   sync.Mutex           // one SaveSettings at a time
 
 	mu      sync.Mutex
 	sup     *supervisor.Supervisor
@@ -168,13 +169,22 @@ func (s *SupervisorService) Logs(n int) []string {
 // GetSettings returns the app settings.
 func (s *SupervisorService) GetSettings() Settings { return s.settings.get() }
 
-// SaveSettings stores settings and applies them (restarting llama-swap if it was running).
+// SaveSettings applies the llama-swap settings from the llama-swap panel
+// (binary, config file, listen address, auto-start), restarting llama-swap
+// if it was running. Only those fields are taken from set: the panel holds a
+// copy loaded earlier, and other settings (model folders, text size...) may
+// have changed since. Calls are serialised, so two saves can't interleave
+// their stop, write and restart.
 func (s *SupervisorService) SaveSettings(set Settings) error {
+	s.saving.Lock()
+	defer s.saving.Unlock()
 	wasRunning := s.info().State == supervisor.Running
 	if err := s.Stop(); err != nil {
 		return err
 	}
-	if err := s.settings.set(set); err != nil {
+	if _, err := s.settings.update(func(cur *Settings) {
+		cur.LlamaSwapPath, cur.ConfigPath, cur.Listen, cur.AutoStart = set.LlamaSwapPath, set.ConfigPath, set.Listen, set.AutoStart
+	}); err != nil {
 		return err
 	}
 	s.rebuild()

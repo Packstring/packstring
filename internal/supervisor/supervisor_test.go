@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -55,6 +56,9 @@ func fakeLlamaSwap() {
 	if os.Getenv("FAKE_EXIT_AFTER") != "" {
 		d, _ := time.ParseDuration(os.Getenv("FAKE_EXIT_AFTER"))
 		go func() { time.Sleep(d); os.Exit(7) }()
+	}
+	if d, err := time.ParseDuration(os.Getenv("FAKE_HEALTHY_AFTER")); err == nil {
+		time.Sleep(d) // a slow start: /health doesn't answer yet
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("OK")) })
@@ -136,6 +140,62 @@ func TestStartStopKillsChildren(t *testing.T) {
 	want := []State{Starting, Running, Stopping, Stopped}
 	if fmt.Sprint(states) != fmt.Sprint(want) {
 		t.Errorf("state sequence = %v, want %v", states, want)
+	}
+}
+
+// Two Starts at once (autostart while the user clicks Start) used to launch
+// two llama-swap processes and orphan the first.
+func TestConcurrentStartsLaunchOnce(t *testing.T) {
+	s := newFake(t)
+	var mu sync.Mutex
+	pids := map[int]bool{}
+	s.OnChange(func(st Status) {
+		if st.State == Starting {
+			mu.Lock()
+			pids[st.PID] = true
+			mu.Unlock()
+		}
+	})
+	var wg sync.WaitGroup
+	errs := make(chan error, 5)
+	for range 5 {
+		wg.Add(1)
+		go func() { defer wg.Done(); errs <- s.Start(context.Background()) }()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("Start: %v", err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond) // status delivery is asynchronous
+	mu.Lock()
+	n := len(pids)
+	mu.Unlock()
+	if n != 1 {
+		t.Errorf("launched %d llama-swap processes, want 1", n)
+	}
+	if st := s.Status(); st.State != Running {
+		t.Errorf("state %s, want running", st.State)
+	}
+	_ = s.Stop(context.Background())
+}
+
+// Pressing Stop while llama-swap is still starting is a stop, not a crash.
+func TestStopDuringStartIsNotACrash(t *testing.T) {
+	s := newFake(t, "FAKE_HEALTHY_AFTER=5s")
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	time.Sleep(500 * time.Millisecond)
+	if err := s.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-started; err != nil {
+		t.Errorf("Start returned %v after a user Stop", err)
+	}
+	if st := s.Status(); st.State != Stopped {
+		t.Errorf("state %s (%s), want stopped", st.State, st.Error)
 	}
 }
 
