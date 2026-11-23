@@ -1,0 +1,31 @@
+package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/packstring/packstring/internal/diagnose"
+)
+
+// An unload marks the model as stopped on purpose; that mustn't hide a crash
+// of the next run after it's loaded again.
+func TestWatchExitsUnloadThenReloadThenCrash(t *testing.T) {
+	s := &LanesService{loadErr: map[string]string{}, loading: map[string]bool{},
+		diag: map[string]diagnose.Diagnosis{}, ready: map[string]time.Time{}, stopping: map[string]time.Time{}}
+
+	s.watchExits(map[string]string{"m": "ready"})
+	s.expectStop("m") // Unload
+	s.watchExits(map[string]string{"m": "stopped"})
+	if _, ok := s.ready["m"]; ok {
+		t.Fatal("still tracked as ready after unload")
+	}
+	s.watchExits(map[string]string{"m": "ready"}) // loaded again
+	if _, ok := s.stopping["m"]; ok {
+		t.Error("the old unload mark survived the new run")
+	}
+	// llama-swap down: tracking starts over instead of flagging everything.
+	s.watchExits(nil)
+	if len(s.ready) != 0 {
+		t.Error("ready not cleared when llama-swap is down")
+	}
+}

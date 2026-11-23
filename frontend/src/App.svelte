@@ -20,6 +20,10 @@
   let preselect = $state<number | null>(null);
   let modelsKey = $state(0);
   const openModels = (gpu: number | null) => { preselect = gpu; modelsKey++; tab = 'models'; };
+  // A diagnosis's "Show in Logs" opens Logs filtered to that model.
+  let logsModel = $state('');
+  let logsKey = $state(0);
+  const openLogs = (model: string) => { logsModel = model; logsKey++; tab = 'logs'; };
 
   // ---- Text size: WebView2 zoom, saved in settings ------------------------
   let zoom = $state(1);
@@ -96,7 +100,7 @@
       <button class:active={tab === 'explore'} onclick={() => { tab = 'explore'; exploreMounted = true; }}>Explore</button>
       <button class:active={tab === 'overview'} onclick={() => (tab = 'overview')}>llama-swap</button>
       <button class:active={tab === 'config'} onclick={openConfig}>Config</button>
-      <button class:active={tab === 'logs'} onclick={() => (tab = 'logs')}>Logs</button>
+      <button class:active={tab === 'logs'} onclick={() => openLogs('')}>Logs</button>
     </nav>
     <span class="muted">early preview</span>
     <div class="zoom" role="group" aria-label="Text size">
@@ -107,10 +111,10 @@
   </header>
 
   {#if tab === 'lanes'}
-    <div class="tab"><LanesPage onOpenConfig={openConfig} onAddModel={openModels} /></div>
+    <div class="tab"><LanesPage onOpenConfig={openConfig} onAddModel={openModels} onOpenLogs={openLogs} /></div>
   {/if}
   {#if tab === 'logs'}
-    <div class="tab"><LogsPage /></div>
+    {#key logsKey}<div class="tab"><LogsPage initialModel={logsModel} /></div>{/key}
   {/if}
   {#if tab === 'models'}
     {#key modelsKey}

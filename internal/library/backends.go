@@ -102,6 +102,21 @@ func isDir(p string) bool {
 
 var buildRE = regexp.MustCompile(`\bb(\d{4,6})\b`)
 
+// FrameworkOf names a llama-server build's GPU backend from the ggml backend
+// DLL next to it (ggml-cuda.dll, ggml-hip.dll ...), falling back to the
+// folder name. "" if neither says.
+func FrameworkOf(exe string) string {
+	dir := filepath.Dir(exe)
+	for _, c := range []struct{ dll, fw string }{
+		{"ggml-cuda.dll", "CUDA"}, {"ggml-hip.dll", "ROCm"}, {"ggml-sycl.dll", "SYCL"}, {"ggml-vulkan.dll", "Vulkan"},
+	} {
+		if _, err := os.Stat(filepath.Join(dir, c.dll)); err == nil {
+			return c.fw
+		}
+	}
+	return plainBackend(exe, "").Framework
+}
+
 // plainBackend describes a llama-server that isn't from LM Studio, guessing
 // the framework from its folder name (llama.cpp release zips are named like
 // llama-b11393-bin-win-vulkan-x64). --list-devices settles it later.

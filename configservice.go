@@ -88,6 +88,11 @@ func (c *ConfigService) rewatch() {
 	ctx, cancel := context.WithCancel(context.Background())
 	c.cancel, c.path = cancel, st.Path
 	go st.Watch(ctx, 2*time.Second, func(d configstore.Doc) {
+		// llama-swap reloads it too, stopping every model: not a crash.
+		if c.lanes != nil {
+			c.lanes.expectStop(c.lanes.RunningIDs()...)
+		}
+		logEvent("", logstore.Info, "config.yaml changed on disk")
 		if app := application.Get(); app != nil {
 			app.Event.Emit(ConfigChangedEvent, d)
 		}
