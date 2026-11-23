@@ -8,6 +8,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"github.com/packstring/packstring/internal/logstore"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -22,7 +23,9 @@ func main() {
 	if err != nil {
 		log.Printf("settings: %v (using defaults)", err)
 	}
+	oplog = logstore.New(logsDir())
 	sup := NewSupervisorService(settings)
+	logSvc := NewLogService(oplog, sup)
 	gpus := &GPUService{}
 	lanesSvc := NewLanesService(sup, gpus)
 	cfgSvc := NewConfigService(sup)
@@ -41,6 +44,7 @@ func main() {
 			application.NewService(modelsSvc),
 			application.NewService(NewExploreService(modelsSvc, settings)),
 			application.NewService(uiSvc),
+			application.NewService(logSvc),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

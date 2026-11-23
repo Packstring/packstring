@@ -20,6 +20,7 @@ import (
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/lanes"
 	"github.com/packstring/packstring/internal/library"
+	"github.com/packstring/packstring/internal/logstore"
 	"github.com/packstring/packstring/internal/placement"
 )
 
@@ -710,6 +711,7 @@ func (m *ModelsService) Add(r PlaceRequest, load bool) AddResult {
 		return AddResult{Error: "llama-swap rejected the change", Problems: res.Problems}
 	}
 	out := AddResult{Saved: true, ID: p.ID, Problems: res.Problems}
+	logEvent(p.ID, logstore.Info, "Added %s to config.yaml: %s", p.ID, p.Cmd)
 	// llama-swap reloads config.yaml and stops every model while doing so;
 	// bring back what was running, plus the new model if asked.
 	also := ""

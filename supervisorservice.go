@@ -88,8 +88,12 @@ func (s *SupervisorService) rebuild() {
 		Config:      config,
 		Listen:      listenOrDefault(set),
 		WatchConfig: true,
+		OnLine:      logProxyLine,
 	})
-	sup.OnChange(func(supervisor.Status) { s.emit() })
+	sup.OnChange(func(st supervisor.Status) {
+		logSupervisor(st)
+		s.emit()
+	})
 	s.sup = sup
 	s.mu.Unlock()
 

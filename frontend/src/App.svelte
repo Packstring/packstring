@@ -6,11 +6,12 @@
   import ModelsPage from './ModelsPage.svelte';
   import ExplorePage from './ExplorePage.svelte';
   import SaveGuard from './SaveGuard.svelte';
+  import LogsPage from './LogsPage.svelte';
 
-  // "#config" / "#overview" / "#models" / "#explore" in the URL opens that tab directly; GPU lanes is home.
-  type Tab = 'lanes' | 'models' | 'explore' | 'overview' | 'config';
+  // "#config" / "#overview" / "#models" / "#explore" / "#logs" in the URL opens that tab directly; GPU lanes is home.
+  type Tab = 'lanes' | 'models' | 'explore' | 'overview' | 'config' | 'logs';
   const hashTab = location.hash.slice(1);
-  const startTab: Tab = (['config', 'overview', 'models', 'explore'] as const).find((t) => t === hashTab) ?? 'lanes';
+  const startTab: Tab = (['config', 'overview', 'models', 'explore', 'logs'] as const).find((t) => t === hashTab) ?? 'lanes';
   let exploreMounted = $state(startTab === 'explore');
   let tab = $state<Tab>(startTab);
   let configMounted = $state(startTab === 'config');
@@ -86,7 +87,7 @@
   const gib = (mib: number) => (mib / 1024).toFixed(1);
 </script>
 
-<main class:wide={tab === 'config' || tab === 'models' || tab === 'explore'}>
+<main class:wide={tab === 'config' || tab === 'models' || tab === 'explore' || tab === 'logs'}>
   <header>
     <h1>Packstring</h1>
     <nav>
@@ -95,6 +96,7 @@
       <button class:active={tab === 'explore'} onclick={() => { tab = 'explore'; exploreMounted = true; }}>Explore</button>
       <button class:active={tab === 'overview'} onclick={() => (tab = 'overview')}>llama-swap</button>
       <button class:active={tab === 'config'} onclick={openConfig}>Config</button>
+      <button class:active={tab === 'logs'} onclick={() => (tab = 'logs')}>Logs</button>
     </nav>
     <span class="muted">early preview</span>
     <div class="zoom" role="group" aria-label="Text size">
@@ -106,6 +108,9 @@
 
   {#if tab === 'lanes'}
     <div class="tab"><LanesPage onOpenConfig={openConfig} onAddModel={openModels} /></div>
+  {/if}
+  {#if tab === 'logs'}
+    <div class="tab"><LogsPage /></div>
   {/if}
   {#if tab === 'models'}
     {#key modelsKey}

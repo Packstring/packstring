@@ -17,6 +17,7 @@ import (
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/lanes"
 	"github.com/packstring/packstring/internal/library"
+	"github.com/packstring/packstring/internal/logstore"
 	"github.com/packstring/packstring/internal/procs"
 	"github.com/packstring/packstring/internal/supervisor"
 )
@@ -338,6 +339,9 @@ func (s *LanesService) RestoreAfterReload(prev []string, also string) {
 		if also != "" && !slices.Contains(want, also) {
 			want = append(want, also)
 		}
+		if len(prev) > 0 {
+			logEvent("", logstore.Info, "llama-swap reloaded config.yaml, which stopped %s; loading again", strings.Join(prev, ", "))
+		}
 		for _, id := range want {
 			if s.listed(base, id) { // skip models the save removed
 				_ = s.Load(id)
@@ -379,7 +383,9 @@ func (s *LanesService) Load(id string) error {
 	delete(s.loadErr, id)
 	s.mu.Unlock()
 
+	logEvent(id, logstore.Info, "Loading %s", id)
 	go func() {
+		start := time.Now()
 		err := s.request(http.MethodGet, base+"/upstream/"+url.PathEscape(id)+"/health", 30*time.Minute)
 		s.mu.Lock()
 		delete(s.loading, id)
@@ -387,6 +393,11 @@ func (s *LanesService) Load(id string) error {
 			s.loadErr[id] = err.Error()
 		}
 		s.mu.Unlock()
+		if err != nil {
+			logEvent(id, logstore.Error, "Loading %s failed after %s: %v", id, time.Since(start).Round(time.Second), err)
+		} else {
+			logEvent(id, logstore.Info, "%s is ready (took %s)", id, time.Since(start).Round(100*time.Millisecond))
+		}
 	}()
 	return nil
 }
@@ -400,7 +411,12 @@ func (s *LanesService) Unload(id string) error {
 	s.mu.Lock()
 	delete(s.loadErr, id)
 	s.mu.Unlock()
-	return s.request(http.MethodPost, base+"/api/models/unload/"+url.PathEscape(id), 2*time.Minute)
+	logEvent(id, logstore.Info, "Unloading %s", id)
+	if err := s.request(http.MethodPost, base+"/api/models/unload/"+url.PathEscape(id), 2*time.Minute); err != nil {
+		logEvent(id, logstore.Error, "Unloading %s failed: %v", id, err)
+		return err
+	}
+	return nil
 }
 
 func (s *LanesService) request(method, u string, timeout time.Duration) error {

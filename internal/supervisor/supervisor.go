@@ -35,6 +35,7 @@ type Options struct {
 	ExtraArgs   []string      // appended verbatim
 	Env         []string      // extra KEY=VALUE pairs
 	StartupWait time.Duration // how long to wait for /health; default 20s
+	OnLine      func(string)  // called with each line of llama-swap output (e.g. to log it to disk)
 }
 
 // DefaultListen keeps llama-swap on loopback unless the user opts in to LAN access.
@@ -205,6 +206,9 @@ func (s *Supervisor) pump(r io.Reader) {
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
 		s.logs.add(sc.Text())
+		if s.opts.OnLine != nil {
+			s.opts.OnLine(sc.Text())
+		}
 	}
 }
 
