@@ -4,6 +4,7 @@
   import type { LanesView } from '../bindings/github.com/packstring/packstring/models';
   import type { Model } from '../bindings/github.com/packstring/packstring/internal/lanes/models';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
+  import { guardSave } from './saveGuardState.svelte';
 
   let { onOpenConfig, onAddModel }: { onOpenConfig?: () => void; onAddModel?: (gpu: number) => void } = $props();
 
@@ -57,6 +58,7 @@
 
   async function move(m: Model, gpu: number) {
     if (laneOf(m) === gpu) return;
+    if (!(await guardSave(`Moving ${m.name || m.id}`))) return;
     moving = m.id;
     moveNote = '';
     actionError = '';

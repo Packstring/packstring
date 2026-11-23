@@ -287,8 +287,13 @@ What happened to the original plan:
 2. A read-only `GET /api/config` (effective config after macros), so the GUI can show what llama-swap actually resolved.
 3. An explicit load endpoint (`POST /api/models/load/:id`) instead of sending a dummy request.
 4. Publishing `config-schema.json` as a versioned release asset.
+5. **A reload that keeps unchanged models running** (found in the [#4](https://github.com/fredheathcote007/packstring/issues/4) hardware test, [#31](https://github.com/fredheathcote007/packstring/issues/31)). Notes for whoever writes it:
+   - In v274, any change to `config.yaml` stops every running model, so requests in progress on all GPUs are cut. The client's stream just ends: no error, no `finish_reason`, no `[DONE]`. Clients that don't check for `[DONE]` treat the partial answer as complete.
+   - Ask: on reload, keep a model's process running when its `cmd`, `env` and other settings are unchanged, and only stop the ones that changed or were removed. Failing that, end cut streams with an error event, so clients know.
+   - Also ask whether an in-flight count could be exposed (`/api/inflight/` appears in the v274 binary but returns 404). Packstring currently asks each llama-server's `/slots` instead.
+   - Pause (`/api/models/pause`) doesn't help here: it rejects new requests rather than holding them.
 
-None of these blocks the MVP.
+None of these blocks the MVP. Packstring works around #5 by asking before it saves while requests are running.
 
 ## 11. Open questions
 

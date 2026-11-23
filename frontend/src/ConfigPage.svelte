@@ -5,6 +5,7 @@
   import type { ConfigView } from '../bindings/github.com/packstring/packstring/models';
   import type { Problem, ModelSummary } from '../bindings/github.com/packstring/packstring/internal/configstore/models';
   import { ConfigChanged } from '../bindings/events';
+  import { guardSave } from './saveGuardState.svelte';
   import { monaco, setupMonaco, CONFIG_URI, prefersDark } from './editor/monaco';
 
   let host: HTMLDivElement;
@@ -75,6 +76,7 @@
 
   async function save(force = false) {
     if (!model) return;
+    if (!(await guardSave('Saving the config'))) return;
     busy = true;
     error = '';
     try {

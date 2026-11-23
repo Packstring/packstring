@@ -41,7 +41,6 @@ func main() {
 			application.NewService(modelsSvc),
 			application.NewService(NewExploreService(modelsSvc, settings)),
 			application.NewService(uiSvc),
-			application.NewService(&PlacementService{}),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

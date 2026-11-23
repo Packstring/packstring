@@ -5,6 +5,7 @@
   import LanesPage from './LanesPage.svelte';
   import ModelsPage from './ModelsPage.svelte';
   import ExplorePage from './ExplorePage.svelte';
+  import SaveGuard from './SaveGuard.svelte';
 
   // "#config" / "#overview" / "#models" / "#explore" in the URL opens that tab directly; GPU lanes is home.
   type Tab = 'lanes' | 'models' | 'explore' | 'overview' | 'config';
@@ -48,11 +49,8 @@
       window.removeEventListener('wheel', onWheel);
     };
   });
-  import { GPUService, LanesService, PlacementService, UIService } from '../bindings/github.com/packstring/packstring';
-  import type { Mapped } from '../bindings/github.com/packstring/packstring/internal/devices/models';
+  import { GPUService, UIService } from '../bindings/github.com/packstring/packstring';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
-  import { SplitMode } from '../bindings/github.com/packstring/packstring/internal/placement/models';
-  import type { Preview } from '../bindings/github.com/packstring/packstring/models';
 
   // ---- GPUs ---------------------------------------------------------------
   let gpus: GPU[] = $state([]);
@@ -74,11 +72,7 @@
 
   onMount(() => {
     GPUService.List()
-      .then((l) => {
-        gpus = l ?? [];
-        // Default selection: all discrete GPUs, ratio by VRAM size.
-        selected = gpus.filter((g) => !g.integrated).map((g) => g.index);
-      })
+      .then((l) => (gpus = l ?? []))
       .catch((e) => (gpuError = String(e)));
     refresh();
     const t = setInterval(refresh, 2000);
@@ -90,78 +84,6 @@
     return s && g.totalMiB ? Math.min(100, (s.usedMiB / g.totalMiB) * 100) : 0;
   };
   const gib = (mib: number) => (mib / 1024).toFixed(1);
-
-  // ---- Placement preview --------------------------------------------------
-  // Device names come from `<binary> --list-devices`, matched to GPUs by name.
-  // If the binary can't be run, names fall back to a "Vulkan<n>" guess.
-  let selected: number[] = $state([]);
-  let binary = $state('C:\\llama.cpp\\vulkan\\llama-server.exe');
-  let devMap: Mapped[] = $state([]);
-  let devError = $state('');
-  $effect(() => {
-    const b = binary;
-    const t = setTimeout(() => {
-      LanesService.Devices(b)
-        .then((d) => { devMap = d ?? []; devError = ''; })
-        .catch((e) => { devMap = []; devError = String(e); });
-    }, 400);
-    return () => clearTimeout(t);
-  });
-  let model = $state('D:\\models\\model.gguf');
-  let splitMode: SplitMode = $state(SplitMode.SplitLayer);
-  let firstShare = $state(-1); // % on the first selected GPU; -1 = by VRAM
-  let ctx = $state(32768);
-  let kv = $state('q8_0');
-  let flashAttn = $state('auto');
-  let extraArgs = $state('--jinja');
-  let preview: Preview | null = $state(null);
-
-  const discrete = $derived(gpus.filter((g) => !g.integrated || showIntegrated));
-  const selGPUs = $derived(discrete.filter((g) => selected.includes(g.index)));
-  const deviceName = (g: GPU) =>
-    devMap.find((d) => d.gpu === g.index)?.name ?? `Vulkan${discrete.indexOf(g)}`;
-
-  const share = $derived.by(() => {
-    if (selGPUs.length !== 2) return [];
-    const a =
-      firstShare >= 0
-        ? firstShare
-        : Math.round((selGPUs[0].totalMiB / (selGPUs[0].totalMiB + selGPUs[1].totalMiB)) * 100);
-    return [a, 100 - a];
-  });
-
-  $effect(() => {
-    const p = {
-      binary,
-      model,
-      devices: selGPUs.map(deviceName),
-      splitMode,
-      tensorSplit: share.length ? share : null,
-      mainDevice: selGPUs.length ? deviceName(selGPUs[0]) : '',
-      headroomMiB: null,
-      gpuLayers: -1,
-      ctx,
-      kvCacheK: kv,
-      kvCacheV: kv,
-      flashAttn,
-      extraArgs,
-      env: null,
-    };
-    PlacementService.Preview(p).then((r) => (preview = r));
-  });
-
-  function toggle(i: number) {
-    selected = selected.includes(i) ? selected.filter((x) => x !== i) : [...selected, i];
-    firstShare = -1;
-  }
-
-  let copied = $state(false);
-  async function copy() {
-    if (!preview?.generated.cmd) return;
-    await navigator.clipboard.writeText(preview.generated.cmd);
-    copied = true;
-    setTimeout(() => (copied = false), 1200);
-  }
 </script>
 
 <main class:wide={tab === 'config' || tab === 'models' || tab === 'explore'}>
@@ -227,76 +149,10 @@
       {/each}
     </div>
   </section>
-
-  <section class="panel">
-    <h2>Placement preview</h2>
-    <p class="muted small">
-      Edit a placement and see the llama-server command llama-swap would run.
-      {#if devMap.length}
-        Device names are from this binary's <code>--list-devices</code>.
-      {:else}
-        <span class="warn">Device names are a guess: {devError || 'this binary reports no devices'}</span>
-      {/if}
-    </p>
-
-    <div class="grid">
-      <label>llama-server binary <input bind:value={binary} /></label>
-      <label>Model (.gguf) <input bind:value={model} /></label>
-
-      <fieldset>
-        <legend>Devices</legend>
-        {#each discrete as g (g.luid)}
-          <label class="check">
-            <input type="checkbox" checked={selected.includes(g.index)} onchange={() => toggle(g.index)} />
-            {deviceName(g)} — {g.name} ({gib(g.totalMiB)} GiB)
-          </label>
-        {/each}
-      </fieldset>
-
-      <label>
-        Split mode
-        <select bind:value={splitMode} disabled={selGPUs.length < 2}>
-          <option value={SplitMode.SplitLayer}>layer</option>
-          <option value={SplitMode.SplitRow}>row</option>
-          <option value={SplitMode.SplitTensor}>tensor</option>
-        </select>
-      </label>
-
-      {#if share.length === 2}
-        <label class="wide">
-          Split ratio: {share[0]}% {selGPUs[0].name} / {share[1]}% {selGPUs[1].name}
-          <input type="range" min="5" max="95" value={share[0]} oninput={(e) => (firstShare = +e.currentTarget.value)} />
-        </label>
-      {/if}
-
-      <label>Context <input type="number" step="1024" bind:value={ctx} /></label>
-      <label>
-        KV cache
-        <select bind:value={kv}>
-          <option>f16</option><option>q8_0</option><option>q4_0</option>
-        </select>
-      </label>
-      <label>
-        Flash attention
-        <select bind:value={flashAttn}>
-          <option>auto</option><option>on</option><option>off</option>
-        </select>
-      </label>
-      <label class="wide">Extra args <input bind:value={extraArgs} /></label>
-    </div>
-
-    {#if preview}
-      {#each preview.issues ?? [] as i}
-        <p class={i.level === 'error' ? 'err' : 'warn'}>{i.level}: {i.message}</p>
-      {/each}
-      {#if preview.generated.cmd}
-        <div class="row between"><h3>Generated cmd</h3><button onclick={copy}>{copied ? 'Copied' : 'Copy'}</button></div>
-        <pre>{preview.generated.cmd}</pre>
-      {/if}
-    {/if}
-  </section>
   </div>
 </main>
+
+<SaveGuard />
 
 <style>
   main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 40px; display: grid; gap: 16px; }
@@ -314,7 +170,6 @@
   .zoom .pct { min-width: 52px; font-variant-numeric: tabular-nums; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
   h1 { font-size: 20px; }
   h2 { font-size: 16px; margin-bottom: 10px; }
-  h3 { font-size: 14px; }
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
   .row { display: flex; align-items: center; gap: 8px; }
   .between { justify-content: space-between; }
@@ -330,16 +185,5 @@
   .tag.nvidia { color: var(--nvidia); }
   .bar { height: 10px; border-radius: 5px; background: var(--code-bg); overflow: hidden; }
   .fill { height: 100%; background: var(--accent); transition: width 0.4s; }
-
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin: 12px 0; }
-  .grid label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
-  .grid .wide { grid-column: 1 / -1; }
-  .grid fieldset { grid-column: 1 / -1; border: 1px solid var(--border); border-radius: 8px; }
-  .grid legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
-  label.check { display: flex; gap: 8px; align-items: center; color: var(--text); font-size: 13px; }
-  input:not([type='checkbox']):not([type='range']), select {
-    padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg);
-  }
   button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); cursor: pointer; }
-  pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px; white-space: pre-wrap; word-break: break-all; margin: 8px 0 0; }
 </style>

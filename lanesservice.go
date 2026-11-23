@@ -7,8 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -149,19 +149,6 @@ func (s *LanesService) others(gpus []gpu.GPU, llamaSwapPID int) map[int][]lanes.
 	return out
 }
 
-// Devices lists the llama.cpp devices a llama-server binary reports, matched
-// to GPUs. The placement panel uses it for the device picker.
-func (s *LanesService) Devices(binary string) ([]devices.Mapped, error) {
-	if _, err := os.Stat(binary); err != nil {
-		return nil, err
-	}
-	ds, err := s.devs.List(context.Background(), binary, nil)
-	if err != nil {
-		return nil, err
-	}
-	return devices.Match(s.gpuInfo(), ds), nil
-}
-
 func (s *LanesService) running(base string) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -204,6 +191,84 @@ func (s *LanesService) RunningIDs() []string {
 		}
 	}
 	return ids
+}
+
+// BusyModel is a loaded model that is serving requests right now.
+type BusyModel struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Requests int    `json:"requests"`
+}
+
+// Busy lists loaded models with requests in progress. Saving config.yaml
+// makes llama-swap reload, which stops every model and cuts these requests
+// off, so the UI asks before saving. Each model's own llama-server is asked
+// (its /slots), not llama-swap: v274 doesn't report in-flight requests, and
+// /upstream/{id} would start a stopped model. A model that can't be asked
+// (other backend, --no-slots) isn't counted.
+func (s *LanesService) Busy() []BusyModel {
+	info := s.sup.Info()
+	if info.State != supervisor.Running {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, info.URL+"/running", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil
+	}
+	var body struct {
+		Running []struct {
+			Model string `json:"model"`
+			Name  string `json:"name"`
+			State string `json:"state"`
+			Proxy string `json:"proxy"`
+		} `json:"running"`
+	}
+	if jsonDecode(resp, &body) != nil {
+		return nil
+	}
+	var out []BusyModel
+	for _, r := range body.Running {
+		if r.State != "ready" || r.Proxy == "" {
+			continue
+		}
+		if n := slotsBusy(ctx, r.Proxy); n > 0 {
+			out = append(out, BusyModel{ID: r.Model, Name: r.Name, Requests: n})
+		}
+	}
+	return out
+}
+
+// slotsBusy counts the slots a llama-server at base is processing; 0 if it
+// can't be asked.
+func slotsBusy(ctx context.Context, base string) int {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/slots", nil)
+	if err != nil {
+		return 0
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return 0
+	}
+	var slots []struct {
+		IsProcessing bool `json:"is_processing"`
+	}
+	if jsonDecode(resp, &slots) != nil {
+		return 0
+	}
+	n := 0
+	for _, sl := range slots {
+		if sl.IsProcessing {
+			n++
+		}
+	}
+	return n
 }
 
 // listed reports whether llama-swap's /v1/models has id.

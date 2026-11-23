@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { Browser } from '@wailsio/runtime';
   import { ModelsService } from '../bindings/github.com/packstring/packstring';
+  import { guardSave } from './saveGuardState.svelte';
   import type {
     BackendView,
     LibraryModel,
@@ -229,10 +230,12 @@
 
   async function add(load: boolean) {
     if (!request) return;
+    const req = request;
+    if (!(await guardSave(`Adding ${req.name || req.id || 'the model'}`))) return;
     busy = true;
     result = '';
     try {
-      const r = await ModelsService.Add(request, load);
+      const r = await ModelsService.Add(req, load);
       if (r.saved) {
         result = load ? `Added ${r.id}; loading it now.` : `Added ${r.id} to llama-swap.`;
         await loadLibrary();
