@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -72,7 +73,9 @@ func (e *ExploreService) SetToken(token string) (HFAccount, error) {
 		return e.Account(), err
 	}
 	e.hub.SetToken(token)
-	_, _ = e.st.update(func(set *Settings) { set.HFUser = user })
+	if _, err := e.st.update(func(set *Settings) { set.HFUser = user }); err != nil {
+		return e.Account(), fmt.Errorf("token saved, but the settings file couldn't be written: %w", err)
+	}
 	e.mu.Lock()
 	e.tokenErr = ""
 	e.resetGatedFits()
@@ -84,7 +87,9 @@ func (e *ExploreService) SetToken(token string) (HFAccount, error) {
 func (e *ExploreService) ClearToken() (HFAccount, error) {
 	e.hub.SetToken("")
 	err := tokenFile().Delete()
-	_, _ = e.st.update(func(set *Settings) { set.HFUser = "" })
+	if _, uerr := e.st.update(func(set *Settings) { set.HFUser = "" }); uerr != nil && err == nil {
+		err = uerr
+	}
 	e.mu.Lock()
 	e.tokenErr = ""
 	e.resetGatedFits()

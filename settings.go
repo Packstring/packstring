@@ -62,15 +62,15 @@ func loadSettings() (*settingsStore, error) {
 
 // load reads the settings file over the defaults; a missing file is fine.
 func (st *settingsStore) load() error {
+	b, err := os.ReadFile(st.path) // outside the lock: no need to hold it for I/O
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.s = defaultSettings()
-	b, err := os.ReadFile(st.path)
-	if errors.Is(err, os.ErrNotExist) {
+	if b == nil {
 		return nil
-	}
-	if err != nil {
-		return err
 	}
 	return json.Unmarshal(b, &st.s)
 }

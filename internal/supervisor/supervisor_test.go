@@ -182,6 +182,46 @@ func TestConcurrentStartsLaunchOnce(t *testing.T) {
 	_ = s.Stop(context.Background())
 }
 
+// A closed supervisor (replaced after a settings change) stops llama-swap
+// and refuses to start it again, so a late Start can't orphan a process.
+func TestCloseStopsAndRefusesStart(t *testing.T) {
+	s := newFake(t)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	pid := s.Status().PID
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Status(); st.State != Stopped {
+		t.Errorf("after Close: %s", st.State)
+	}
+	if err := s.Start(context.Background()); !errors.Is(err, ErrClosed) {
+		t.Errorf("Start after Close = %v, want ErrClosed", err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if processAlive(pid) {
+		t.Errorf("llama-swap (pid %d) still running after Close", pid)
+	}
+}
+
+// After a stop, done must close only once the state says so; otherwise a
+// Start waiting on it sees Stopping again and spins.
+func TestDoneClosesAfterStateIsFinal(t *testing.T) {
+	s := newFake(t)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	go func() { _ = s.Stop(context.Background()) }()
+	<-done
+	if st := s.Status(); st.State == Stopping || st.State == Running {
+		t.Errorf("state %s when done closed, want final", st.State)
+	}
+}
+
 // Pressing Stop while llama-swap is still starting is a stop, not a crash.
 func TestStopDuringStartIsNotACrash(t *testing.T) {
 	s := newFake(t, "FAKE_HEALTHY_AFTER=5s")

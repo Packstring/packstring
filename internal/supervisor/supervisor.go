@@ -69,6 +69,7 @@ type Supervisor struct {
 	// process, recording it), so two Starts can't both launch llama-swap.
 	// The slower wait for /health happens outside it, so Stop isn't blocked.
 	launch sync.Mutex
+	closed bool // set by Close (under launch): no more starts
 
 	mu        sync.Mutex
 	status    Status
@@ -104,6 +105,21 @@ func New(opts Options) *Supervisor {
 // ErrPortInUse is returned when something else already listens on the address.
 var ErrPortInUse = errors.New("listen address is already in use")
 
+// ErrClosed is returned by Start on a supervisor that Close has retired
+// (e.g. replaced after a settings change).
+var ErrClosed = errors.New("supervisor is closed")
+
+// Close retires the supervisor: it stops llama-swap and refuses any later
+// Start. Taking the launch lock means a Start already launching finishes
+// first (and is then stopped), and any Start after it sees closed. Use it
+// instead of Stop when the supervisor is being replaced.
+func (s *Supervisor) Close(ctx context.Context) error {
+	s.launch.Lock()
+	s.closed = true
+	s.launch.Unlock()
+	return s.Stop(ctx)
+}
+
 // Start launches llama-swap and waits until /health answers. Calls while it
 // is already starting or running return at once; a call while it is
 // stopping waits for that to finish first.
@@ -136,6 +152,9 @@ func (s *Supervisor) Start(ctx context.Context) error {
 func (s *Supervisor) launchOnce(ctx context.Context) (chan struct{}, error) {
 	s.launch.Lock()
 	defer s.launch.Unlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
 	for {
 		s.mu.Lock()
 		state, prev := s.status.State, s.done
@@ -253,8 +272,11 @@ func (s *Supervisor) wait(cmd *exec.Cmd, pw *io.PipeWriter, j *job, done chan st
 	err := cmd.Wait()
 	pw.Close()
 	j.close() // kills any llama-server children still alive
-	close(done)
 
+	// done closes only after the new state is recorded (defers run last
+	// first: unlock, then close), so anyone woken by done sees Stopped or
+	// Crashed, never a stale Stopping that would make them spin.
+	defer close(done)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cmd != cmd {
