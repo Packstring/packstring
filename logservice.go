@@ -86,8 +86,11 @@ func logSupervisor(st supervisor.Status) {
 // LogService keeps the persistent log fed with each model's llama-server
 // output and llama-swap's request log, and lets the UI search it.
 type LogService struct {
-	store *logstore.Store
-	sup   *SupervisorService
+	store    *logstore.Store
+	sup      *SupervisorService
+	settings *settingsStore
+	gpus     *GPUService
+	models   *ModelsService
 
 	mu      sync.Mutex
 	cancel  context.CancelFunc

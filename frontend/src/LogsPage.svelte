@@ -31,6 +31,8 @@
   let models = $state<string[]>([]);
   let folder = $state('');
   let error = $state('');
+  let exported = $state('');
+  let exporting = $state(false);
   let loading = $state(false);
   let scroller: HTMLDivElement | undefined = $state();
   let stick = true; // keep scrolled to the bottom while new lines arrive
@@ -61,6 +63,22 @@
       error = String(e);
     } finally {
       loading = false;
+    }
+  }
+
+  async function exportBundle() {
+    exporting = true;
+    error = '';
+    try {
+      const path = await LogService.ExportBundle();
+      if (path) {
+        exported = path;
+        setTimeout(() => (exported = ''), 5000);
+      }
+    } catch (e) {
+      error = String(e);
+    } finally {
+      exporting = false;
     }
   }
 
@@ -180,6 +198,8 @@
     <span class="spacer"></span>
     <span class="folder" title={folder}>Kept for 30 days in {folder}</span>
     <button onclick={() => LogService.OpenFolder()}>Open folder</button>
+    <button onclick={exportBundle} disabled={exporting}>{exporting ? 'Exporting…' : 'Export diagnostic bundle'}</button>
+    {#if exported}<span class="bundle" title={exported}>Saved: {exported}</span>{/if}
     <button onclick={copyShown} disabled={!entries.length}>Copy shown</button>
   </div>
 </section>
@@ -209,6 +229,7 @@
   .foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .spacer { flex: 1; }
   .folder { max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bundle { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
   .foot button { padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); cursor: pointer; font-size: 12px; }
   .err { color: var(--err); margin: 0; }
   .muted { color: var(--muted); }

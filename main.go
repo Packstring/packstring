@@ -31,6 +31,9 @@ func main() {
 	cfgSvc := NewConfigService(sup)
 	cfgSvc.lanes = lanesSvc
 	modelsSvc := NewModelsService(settings, sup, cfgSvc, lanesSvc)
+	logSvc.settings = settings
+	logSvc.gpus = gpus
+	logSvc.models = modelsSvc
 	uiSvc := &UIService{st: settings}
 
 	app := application.New(application.Options{
