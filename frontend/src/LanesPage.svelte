@@ -18,6 +18,7 @@
   let busy: Record<string, boolean> = $state({});
   let actionError = $state('');
   let firstLoad = $state(true);
+  let now = $state(Date.now());
 
   async function refresh() {
     try {
@@ -33,8 +34,12 @@
 
   onMount(() => {
     refresh();
-    const t = setInterval(refresh, 2000);
-    return () => clearInterval(t);
+    const refreshTimer = setInterval(refresh, 2000);
+    const clockTimer = setInterval(() => (now = Date.now()), 1000);
+    return () => {
+      clearInterval(refreshTimer);
+      clearInterval(clockTimer);
+    };
   });
 
   async function act(m: Model, fn: (id: string) => Promise<void>) {
@@ -116,6 +121,27 @@
   };
   const loaded = (m: Model) => m.state === 'ready' || m.state === 'starting';
   const stateLabel = (m: Model) => m.state || 'stopped';
+  const loadStages = ['starting', 'loading-weights', 'allocating-kv-cache', 'warming-up', 'ready'];
+  const loadStageIndex = (m: Model) => Math.max(0, loadStages.indexOf(m.loadStage || 'starting'));
+  const loadStageLabel = (m: Model) => {
+    switch (m.loadStage) {
+      case 'loading-weights':
+        return 'Loading weights…';
+      case 'allocating-kv-cache':
+        return 'Allocating KV cache…';
+      case 'warming-up':
+        return 'Warming up…';
+      case 'ready':
+        return 'Ready';
+      default:
+        return 'Starting…';
+    }
+  };
+  const elapsed = (m: Model) => {
+    const started = Date.parse(m.loadStartedAt || '');
+    if (!Number.isFinite(started)) return '0s';
+    return `${Math.max(0, Math.floor((now - started) / 1000))}s`;
+  };
   const total = $derived(
     (view?.lanes ?? []).reduce((n, l) => n + (l.models?.length ?? 0), 0) +
       (view?.split?.length ?? 0) +
@@ -150,6 +176,18 @@
         </span>
       {/if}
     </div>
+    {#if m.state === 'starting'}
+      {@const current = loadStageIndex(m)}
+      <div class="load-progress" role="status" aria-label={`${loadStageLabel(m)} ${elapsed(m)} elapsed`}>
+        <div class="row between load-progress-text">
+          <span>{loadStageLabel(m)}</span>
+          <span class="muted">{elapsed(m)}</span>
+        </div>
+        <div class="load-steps" aria-hidden="true">
+          {#each loadStages as _, i}<span class:done={i <= current} class:current={i === current}></span>{/each}
+        </div>
+      </div>
+    {/if}
     {#each m.notes ?? [] as n}<p class="note">{n}</p>{/each}
     {#if diagOf(m.id)}
       {@const d = diagOf(m.id)!}
@@ -343,6 +381,12 @@
   .state { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
   .state.ready { color: var(--ok); border-color: var(--ok); }
   .state.starting, .state.stopping { color: var(--warn); border-color: var(--warn); }
+  .load-progress { display: grid; gap: 5px; color: var(--accent); font-size: 12px; }
+  .load-progress-text { font-variant-numeric: tabular-nums; }
+  .load-steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+  .load-steps span { height: 4px; border-radius: 3px; background: var(--border); }
+  .load-steps span.done { background: var(--muted); }
+  .load-steps span.current { background: var(--accent); }
 
   .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
   .split { display: grid; gap: 4px; }

@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/packstring/packstring/internal/logstore"
 )
@@ -37,6 +38,27 @@ func TestNewLinesSkipsReplay(t *testing.T) {
 				t.Errorf("newLines = %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+func TestLogStreamCallsModelLineAfterSaving(t *testing.T) {
+	store := logstore.New(t.TempDir())
+	defer store.Close()
+	var got []logstore.Entry
+	st := &logStream{
+		id:    "model",
+		store: store,
+		onLine: func(line string, at time.Time) {
+			got = append(got, logstore.Entry{Text: line, Time: at})
+		},
+	}
+	st.save([]string{"main: build = 3968", "load_tensors: loading tensors"})
+
+	if len(got) != 2 || got[0].Text != "main: build = 3968" || got[1].Text != "load_tensors: loading tensors" {
+		t.Fatalf("callback entries = %+v", got)
+	}
+	if got[0].Time.IsZero() || got[1].Time.IsZero() {
+		t.Fatalf("callback timestamps = %+v", got)
 	}
 }
 

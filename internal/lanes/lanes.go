@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
@@ -12,15 +13,18 @@ import (
 
 // Model is one model as the lanes view shows it.
 type Model struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Cmd     Cmd      `json:"cmd"`
-	Backend string   `json:"backend"` // e.g. "Vulkan", "CUDA"; "" if unknown
-	GPUs    []int    `json:"gpus"`    // gpu.GPU.Index per device, in --device order, unique
-	State   string   `json:"state"`   // llama-swap state: "" (stopped), starting, ready, stopping...
-	FileMiB int      `json:"fileMiB"` // .gguf size on disk (all shards); 0 if unknown
-	Notes   []string `json:"notes"`   // why it's unpinned, or mapping doubts
-	Line    int      `json:"line"`
+	ID                 string    `json:"id"`
+	Name               string    `json:"name"`
+	Cmd                Cmd       `json:"cmd"`
+	Backend            string    `json:"backend"` // e.g. "Vulkan", "CUDA"; "" if unknown
+	GPUs               []int     `json:"gpus"`    // gpu.GPU.Index per device, in --device order, unique
+	State              string    `json:"state"`   // llama-swap state: "" (stopped), starting, ready, stopping...
+	FileMiB            int       `json:"fileMiB"` // .gguf size on disk (all shards); 0 if unknown
+	Notes              []string  `json:"notes"`   // why it's unpinned, or mapping doubts
+	Line               int       `json:"line"`
+	LoadStage          string    `json:"loadStage"`
+	LoadStageStartedAt time.Time `json:"loadStageStartedAt"`
+	LoadStartedAt      time.Time `json:"loadStartedAt"`
 }
 
 // Lane is one GPU and the models pinned to it.
