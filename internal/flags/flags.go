@@ -1,7 +1,6 @@
 package flags
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"os"
@@ -70,9 +69,10 @@ func Parse(help string) Catalogue {
 		desc = nil
 	}
 
-	sc := bufio.NewScanner(strings.NewReader(help))
-	for sc.Scan() {
-		line := strings.TrimSuffix(sc.Text(), "\r")
+	// Split rather than bufio.Scanner: the text is already in memory, and a
+	// Scanner fails on lines over 64 KB.
+	for _, line := range strings.Split(help, "\n") {
+		line = strings.TrimRight(line, "\r") // also "\r\r\n" from a double CRLF conversion
 		names, value, description, ok := parseFlagLine(line)
 		if ok {
 			flush()
@@ -165,7 +165,7 @@ func Unknown(args []string, c Catalogue) []string {
 		if a == "--" {
 			break
 		}
-		if !strings.HasPrefix(a, "-") || isNumber(a) {
+		if !strings.HasPrefix(a, "-") || a == "-" || isNumber(a) { // "-" means stdin/stdout
 			continue
 		}
 		name := strings.SplitN(a, "=", 2)[0]
@@ -224,6 +224,9 @@ type cacheEntry struct {
 // List returns the help catalogue for binary, running it with a ten-second
 // timeout on a cache miss.
 func (c *Cache) List(ctx context.Context, binary string, env []string) (Catalogue, error) {
+	if p, err := exec.LookPath(binary); err == nil { // a bare name found on PATH
+		binary = p
+	}
 	st, err := os.Stat(binary)
 	if err != nil {
 		return nil, err

@@ -81,7 +81,7 @@ func TestUnknown(t *testing.T) {
 		{Names: []string{"--known", "-k"}, TakesValue: true},
 		{Names: []string{"--switch"}},
 	}
-	args := []string{"llama-server", "--known", "-1", "--unknown=value", "--switch", "--other", "-9", "-k", "value", "--unknown"}
+	args := []string{"llama-server", "--known", "-1", "-", "--unknown=value", "--switch", "--other", "-9", "-k", "value", "--unknown"}
 	want := []string{"--unknown", "--other"}
 	if got := Unknown(args, cat); !reflect.DeepEqual(got, want) {
 		t.Errorf("Unknown = %v, want %v", got, want)
@@ -121,5 +121,14 @@ func TestCacheUsesBinaryMetadataAndInjectsExec(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Errorf("runner called %d times after binary change, want 2", calls)
+	}
+}
+
+// A help line longer than bufio.Scanner's 64 KB limit must not stop parsing.
+func TestParseLongLine(t *testing.T) {
+	help := "-a, --alpha N   " + strings.Repeat("x", 70<<10) + "\n--beta          after the long line\n"
+	cat := Parse(help)
+	if !cat.Has("--alpha") || !cat.Has("--beta") {
+		t.Errorf("Parse with a long line found %d flags, want --alpha and --beta", len(cat))
 	}
 }
