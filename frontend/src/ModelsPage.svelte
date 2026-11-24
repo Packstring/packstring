@@ -181,10 +181,11 @@
   };
   const gib = (mib: number) => (mib / 1024).toFixed(1);
 
-  const fitRank: Record<string, number> = { fits: 0, 'fits-when-free': 1, split: 2, 'too-big': 3 };
+  const fitRank: Record<string, number> = { fits: 0, 'fits-when-free': 1, 'other-apps': 2, split: 3, 'too-big': 4 };
   const fitText: Record<string, string> = {
     fits: 'Fits',
     'fits-when-free': 'Fits when free',
+    'other-apps': 'Close other apps',
     split: 'Split only',
     'too-big': 'Too large',
   };
@@ -492,6 +493,8 @@
   </div>
 
   {#if error}<p class="err">{error}</p>{/if}
+
+  <p class="muted small fit-note">“Fits when free”: llama-swap will unload its other models to make room. “Close other apps”: it fits the card, but not beside the VRAM other apps (LM Studio, games) are using, which llama-swap can’t free.</p>
 
   <div class="split-view">
     <div class="list" role="listbox" aria-label="Models">

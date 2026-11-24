@@ -91,6 +91,7 @@ func (s *LanesService) Get() LanesView {
 		Models: models, GlobalMacros: global, GPUs: gpus,
 		Devices: map[string][]devices.Mapped{}, DeviceErrors: map[string]string{},
 		FileMiB: lanes.FileMiB,
+		Pools: configstore.CapacityPools(d.Text),
 	}
 	unknownFlags := map[string][]string{}
 	for _, m := range models {
@@ -181,6 +182,18 @@ func (s *LanesService) others(gpus []gpu.GPU, llamaSwapPID int) map[int][]lanes.
 	for _, g := range gpus {
 		if o := lanes.Others(byLUID[g.LUID], all, llamaSwapPID, procs.CommandLine); len(o) > 0 {
 			out[g.Index] = o
+		}
+	}
+	return out
+}
+
+// otherMiB returns the VRAM held by processes Packstring didn't start.
+func (s *LanesService) otherMiB(gpus []gpu.GPU) map[int]int {
+	info := s.sup.Info()
+	out := map[int]int{}
+	for index, rows := range s.others(gpus, info.PID) {
+		for _, row := range rows {
+			out[index] += row.UsedMiB
 		}
 	}
 	return out

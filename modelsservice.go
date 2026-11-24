@@ -14,6 +14,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/packstring/packstring/internal/builds"
+	"github.com/packstring/packstring/internal/capacity"
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/estimator"
@@ -27,7 +28,7 @@ import (
 
 // headroomMiB is kept free on every GPU when sizing its capacity pool, for
 // the desktop, the driver and estimate error.
-const headroomMiB = 1024
+const headroomMiB = capacity.HeadroomMiB
 
 // defaultCtx is the context the library's fit badges assume (like LM
 // Studio's list, which judges fit at a default context).
@@ -37,6 +38,7 @@ const defaultCtx = 8192
 const (
 	FitNow      = "fits"           // fits in the GPU's free VRAM right now
 	FitWhenFree = "fits-when-free" // fits once other models on the card unload
+	FitOthers   = "other-apps"     // fits the card, but not beside other apps' VRAM
 	FitSplit    = "split"          // too big for any one GPU, fits across them
 	FitTooBig   = "too-big"        // doesn't fit even split
 )
@@ -177,15 +179,18 @@ func (m *ModelsService) cachedInfo(path string) infoEntry {
 	return e
 }
 
-// fitOn judges need MiB against one GPU.
-func fitOn(need int, g gpu.GPU, free map[int]int) string {
+// fitOn judges need MiB against one GPU. other is VRAM held by apps
+// llama-swap can't unload (LM Studio, games...).
+func fitOn(need int, g gpu.GPU, free, other map[int]int) string {
 	switch {
 	case need <= 0:
 		return ""
 	case need <= free[g.Index]-256:
 		return FitNow
-	case need <= g.TotalMiB-headroomMiB:
+	case need <= capacity.ForModels(g.TotalMiB, other[g.Index]):
 		return FitWhenFree
+	case need <= g.TotalMiB-headroomMiB:
+		return FitOthers
 	}
 	return FitTooBig
 }
@@ -200,6 +205,13 @@ func (m *ModelsService) freeMiB() map[int]int {
 	return out
 }
 
+// othersInTheWay explains a load that only other apps' VRAM prevents. It's a
+// warning, not an error: the user may close those apps first.
+func othersInTheWay(g gpu.GPU, need, other, pool int) string {
+	return fmt.Sprintf("%s: other apps are using %.1f GiB, so only %.1f GiB is really free for models, but this needs %.1f GiB (the pool allows %.1f GiB). Close them first, or it may fail or spill into system RAM",
+		g.Name, gib(other), gib(capacity.ForModels(g.TotalMiB, other)), gib(need), gib(pool))
+}
+
 // Library scans the model folders. Files that aren't loadable models
 // (projectors, adapters, unreadable files) go to Hidden with a reason.
 func (m *ModelsService) Library() LibraryView {
@@ -212,6 +224,7 @@ func (m *ModelsService) Library() LibraryView {
 	}
 	used := m.modelsInConfig()
 	free := m.freeMiB()
+	other := m.lanes.otherMiB(v.GPUs)
 	totalPool := 0
 	for _, g := range v.GPUs {
 		totalPool += g.TotalMiB - headroomMiB
@@ -234,9 +247,9 @@ func (m *ModelsService) Library() LibraryView {
 			MaxCtx: ie.info.MaxCtx, NeedMiB: ie.need, InConfig: used[strings.ToLower(e.Path)],
 		}
 		best := FitTooBig
-		rank := map[string]int{FitNow: 0, FitWhenFree: 1, FitSplit: 2, FitTooBig: 3}
+		rank := map[string]int{FitNow: 0, FitWhenFree: 1, FitOthers: 2, FitSplit: 3, FitTooBig: 4}
 		for _, g := range v.GPUs {
-			s := fitOn(lm.NeedMiB, g, free)
+			s := fitOn(lm.NeedMiB, g, free, other)
 			lm.Fits = append(lm.Fits, GPUFit{GPU: g.Index, Status: s})
 			if rank[s] < rank[best] {
 				best = s
@@ -641,6 +654,7 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 	}
 
 	free := m.freeMiB()
+	other := m.lanes.otherMiB(all)
 	pools := map[string]int{}
 	for _, g := range all {
 		if !g.Integrated || slices.Contains(r.GPUs, g.Index) {
@@ -660,7 +674,7 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 		pool := lanes.PoolName(all, g)
 		caps[pool] = need
 		n := GPUNeed{GPU: gi, Device: devs[i], NeedMiB: need, FreeMiB: free[gi], PoolMiB: pools[pool], TotalMiB: g.TotalMiB}
-		n.Status = fitOn(need, g, free)
+		n.Status = fitOn(need, g, free, other)
 		if need > pools[pool] {
 			n.Status = FitTooBig
 		}
@@ -669,6 +683,9 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 			issue("error", fmt.Sprintf("needs %.1f GiB on %s, more than its %.1f GiB pool; lower the context, use a smaller quant or split it", gib(need), g.Name, gib(pools[pool])))
 		case FitWhenFree:
 			issue("info", fmt.Sprintf("%s has %.1f GiB free now; llama-swap will unload its other models to make room (other apps' VRAM it can't free)", g.Name, gib(free[gi])))
+		}
+		if n.Status == FitOthers {
+			issue("warning", othersInTheWay(g, need, other[gi], pools[pool]))
 		}
 		p.Needs = append(p.Needs, n)
 	}
