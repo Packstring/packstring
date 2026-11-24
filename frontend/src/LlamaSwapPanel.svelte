@@ -58,6 +58,7 @@
       <h2>llama-swap</h2>
       <span class="pill {swState}">{swState}</span>
       {#if info?.version}<span class="muted small">v{info.version}</span>{/if}
+      {#if info?.versionWarning}<span class="version-warning small">{info.versionWarning}</span>{/if}
       {#if running}<span class="muted small">· {info?.url} · pid {info?.pid}</span>{/if}
     </div>
     <div class="row">
@@ -116,6 +117,7 @@
   h2 { font-size: 16px; margin: 0; }
   .muted { color: var(--muted); }
   .small { font-size: 12px; }
+  .version-warning { color: var(--warn); }
   .err { color: var(--err); margin: 0; }
   .paths { display: grid; gap: 2px; }
   .pill { font-size: 11px; padding: 2px 10px; border-radius: 999px; border: 1px solid currentColor; text-transform: uppercase; color: var(--muted); }

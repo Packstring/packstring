@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -20,9 +24,10 @@ func init() {
 // SupervisorInfo is what the UI shows about llama-swap.
 type SupervisorInfo struct {
 	supervisor.Status
-	Binary  string `json:"binary"`  // resolved llama-swap path ("" if not found)
-	Version string `json:"version"` // llama-swap -version
-	Config  string `json:"config"`  // config.yaml in use
+	Binary         string `json:"binary"`  // resolved llama-swap path ("" if not found)
+	Version        string `json:"version"` // llama-swap -version
+	VersionWarning string `json:"versionWarning"`
+	Config         string `json:"config"` // config.yaml in use
 }
 
 // SupervisorService runs llama-swap and exposes control to the UI and tray.
@@ -31,12 +36,13 @@ type SupervisorService struct {
 	onChange func(SupervisorInfo) // tray updates; set by main
 	saving   sync.Mutex           // one SaveSettings at a time
 
-	mu      sync.Mutex
-	sup     *supervisor.Supervisor
-	binary  string
-	version string
-	config  string
-	lastErr string
+	mu             sync.Mutex
+	sup            *supervisor.Supervisor
+	binary         string
+	version        string
+	versionWarning string
+	config         string
+	lastErr        string
 }
 
 func NewSupervisorService(st *settingsStore) *SupervisorService {
@@ -72,7 +78,7 @@ func (s *SupervisorService) rebuild() {
 	config, cerr := resolveConfigPath(set)
 
 	s.mu.Lock()
-	s.binary, s.config, s.version, s.lastErr = "", config, "", ""
+	s.binary, s.config, s.version, s.versionWarning, s.lastErr = "", config, "", "", ""
 	switch {
 	case derr != nil:
 		s.lastErr = "llama-swap not found: install it (winget install llama-swap) or set its path in Settings"
@@ -102,6 +108,7 @@ func (s *SupervisorService) rebuild() {
 		if v, err := supervisor.Version(binary); err == nil {
 			s.mu.Lock()
 			s.version = v
+			s.versionWarning = versionWarning(v)
 			s.mu.Unlock()
 		}
 	}
@@ -115,7 +122,18 @@ func (s *SupervisorService) info() SupervisorInfo {
 	if st.State == supervisor.Stopped && st.Error == "" && s.lastErr != "" {
 		st.Error = s.lastErr
 	}
-	return SupervisorInfo{Status: st, Binary: s.binary, Version: s.version, Config: s.config}
+	return SupervisorInfo{Status: st, Binary: s.binary, Version: s.version, VersionWarning: s.versionWarning, Config: s.config}
+}
+
+func versionWarning(version string) string {
+	want := strings.TrimPrefix(configstore.SchemaVersion, "v")
+	got := strings.TrimPrefix(strings.TrimSpace(version), "v")
+	actual, err := strconv.Atoi(got)
+	minimum, minErr := strconv.Atoi(want)
+	if err != nil || minErr != nil || actual >= minimum {
+		return ""
+	}
+	return fmt.Sprintf("older than supported schema %s; update llama-swap", configstore.SchemaVersion)
 }
 
 func (s *SupervisorService) emit() {

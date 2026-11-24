@@ -15,6 +15,7 @@ import (
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/diagnose"
+	flagcatalogue "github.com/packstring/packstring/internal/flags"
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/lanes"
 	"github.com/packstring/packstring/internal/library"
@@ -26,9 +27,10 @@ import (
 // LanesService backs the GPU lanes view: which models sit on which GPU, and
 // whether each is loaded.
 type LanesService struct {
-	sup  *SupervisorService
-	gpus *GPUService
-	devs devices.Cache
+	sup   *SupervisorService
+	gpus  *GPUService
+	devs  devices.Cache
+	flags flagcatalogue.Cache
 
 	mu       sync.Mutex
 	gpuList  []gpu.GPU
@@ -90,9 +92,16 @@ func (s *LanesService) Get() LanesView {
 		Devices: map[string][]devices.Mapped{}, DeviceErrors: map[string]string{},
 		FileMiB: lanes.FileMiB,
 	}
+	unknownFlags := map[string][]string{}
 	for _, m := range models {
 		c := lanes.Parse(lanes.Expand(m.Cmd, m.ID, m.Macros, global))
-		if !c.LlamaServer || len(c.Devices) == 0 {
+		if !c.LlamaServer {
+			continue
+		}
+		if cat, err := s.flags.List(context.Background(), c.Binary, library.ExpandEnv(m.Env)); err == nil && len(cat) > 0 {
+			unknownFlags[m.ID] = flagcatalogue.Unknown(c.Args, cat)
+		}
+		if len(c.Devices) == 0 {
 			continue
 		}
 		if _, done := in.Devices[c.Binary]; done || in.DeviceErrors[c.Binary] != "" {
@@ -132,7 +141,24 @@ func (s *LanesService) Get() LanesView {
 	s.mu.Unlock()
 
 	out.View = lanes.Build(in)
+	for i := range out.View.Lanes {
+		for j := range out.View.Lanes[i].Models {
+			addUnknownFlagNote(&out.View.Lanes[i].Models[j], unknownFlags)
+		}
+	}
+	for i := range out.View.Split {
+		addUnknownFlagNote(&out.View.Split[i], unknownFlags)
+	}
+	for i := range out.View.Unpinned {
+		addUnknownFlagNote(&out.View.Unpinned[i], unknownFlags)
+	}
 	return out
+}
+
+func addUnknownFlagNote(m *lanes.Model, unknown map[string][]string) {
+	if names := unknown[m.ID]; len(names) > 0 {
+		m.Notes = append(m.Notes, "this build doesn't know "+strings.Join(names, ", ")+"; llama-server will refuse to start")
+	}
 }
 
 // others reports, per GPU, the VRAM used by processes llama-swap didn't
