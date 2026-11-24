@@ -22,6 +22,7 @@ type Cmd struct {
 	TensorSplit string   `json:"tensorSplit"` // -ts / --tensor-split, as written
 	Ctx         int      `json:"ctx"`         // -c / --ctx-size; 0 = llama.cpp's default
 	KV          string   `json:"kv"`          // -ctk / --cache-type-k
+	KVV         string   `json:"kvV"`         // -ctv / --cache-type-v
 	FlashAttn   string   `json:"flashAttn"`   // -fa / --flash-attn
 	MMProj      string   `json:"mmproj"`      // --mmproj / -mm
 	LlamaServer bool     `json:"llamaServer"` // binary looks like llama-server
@@ -144,6 +145,8 @@ func Parse(cmd string) Cmd {
 			c.Ctx, _ = strconv.Atoi(next())
 		case "-ctk", "--cache-type-k":
 			c.KV = next()
+		case "-ctv", "--cache-type-v":
+			c.KVV = next()
 		case "-fa", "--flash-attn":
 			// Older llama.cpp took -fa with no value.
 			c.FlashAttn = "on"

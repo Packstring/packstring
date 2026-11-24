@@ -44,10 +44,11 @@ const (
 // ModelsService is the model library: find models and builds on disk, judge
 // what fits where, and add a placement to config.yaml.
 type ModelsService struct {
-	st    *settingsStore
-	sup   *SupervisorService
-	cfg   *ConfigService
-	lanes *LanesService
+	st      *settingsStore
+	sup     *SupervisorService
+	cfg     *ConfigService
+	lanes   *LanesService
+	presets *PresetsService
 
 	mu        sync.Mutex
 	info      map[string]infoEntry // path -> cached GGUF info + default estimate
@@ -65,8 +66,8 @@ type infoEntry struct {
 	err  error
 }
 
-func NewModelsService(st *settingsStore, sup *SupervisorService, cfg *ConfigService, l *LanesService) *ModelsService {
-	return &ModelsService{st: st, sup: sup, cfg: cfg, lanes: l, info: map[string]infoEntry{},
+func NewModelsService(st *settingsStore, sup *SupervisorService, cfg *ConfigService, l *LanesService, ps *PresetsService) *ModelsService {
+	return &ModelsService{st: st, sup: sup, cfg: cfg, lanes: l, presets: ps, info: map[string]infoEntry{},
 		builds: map[string]*BackendView{}, downloads: map[string]*Download{}}
 }
 
@@ -467,7 +468,8 @@ type PlaceRequest struct {
 	KV        string `json:"kv"`        // f16 | q8_0 | q4_0
 	FlashAttn string `json:"flashAttn"` // on | off | auto
 	ExtraArgs string `json:"extraArgs"`
-	ID        string `json:"id"` // "" = derive from the file name
+	Preset    string `json:"preset"` // named preset applied after placement flags
+	ID        string `json:"id"`     // "" = derive from the file name
 	Name      string `json:"name"`
 }
 
@@ -596,6 +598,29 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 		return p
 	}
 	p.Cmd, p.Env = g.Cmd, bv.Env
+	if r.Preset != "" && m.presets != nil {
+		p.Cmd, err = m.presets.applyBeneathForm(p.Cmd, r.Preset)
+		if err != nil {
+			issue("error", err.Error())
+			return p
+		}
+	}
+	// Presets may change the resource-affecting settings that the form also
+	// exposes, so estimate from the final command rather than stale form fields.
+	effective := lanes.Parse(p.Cmd)
+	effectiveCtx, effectiveKVK, effectiveKVV, effectiveFlash := r.Ctx, r.KV, r.KV, r.FlashAttn
+	if effective.Ctx > 0 {
+		effectiveCtx = effective.Ctx
+	}
+	if effective.KV != "" {
+		effectiveKVK = effective.KV
+	}
+	if effective.KVV != "" {
+		effectiveKVV = effective.KVV
+	}
+	if effective.FlashAttn != "" {
+		effectiveFlash = effective.FlashAttn
+	}
 	if bv.FlagsChecked && len(bv.Flags) > 0 {
 		if unknown := flagcatalogue.Unknown(lanes.Split(p.Cmd), bv.Flags); len(unknown) > 0 {
 			issue("warning", fmt.Sprintf("this build doesn't know %s; llama-server will refuse to start", strings.Join(unknown, ", ")))
@@ -603,16 +628,16 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 	}
 
 	est, err := estimator.Estimate(estimator.Request{
-		Model: r.Model, MMProj: r.MMProj, Ctx: r.Ctx, KVType: r.KV,
-		FlashAttn: r.FlashAttn != "off", Split: pl.TensorSplit,
+		Model: r.Model, MMProj: r.MMProj, Ctx: effectiveCtx, KVTypeK: effectiveKVK, KVTypeV: effectiveKVV,
+		FlashAttn: effectiveFlash != "off", Split: pl.TensorSplit,
 	})
 	if err != nil {
 		issue("error", "estimate: "+err.Error())
 		return p
 	}
 	p.MaxCtx = est.MaxCtx
-	if est.MaxCtx > 0 && r.Ctx > est.MaxCtx {
-		issue("warning", fmt.Sprintf("context %d is over the model's trained %d", r.Ctx, est.MaxCtx))
+	if est.MaxCtx > 0 && effectiveCtx > est.MaxCtx {
+		issue("warning", fmt.Sprintf("context %d is over the model's trained %d", effectiveCtx, est.MaxCtx))
 	}
 
 	free := m.freeMiB()
