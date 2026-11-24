@@ -19,6 +19,8 @@
 
   let lib = $state<LibraryView | null>(null);
   let builds = $state<BackendView[]>([]);
+  let buildsLoad: Promise<void> | null = null;
+  let buildsAgain = false;
   let loading = $state(true);
   let error = $state('');
 
@@ -38,8 +40,30 @@
       loading = false;
     }
   }
-  async function loadBuilds() {
-    builds = (await ModelsService.Backends()) ?? [];
+  // One Backends() call at a time. A call made while one is running doesn't
+  // overlap it and isn't dropped either: it marks "again" and waits for that
+  // load, which then fetches once more. So a refresh after Remove or Add
+  // always sees the new list, even if a background poll was mid-flight.
+  async function loadBuilds(): Promise<void> {
+    if (buildsLoad) {
+      buildsAgain = true;
+      return buildsLoad;
+    }
+    buildsLoad = (async () => {
+      try {
+        do {
+          buildsAgain = false;
+          builds = (await ModelsService.Backends()) ?? [];
+        } while (buildsAgain);
+      } catch (e) {
+        // The poll doesn't await this, so show the error rather than leave
+        // an unhandled rejection; the next poll or refresh tries again.
+        buildError = String(e);
+      } finally {
+        buildsLoad = null;
+      }
+    })();
+    return buildsLoad;
   }
 
   // ---- official llama.cpp builds ------------------------------------------
@@ -222,10 +246,15 @@
       plan = null;
       return;
     }
+    let active = true;
     const t = setTimeout(async () => {
-      plan = await ModelsService.Plan(r);
+      const nextPlan = await ModelsService.Plan(r);
+      if (active) plan = nextPlan;
     }, 200);
-    return () => clearTimeout(t);
+    return () => {
+      active = false;
+      clearTimeout(t);
+    };
   });
 
   async function add(load: boolean) {
