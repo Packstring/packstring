@@ -31,7 +31,8 @@ func main() {
 	logSvc.onModelLine = lanesSvc.acceptLogLine
 	cfgSvc := NewConfigService(sup)
 	cfgSvc.lanes = lanesSvc
-	modelsSvc := NewModelsService(settings, sup, cfgSvc, lanesSvc)
+	presetsSvc := NewPresetsService(settings)
+	modelsSvc := NewModelsService(settings, sup, cfgSvc, lanesSvc, presetsSvc)
 	logSvc.settings = settings
 	logSvc.gpus = gpus
 	logSvc.models = modelsSvc
@@ -46,6 +47,7 @@ func main() {
 			application.NewService(gpus),
 			application.NewService(lanesSvc),
 			application.NewService(modelsSvc),
+			application.NewService(presetsSvc),
 			application.NewService(NewExploreService(modelsSvc, settings)),
 			application.NewService(uiSvc),
 			application.NewService(logSvc),

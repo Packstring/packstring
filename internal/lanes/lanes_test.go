@@ -28,9 +28,12 @@ func TestExpand(t *testing.T) {
 }
 
 func TestParse(t *testing.T) {
-	c := Parse(`C:\b\llama-server.exe --model=D:\m.gguf -dev Vulkan0,Vulkan2 -sm layer -ts 60,40 -ngl 99`)
+	c := Parse(`C:\b\llama-server.exe --model=D:\m.gguf -dev Vulkan0,Vulkan2 -sm layer -ts 60,40 -ngl 99 --cache-type-v q8_0`)
 	if !c.LlamaServer || c.Model != `D:\m.gguf` || !reflect.DeepEqual(c.Devices, []string{"Vulkan0", "Vulkan2"}) || c.SplitMode != "layer" || c.TensorSplit != "60,40" {
 		t.Errorf("Parse = %+v", c)
+	}
+	if c.KVV != "q8_0" {
+		t.Errorf("Parse cache value type = %q", c.KVV)
 	}
 	if k := Parse(`C:\k\koboldcpp.exe --model x.gguf --usecuda 0`); k.LlamaServer || k.Model != "" {
 		t.Errorf("koboldcpp parsed as llama-server: %+v", k)

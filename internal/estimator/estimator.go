@@ -19,7 +19,9 @@ type Request struct {
 	Model     string `json:"model"`
 	MMProj    string `json:"mmproj"` // vision projector, "" for none
 	Ctx       int    `json:"ctx"`
-	KVType    string `json:"kvType"` // f16 | q8_0 | q4_0 ("" = f16)
+	KVType    string `json:"kvType"`  // common K/V type ("" = f16)
+	KVTypeK   string `json:"kvTypeK"` // optional key-cache type override
+	KVTypeV   string `json:"kvTypeV"` // optional value-cache type override
 	FlashAttn bool   `json:"flashAttn"`
 	// Split is the share per GPU in percent, in --device order (e.g. 60,40).
 	// Empty or one entry means a single GPU.
@@ -128,14 +130,25 @@ func Estimate(r Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	kt, err := kvType(r.KVType)
+	kvK, kvV := r.KVTypeK, r.KVTypeV
+	if kvK == "" {
+		kvK = r.KVType
+	}
+	if kvV == "" {
+		kvV = r.KVType
+	}
+	kt, err := kvType(kvK)
+	if err != nil {
+		return Result{}, err
+	}
+	vt, err := kvType(kvV)
 	if err != nil {
 		return Result{}, err
 	}
 	opts := []gguf.GGUFRunEstimateOption{
 		gguf.WithParallelSize(1),
 		gguf.WithLLaMACppCacheKeyType(kt),
-		gguf.WithLLaMACppCacheValueType(kt),
+		gguf.WithLLaMACppCacheValueType(vt),
 	}
 	if r.Ctx > 0 {
 		opts = append(opts, gguf.WithLLaMACppContextSize(int32(r.Ctx)))

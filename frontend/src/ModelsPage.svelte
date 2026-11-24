@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Browser } from '@wailsio/runtime';
-  import { ModelsService } from '../bindings/github.com/packstring/packstring';
+  import { ConfigService, ModelsService, PresetsService } from '../bindings/github.com/packstring/packstring';
   import { guardSave } from './saveGuardState.svelte';
   import type {
     BackendView,
@@ -10,6 +10,8 @@
     PlacePlan,
     PlaceRequest,
   } from '../bindings/github.com/packstring/packstring/models';
+  import type { ModelSummary } from '../bindings/github.com/packstring/packstring/internal/configstore/models';
+  import type { Preset } from '../bindings/github.com/packstring/packstring/internal/presets/models';
   import type { GPU } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import type { Release } from '../bindings/github.com/packstring/packstring/internal/builds/models';
   import type { Download } from '../bindings/github.com/packstring/packstring/models';
@@ -29,6 +31,19 @@
   let selectedPath = $state('');
   let showHidden = $state(false);
   let showBuilds = $state(false);
+  let presets = $state<Preset[]>([]);
+  let configured = $state<ModelSummary[]>([]);
+  let showPresets = $state(false);
+  let presetName = $state('Chat');
+  let presetViewName = $state('Chat');
+  let presetDialog = $state<'save' | 'copy' | 'rename' | null>(null);
+  let presetDialogSource = $state('');
+  let presetDialogName = $state('');
+  let presetDialogDescription = $state('');
+  let presetDialogOptions = $state<Preset['options']>([]);
+  let presetDialogError = $state('');
+  let presetDialogBusy = $state(false);
+  let deletePresetName = $state('');
 
   async function loadLibrary() {
     try {
@@ -38,6 +53,22 @@
       error = String(e);
     } finally {
       loading = false;
+    }
+  }
+  async function loadPresets() {
+    try {
+      presets = (await PresetsService.List()) ?? [];
+      if (!presets.some((p) => p.name === presetName)) presetName = 'Chat';
+      if (!presets.some((p) => p.name === presetViewName)) presetViewName = 'Chat';
+    } catch (e) {
+      error = String(e);
+    }
+  }
+  async function loadConfigured() {
+    try {
+      configured = (await ConfigService.Load()).models ?? [];
+    } catch {
+      // The model library remains useful when config.yaml is not ready yet.
     }
   }
   // One Backends() call at a time. A call made while one is running doesn't
@@ -128,6 +159,8 @@
 
   onMount(() => {
     loadLibrary();
+    loadPresets();
+    loadConfigured();
     loadBuilds();
     refreshDownloads();
     // Builds are checked in the background, downloads run in the background:
@@ -165,6 +198,7 @@
       .sort((a, b) => fitRank[a.overall] - fitRank[b.overall] || a.name.localeCompare(b.name));
   });
   const selected = $derived(lib?.models?.find((m) => m.path === selectedPath) ?? null);
+  const viewedPreset = $derived(presets.find((p) => p.name === presetViewName) ?? null);
 
   // ---- load form ----------------------------------------------------------
   let selGPUs: number[] = $state([]);
@@ -173,6 +207,19 @@
   let ctx = $state(8192);
   let kv = $state('f16');
   let flashAttn = $state('on');
+
+  // Picking a preset fills the form's own fields, so the form shows what will
+  // be written; the backend then applies only the preset's other options.
+  function presetPicked() {
+    const opts = presets.find((p) => p.name === presetName)?.options ?? [];
+    const val = (f: string) => opts.find((o) => o.flag === f && o.hasValue)?.value;
+    const c = Number(val('--ctx-size'));
+    if (c > 0) ctx = selected?.maxCtx ? Math.min(c, selected.maxCtx) : c;
+    const k = val('--cache-type-k');
+    if (k) kv = k;
+    const fa = val('--flash-attn');
+    if (fa) flashAttn = fa;
+  }
   let vision = $state(true);
   let extraArgs = $state('--jinja');
   let id = $state('');
@@ -197,6 +244,7 @@
     }
     if (selGPUs.length === 2) share = defaultShare();
     backend = '';
+    presetName = 'Chat';
   }
 
   function defaultShare() {
@@ -237,6 +285,7 @@
           extraArgs,
           id,
           name,
+          preset: presetName,
         }
       : null,
   );
@@ -269,6 +318,7 @@
       if (r.saved) {
         result = load ? `Added ${r.id}; loading it now.` : `Added ${r.id} to llama-swap.`;
         await loadLibrary();
+        await loadConfigured();
         onAdded?.(r.id);
       } else {
         result = r.error || 'Not saved';
@@ -293,6 +343,79 @@
     if (await ModelsService.AddBackend()) await loadBuilds();
   }
 
+  async function saveAsPreset(model: ModelSummary) {
+    try {
+      const p = await PresetsService.FromCommand(model.cmd);
+      presetDialog = 'save';
+      presetDialogSource = '';
+      presetDialogName = `${model.name || model.id} settings`;
+      presetDialogDescription = `Settings from ${model.id}`;
+      presetDialogOptions = p.options ?? [];
+      presetDialogError = '';
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  function copyPreset(p: Preset) {
+    presetDialog = 'copy';
+    presetDialogSource = p.name;
+    presetDialogName = `${p.name} copy`;
+    presetDialogDescription = p.description;
+    presetDialogOptions = p.options ?? [];
+    presetDialogError = '';
+  }
+
+  function renamePreset(p: Preset) {
+    presetDialog = 'rename';
+    presetDialogSource = p.name;
+    presetDialogName = p.name;
+    presetDialogDescription = p.description;
+    presetDialogOptions = p.options ?? [];
+    presetDialogError = '';
+  }
+
+  async function finishPresetDialog() {
+    const name = presetDialogName.trim();
+    if (!name) {
+      presetDialogError = 'Enter a preset name.';
+      return;
+    }
+    presetDialogBusy = true;
+    presetDialogError = '';
+    try {
+      if (presetDialog === 'rename') {
+        await PresetsService.Rename(presetDialogSource, name);
+      } else {
+        await PresetsService.Save({ name, description: presetDialogDescription.trim(), options: presetDialogOptions, builtIn: false });
+      }
+      presetDialog = null;
+      await loadPresets();
+      presetViewName = name;
+    } catch (e) {
+      presetDialogError = String(e);
+    } finally {
+      presetDialogBusy = false;
+    }
+  }
+
+  async function deletePreset(name: string) {
+    if (deletePresetName !== name) {
+      deletePresetName = name;
+      return;
+    }
+    presetDialogBusy = true;
+    try {
+      await PresetsService.Delete(name);
+      deletePresetName = '';
+      await loadPresets();
+    } catch (e) {
+      error = String(e);
+    } finally {
+      presetDialogBusy = false;
+    }
+  }
+
   const barPct = (need: number, total: number) => Math.min(100, (need / Math.max(total, 1)) * 100);
 </script>
 
@@ -305,6 +428,58 @@
       <button onclick={addFolder}>Add folder…</button>
     </div>
   </div>
+
+  <section class="preset-box">
+    <div class="row between wrap">
+      <div>
+        <h3>Presets</h3>
+        <span class="muted small">Reusable llama-server settings for different kinds of work.</span>
+      </div>
+      <button onclick={() => (showPresets = !showPresets)}>{showPresets ? 'Hide presets' : 'Manage presets'}</button>
+    </div>
+    {#if showPresets}
+      <div class="preset-layout">
+        <div class="preset-list">
+          {#each presets as p (p.name)}
+            <button class="preset-item" class:sel={p.name === presetViewName} onclick={() => { presetViewName = p.name; deletePresetName = ''; }}>
+              <span class="row between"><strong>{p.name}</strong>{#if p.builtIn}<span class="muted small">built-in</span>{/if}</span>
+              <span class="muted small ellipsis">{p.description}</span>
+            </button>
+          {/each}
+        </div>
+        {#if viewedPreset}
+          <div class="preset-detail">
+            <div class="row between wrap">
+              <div><h3>{viewedPreset.name}</h3><p class="muted small">{viewedPreset.description}</p></div>
+              <div class="row">
+                <button onclick={() => copyPreset(viewedPreset!)}>Copy…</button>
+                {#if !viewedPreset.builtIn}
+                  <button onclick={() => renamePreset(viewedPreset!)}>Rename…</button>
+                  <button class="danger" disabled={presetDialogBusy} onclick={() => deletePreset(viewedPreset!.name)}>{deletePresetName === viewedPreset.name ? 'Delete?' : 'Delete'}</button>
+                {/if}
+              </div>
+            </div>
+            <div class="option-list">
+              {#each viewedPreset.options ?? [] as option}
+                <code>{option.flag}{option.hasValue ? ` ${option.value}` : ''}</code>
+              {:else}<span class="muted small">No preset options.</span>{/each}
+            </div>
+          </div>
+        {/if}
+      </div>
+      {#if configured.length}
+        <div class="configured-presets">
+          <span class="lbl">Configured models</span>
+          {#each configured as model (model.id)}
+            <div class="row between wrap configured-row">
+              <span><strong>{model.id}</strong>{#if model.name} <span class="muted small">{model.name}</span>{/if}</span>
+              <button class="link" onclick={() => saveAsPreset(model)}>Save as preset…</button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    {/if}
+  </section>
 
   <div class="dirs small">
     {#each lib?.dirs ?? [] as d (d.path)}
@@ -368,6 +543,12 @@
       {:else}
         <h3 class="ellipsis" title={selected.path}>{selected.name}</h3>
         <p class="muted small ellipsis" title={selected.path}>{selected.path}</p>
+        {#each selected.inConfig ?? [] as modelID}
+          {@const configuredModel = configured.find((m) => m.id === modelID)}
+          {#if configuredModel}
+            <button class="link" onclick={() => saveAsPreset(configuredModel)}>Save {modelID}'s settings as preset…</button>
+          {/if}
+        {/each}
 
         <div class="field">
           <span class="lbl">Load on</span>
@@ -401,6 +582,12 @@
         </label>
 
         <div class="grid2">
+          <label class="field wide">
+            <span class="lbl">Preset</span>
+            <select bind:value={presetName} onchange={presetPicked}>
+              {#each presets as p (p.name)}<option value={p.name}>{p.name}{p.builtIn ? ' · built-in' : ''}</option>{/each}
+            </select>
+          </label>
           <label class="field">
             <span class="lbl">Context: {ctx.toLocaleString()} tokens{selected.maxCtx ? ` (max ${selected.maxCtx.toLocaleString()})` : ''}</span>
             <input type="range" min="2048" max={selected.maxCtx || 131072} step="1024" bind:value={ctx} />
@@ -465,6 +652,26 @@
       {/if}
     </div>
   </div>
+
+  {#if presetDialog}
+    <div class="backdrop" role="presentation">
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="preset-dialog-title">
+        <h2 id="preset-dialog-title">{presetDialog === 'rename' ? 'Rename preset' : presetDialog === 'copy' ? 'Copy preset' : 'Save as preset'}</h2>
+        <label class="field"><span class="lbl">Name</span><input bind:value={presetDialogName} /></label>
+        {#if presetDialog !== 'rename'}
+          <label class="field"><span class="lbl">Short description</span><input bind:value={presetDialogDescription} /></label>
+          <div class="option-list">
+            {#each presetDialogOptions as option}<code>{option.flag}{option.hasValue ? ` ${option.value}` : ''}</code>{/each}
+          </div>
+        {/if}
+        {#if presetDialogError}<p class="err">{presetDialogError}</p>{/if}
+        <div class="buttons">
+          <button class="primary" disabled={presetDialogBusy} onclick={finishPresetDialog}>{presetDialog === 'rename' ? 'Rename' : 'Save'}</button>
+          <button disabled={presetDialogBusy} onclick={() => (presetDialog = null)}>Cancel</button>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   <button class="link" onclick={() => (showBuilds ? (showBuilds = false) : openBuilds())}>llama-server builds ({builds.length}) {showBuilds ? '▴' : '▾'}</button>
   {#if showBuilds}
@@ -551,6 +758,26 @@
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.link { border: none; background: none; padding: 0; color: var(--accent); text-align: left; }
   .search { width: 220px; }
+
+  .preset-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 10px; }
+  .preset-layout { display: grid; grid-template-columns: minmax(180px, 1fr) 2fr; gap: 10px; }
+  @media (max-width: 700px) { .preset-layout { grid-template-columns: 1fr; } }
+  .preset-list, .preset-detail { border: 1px solid var(--border); border-radius: 7px; min-width: 0; }
+  .preset-list { overflow: hidden auto; max-height: 220px; background: var(--bg); }
+  .preset-item { display: grid; gap: 2px; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--border); border-radius: 0; background: none; }
+  .preset-item.sel { background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+  .preset-item .row { min-width: 0; }
+  .preset-detail { padding: 10px; display: grid; gap: 10px; align-content: start; }
+  .preset-detail h3 { margin: 0; }
+  .option-list { display: flex; flex-wrap: wrap; gap: 5px; }
+  .option-list code { border: 1px solid var(--border); border-radius: 5px; padding: 3px 6px; background: var(--code-bg); }
+  .configured-presets { display: grid; gap: 5px; }
+  .configured-row { border-top: 1px solid var(--border); padding-top: 5px; }
+  .danger { color: var(--err); }
+  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 50; padding: 16px; }
+  .dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; width: min(520px, 100%); display: grid; gap: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.25); }
+  .dialog h2 { font-size: 16px; margin: 0; }
+  .buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
 
   .dirs { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 4px 2px 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
