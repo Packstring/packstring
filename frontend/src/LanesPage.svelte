@@ -250,6 +250,7 @@
     <div class="lanes" style="--n:{Math.max(1, view.lanes?.length ?? 1)}">
       {#each view.lanes ?? [] as l (l.gpu.luid)}
         {@const s = samples[l.gpu.index]}
+        {@const otherMiB = (l.others ?? []).reduce((n, o) => n + o.usedMiB, 0)}
         <div
           class="lane"
           class:drop={dropTarget === l.gpu.index}
@@ -274,6 +275,11 @@
                 · {#each l.devices as d, i}{i ? ', ' : ''}<code title={d.description}>{d.name}</code>{#if !d.sure}<span class="warn" title="Matched by order: identical cards">?</span>{/if}{/each}
               {/if}
             </div>
+            {#if l.otherWarn}
+              <p class="warn small capacity-warning">
+                Other apps are using {gib(otherMiB)} GiB on this card: only {gib(l.realFreeMiB)} GiB is really free for models, but the pool lets llama-swap plan {gib(l.poolMiB)} GiB. Loads may fail or spill into system RAM.
+              </p>
+            {/if}
             {#if l.others?.length}
               <ul class="others" aria-label="VRAM used outside llama-swap">
                 {#each l.others as o}

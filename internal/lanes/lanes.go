@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/packstring/packstring/internal/capacity"
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/gpu"
@@ -29,10 +30,14 @@ type Model struct {
 
 // Lane is one GPU and the models pinned to it.
 type Lane struct {
-	GPU     gpu.GPU          `json:"gpu"`
-	Devices []devices.Mapped `json:"devices"` // llama.cpp names for this GPU, across the builds in use
-	Models  []Model          `json:"models"`
-	Others  []Other          `json:"others"` // VRAM used by other apps (LM Studio, the desktop...)
+	GPU         gpu.GPU          `json:"gpu"`
+	Devices     []devices.Mapped `json:"devices"` // llama.cpp names for this GPU, across the builds in use
+	Models      []Model          `json:"models"`
+	Others      []Other          `json:"others"` // VRAM used by other apps (LM Studio, the desktop...)
+	PoolMiB     int              `json:"poolMiB"`
+	PlannedMiB  int              `json:"plannedMiB"`
+	RealFreeMiB int              `json:"realFreeMiB"` // what models can have while other apps keep their VRAM
+	OtherWarn   bool             `json:"otherWarn"`   // the pool lets llama-swap plan more than that
 }
 
 // View is the whole lanes screen.
@@ -55,15 +60,29 @@ type Input struct {
 	Running      map[string]string // model id -> llama-swap state
 	FileMiB      func(path string) int
 	Others       map[int][]Other // gpu index -> other apps' VRAM (see Others)
+	Pools        map[string]int   // pool name -> MiB; missing pools use the default
 }
 
 // Build sorts the models into lanes.
 func Build(in Input) View {
 	var v View
 	laneOf := map[int]int{} // gpu index -> position in v.Lanes
+	planned := PlannedMiB(in.Models, in.GPUs)
 	addLane := func(g gpu.GPU) {
 		laneOf[g.Index] = len(v.Lanes)
-		v.Lanes = append(v.Lanes, Lane{GPU: g, Others: in.Others[g.Index]})
+		pool := in.Pools[PoolName(in.GPUs, g)]
+		if pool <= 0 {
+			pool = g.TotalMiB - capacity.HeadroomMiB
+		}
+		var other int
+		for _, o := range in.Others[g.Index] {
+			other += o.UsedMiB
+		}
+		v.Lanes = append(v.Lanes, Lane{
+			GPU: g, Others: in.Others[g.Index], PoolMiB: pool, PlannedMiB: planned[g.Index],
+			RealFreeMiB: capacity.ForModels(g.TotalMiB, other),
+			OtherWarn:   capacity.PoolOverstated(g.TotalMiB, pool, other, planned[g.Index]),
+		})
 	}
 	for _, g := range in.GPUs {
 		if !g.Integrated {
@@ -126,6 +145,19 @@ func Build(in Input) View {
 		}
 	}
 	return v
+}
+
+// PlannedMiB sums the capacity reservations for each GPU's pool. A split
+// model contributes to every pool it names, as it can occupy both cards.
+func PlannedMiB(models []configstore.ModelSummary, all []gpu.GPU) map[int]int {
+	out := map[int]int{}
+	for _, g := range all {
+		pool := PoolName(all, g)
+		for _, m := range models {
+			out[g.Index] += m.Capacities[pool]
+		}
+	}
+	return out
 }
 
 // resolve fills m.GPUs and m.Backend from the model's --device list.
