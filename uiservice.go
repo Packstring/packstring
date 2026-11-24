@@ -13,7 +13,7 @@ const (
 	zoomStep = 0.1
 )
 
-// UIService holds window-level preferences, currently the text size.
+// UIService holds window-level preferences, including the text size and README images.
 // It uses WebView2's own zoom (like browser zoom), so everything scales
 // together, the Monaco editor included.
 type UIService struct {
@@ -51,4 +51,16 @@ func (u *UIService) ZoomBy(steps int) (float64, error) {
 		return u.SetZoom(1)
 	}
 	return u.SetZoom(u.Zoom() + float64(steps)*zoomStep)
+}
+
+// ReadmeImages reports whether README images should be loaded.
+func (u *UIService) ReadmeImages() bool { return !u.st.get().HideReadmeImages }
+
+// SetReadmeImages saves whether README images should be loaded; it returns the value used.
+func (u *UIService) SetReadmeImages(load bool) (bool, error) {
+	if u.ReadmeImages() == load {
+		return load, nil
+	}
+	_, err := u.st.update(func(set *Settings) { set.HideReadmeImages = !load })
+	return load, err
 }

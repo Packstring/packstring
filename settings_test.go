@@ -42,3 +42,9 @@ func TestSettingsConcurrentUpdates(t *testing.T) {
 		t.Errorf("on disk: %d folders", len(again.get().ModelDirs))
 	}
 }
+
+func TestDefaultSettingsLoadReadmeImages(t *testing.T) {
+	if defaultSettings().HideReadmeImages {
+		t.Fatal("default settings should load README images")
+	}
+}
