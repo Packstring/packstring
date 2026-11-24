@@ -17,3 +17,4 @@ func (Windows) Sample() ([]Sample, error) {
 func (Windows) Processes() ([]ProcessUsage, error) {
 	return nil, errors.New("windows provider not supported on this OS")
 }
+func (Windows) Close() error { return nil }

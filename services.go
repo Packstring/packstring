@@ -19,3 +19,11 @@ func (s *GPUService) List() ([]gpu.GPU, error) { return s.p().List() }
 
 // Sample returns current VRAM usage per GPU.
 func (s *GPUService) Sample() ([]gpu.Sample, error) { return s.p().Sample() }
+
+// ServiceShutdown releases the Windows provider's persistent counter handles.
+func (s *GPUService) ServiceShutdown() error {
+	if c, ok := s.p().(interface{ Close() error }); ok {
+		return c.Close()
+	}
+	return nil
+}
