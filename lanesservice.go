@@ -169,6 +169,14 @@ type loadInfo struct {
 // loadInfo returns only active, non-failed attempts; ready and stopped cards
 // should not retain an old progress line.
 func (s *LanesService) loadInfo(state map[string]string) map[string]loadInfo {
+	// Drop trackers for loads that are over. The Load goroutine leaves its
+	// tracker in place: /running can still say "starting" for a poll after
+	// /health returns, and the bar shouldn't jump back to the first step.
+	for id := range s.stages {
+		if state[id] != "starting" && !s.loading[id] {
+			delete(s.stages, id)
+		}
+	}
 	out := map[string]loadInfo{}
 	for id, st := range state {
 		if st != "starting" || s.loadErr[id] != "" {
@@ -532,7 +540,6 @@ func (s *LanesService) Load(id string) error {
 		if err != nil {
 			s.loadErr[id] = err.Error()
 		}
-		delete(s.stages, id)
 		s.mu.Unlock()
 		if err != nil {
 			logEvent(id, logstore.Error, "Loading %s failed after %s: %v", id, time.Since(start).Round(time.Second), err)

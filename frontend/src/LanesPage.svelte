@@ -139,7 +139,8 @@
   };
   const elapsed = (m: Model) => {
     const started = Date.parse(m.loadStartedAt || '');
-    if (!Number.isFinite(started)) return '0s';
+    // Go's zero time ("0001-01-01T00:00:00Z") parses to a large negative number.
+    if (!Number.isFinite(started) || started <= 0) return '0s';
     return `${Math.max(0, Math.floor((now - started) / 1000))}s`;
   };
   const total = $derived(
@@ -184,7 +185,7 @@
           <span class="muted">{elapsed(m)}</span>
         </div>
         <div class="load-steps" aria-hidden="true">
-          {#each loadStages as _, i}<span class:done={i <= current} class:current={i === current}></span>{/each}
+          {#each loadStages as _, i}<span class:done={i < current} class:current={i === current}></span>{/each}
         </div>
       </div>
     {/if}
