@@ -60,7 +60,7 @@
     validateTimer = setTimeout(async () => {
       const text = model?.getValue() ?? '';
       const [nextProblems, nextModels] = await Promise.all([
-        ConfigService.Validate(text),
+        ConfigService.Validate(text).catch(() => problems), // keep what's shown if the call fails
         ConfigService.Models(text).catch(() => models),
       ]);
       if (sequence !== validateSequence) return;

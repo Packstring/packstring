@@ -55,6 +55,10 @@
           buildsAgain = false;
           builds = (await ModelsService.Backends()) ?? [];
         } while (buildsAgain);
+      } catch (e) {
+        // The poll doesn't await this, so show the error rather than leave
+        // an unhandled rejection; the next poll or refresh tries again.
+        buildError = String(e);
       } finally {
         buildsLoad = null;
       }
