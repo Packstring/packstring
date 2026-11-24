@@ -68,17 +68,11 @@ export function renderReadme(markdown: string, id: string, loadImages: boolean):
   const template = document.createElement('template');
   template.innerHTML = clean;
 
-  if (!loadImages) {
-    // These can fetch independently of an img src. Markdown cards do not need them.
-    for (const element of template.content.querySelectorAll<HTMLElement>('*')) {
-      element.removeAttribute('srcset');
-      element.removeAttribute('background');
-    }
-  }
+  // srcset and background are already stripped by FORBID_ATTR above.
   for (const img of Array.from(template.content.querySelectorAll<HTMLImageElement>('img'))) {
     const replacement = processImage(img, id, loadImages);
-    if (replacement) img.replaceWith(replacement);
-    else img.remove();
+    if (!replacement) img.remove();
+    else if (replacement !== img) img.replaceWith(replacement);
   }
   for (const anchor of template.content.querySelectorAll('a')) {
     const href = resolve(anchor.getAttribute('href') ?? '', id, 'link');
