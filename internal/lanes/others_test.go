@@ -43,7 +43,7 @@ func TestOthers(t *testing.T) {
 	if g := got[1]; g.App != "llama-server" || g.Model != "small.gguf" {
 		t.Errorf("plain llama-server entry = %+v", g)
 	}
-	if g := got[2]; g.App != "Desktop and other apps" || g.UsedMiB != 632+760+413+50 || g.Detail != "dwm, chrome, exited process" {
+	if g := got[2]; g.App != "Other apps" || g.UsedMiB != 632+760+413+50 || g.Detail != "dwm, chrome, exited process" {
 		t.Errorf("desktop entry = %+v", g)
 	}
 }

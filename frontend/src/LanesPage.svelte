@@ -87,6 +87,28 @@
     }
   }
 
+  // ---- removing a model from config.yaml ----------------------------------
+  let confirmRemove = $state<string | null>(null);
+  let removing = $state<string | null>(null);
+
+  async function remove(m: Model) {
+    confirmRemove = null;
+    if (!(await guardSave(`Removing ${m.name || m.id}`))) return;
+    removing = m.id;
+    moveNote = '';
+    actionError = '';
+    try {
+      const r = await ModelsService.Remove(m.id);
+      if (r.removed) moveNote = `Removed ${m.name || m.id}. Its file is still on disk; Config → History can undo this.`;
+      else actionError = `${m.id}: ${r.error}`;
+      await refresh();
+    } catch (e) {
+      actionError = `${m.id}: ${e}`;
+    } finally {
+      removing = null;
+    }
+  }
+
   function onDragStart(e: DragEvent, m: Model) {
     if (!e.dataTransfer || !movable(m)) return;
     e.dataTransfer.setData(DRAG_TYPE, m.id);
@@ -230,7 +252,27 @@
           {/each}
         </select>
       {/if}
+      <button
+        class="remove"
+        class:pushed={!movable(m)}
+        disabled={moving !== null || removing !== null}
+        aria-label="Remove {m.id} from the config"
+        title="Remove from llama-swap's config"
+        onclick={() => (confirmRemove = confirmRemove === m.id ? null : m.id)}
+      >{removing === m.id ? 'Removing…' : 'Remove'}</button>
     </div>
+    {#if confirmRemove === m.id}
+      <div class="confirm" role="alertdialog" aria-label="Confirm removing {m.id}">
+        <p class="small">
+          Remove <strong>{m.name || m.id}</strong> from llama-swap's config?{loaded(m) ? ' It will be unloaded.' : ''}
+          The model file stays on disk, and Config → History can undo this.
+        </p>
+        <div class="row">
+          <button class="danger" onclick={() => remove(m)}>Remove</button>
+          <button onclick={() => (confirmRemove = null)}>Cancel</button>
+        </div>
+      </div>
+    {/if}
   </div>
 {/snippet}
 
@@ -284,9 +326,9 @@
             {#if l.others?.length}
               <ul class="others" aria-label="VRAM used outside llama-swap">
                 {#each l.others as o}
-                  <li class:app={o.model || o.app !== 'Desktop and other apps'} title={`PID ${(o.pids ?? []).join(', ')}${o.detail ? ' · ' + o.detail : ''}`}>
+                  <li class:app={o.model || o.app !== 'Other apps'} title={`${o.detail ? o.detail + ' · ' : ''}PID ${(o.pids ?? []).join(', ')}`}>
                     <span class="who">
-                      {o.app}{#if o.model}{' '}<span class="muted">· {o.model}</span>{:else if o.detail && o.app === 'Desktop and other apps'}{' '}<span class="muted">({o.detail})</span>{/if}
+                      {o.app}{#if o.model}{' '}<span class="muted">· {o.model}</span>{/if}
                     </span>
                     <span class="mib">{gib(o.usedMiB)} GiB</span>
                   </li>
@@ -357,8 +399,11 @@
   p { margin: 0; }
 
   .lanes { display: grid; grid-template-columns: repeat(var(--n), minmax(240px, 1fr)); gap: 12px; overflow-x: auto; }
-  .lane { min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 8px; align-content: start; background: var(--bg); }
-  .lane-head { display: grid; gap: 6px; padding-bottom: 4px; }
+  /* minmax(0, 1fr): the column fits the lane instead of growing to the widest
+     unbreakable content (a long model name), which pushed everything past the edge. */
+  .lane { min-width: 0; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 8px; align-content: start; background: var(--bg); }
+  .lane-head { display: grid; gap: 6px; padding-bottom: 4px; min-width: 0; }
+  .capacity-warning { overflow-wrap: anywhere; }
   .empty { padding: 12px 0; text-align: center; }
   .others { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
   .others li { display: flex; justify-content: space-between; gap: 8px; }
@@ -372,17 +417,22 @@
   .bar { height: 8px; border-radius: 4px; background: var(--code-bg); overflow: hidden; }
   .fill { height: 100%; background: var(--accent); transition: width 0.4s; }
 
-  .card { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--panel); display: grid; gap: 6px; }
+  .card { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--panel); display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
   .card.draggable { cursor: grab; }
   .card.dragging { opacity: 0.4; }
   .card.moving { opacity: 0.6; pointer-events: none; }
   .grip { color: var(--muted); margin-right: 6px; font-weight: 400; }
   .lane.can-drop { outline: 2px dashed var(--border); outline-offset: -2px; }
   .lane.drop { outline: 2px dashed var(--accent); outline-offset: -2px; background: var(--panel); }
-  select.move { padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--muted); font-size: 12px; margin-left: auto; }
+  button.remove { color: var(--muted); }
+  button.remove.pushed { margin-left: auto; }
+  button.danger { color: var(--err); border-color: var(--err); }
+  .confirm { border: 1px solid var(--err); border-radius: 6px; padding: 8px; display: grid; gap: 6px; }
+  .confirm strong { white-space: normal; }
+  select.move { min-width: 0; max-width: 60%; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--muted); font-size: 12px; margin-left: auto; }
   .ok { color: var(--ok); margin: 0; }
   .card.on { border-color: var(--ok); }
-  .card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .meta { display: flex; flex-wrap: wrap; gap: 4px 10px; }
   .note { font-size: 12px; color: var(--warn); }
   .state { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
