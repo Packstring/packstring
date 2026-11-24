@@ -42,3 +42,21 @@ func TestRoundTrip(t *testing.T) {
 		t.Error("still there after Delete")
 	}
 }
+
+func TestRenameTempRemovesOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	tmp := filepath.Join(dir, "secret.tmp")
+	dest := filepath.Join(dir, "secret")
+	if err := os.WriteFile(tmp, []byte("encrypted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := renameTemp(tmp, dest); err == nil {
+		t.Fatal("rename unexpectedly succeeded")
+	}
+	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("temporary file still exists: %v", err)
+	}
+}

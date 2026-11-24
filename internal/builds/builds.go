@@ -401,10 +401,18 @@ func buildNum(exe string) int {
 // Remove deletes an installed build. It only touches folders directly
 // under root.
 func Remove(root, exe string) error {
-	dir := filepath.Dir(exe)
-	absRoot, _ := filepath.Abs(root)
-	absDir, _ := filepath.Abs(dir)
-	if filepath.Dir(absDir) != absRoot {
+	if !filepath.IsAbs(exe) {
+		return errors.New("not a build Packstring installed")
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	absDir, err := filepath.Abs(filepath.Dir(exe))
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(filepath.Dir(filepath.Clean(absDir)), filepath.Clean(absRoot)) {
 		return errors.New("not a build Packstring installed")
 	}
 	return os.RemoveAll(absDir)

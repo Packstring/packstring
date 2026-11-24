@@ -224,14 +224,22 @@ func (e *ExploreService) inLibrary(id string, q hf.Quant, folders []ModelDir) st
 	for _, d := range folders {
 		ok := true
 		for _, f := range q.Files {
-			st, err := os.Stat(hf.LocalPath(d.Path, id, f))
+			p, err := hf.LocalPath(d.Path, id, f)
+			if err != nil {
+				ok = false
+				break
+			}
+			st, err := os.Stat(p)
 			if err != nil || st.Size() != f.Size {
 				ok = false
 				break
 			}
 		}
 		if ok {
-			return hf.LocalPath(d.Path, id, q.Files[0])
+			p, err := hf.LocalPath(d.Path, id, q.Files[0])
+			if err == nil {
+				return p
+			}
 		}
 	}
 	return ""
@@ -287,6 +295,13 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 	if withVision && len(d.MMProj) > 0 {
 		files = append(files, d.MMProj[0])
 	}
+	dests := make([]string, len(files))
+	for i, f := range files {
+		var err error
+		if dests[i], err = hf.LocalPath(folder, id, f); err != nil {
+			return err
+		}
+	}
 	key := id + "|" + q.ID
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &ModelDownload{Key: key, Repo: id, Quant: q.ID, Label: q.Label, Folder: folder, State: "running", cancel: cancel}
@@ -305,8 +320,8 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 	go func() {
 		defer cancel()
 		var before int64
-		for _, f := range files {
-			dest := hf.LocalPath(folder, id, f)
+		for i, f := range files {
+			dest := dests[i]
 			e.mu.Lock()
 			job.File = filepath.Base(dest)
 			e.mu.Unlock()
@@ -330,7 +345,7 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 		}
 		e.mu.Lock()
 		job.State, job.Done, job.File = "done", job.Total, ""
-		job.Path = hf.LocalPath(folder, id, q.Files[0])
+		job.Path = dests[0]
 		e.mu.Unlock()
 	}()
 	return nil

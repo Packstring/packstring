@@ -41,6 +41,12 @@ func TestRetarget(t *testing.T) {
 			want: "llama-server --device CUDA0 --port ${PORT} -m m.gguf",
 		},
 		{
+			name: "split flag directly after binary keeps added device",
+			raw:  "llama-server.exe -ts 60,40 -m x.gguf",
+			dev:  "CUDA0",
+			want: "llama-server.exe --device CUDA0 -m x.gguf",
+		},
+		{
 			name: "device from a macro is refused",
 			raw:  "x -m m.gguf --device ${gpu}",
 			dev:  "CUDA0",
