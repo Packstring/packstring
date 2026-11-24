@@ -31,13 +31,20 @@ func (r *ring) reset() {
 func (r *ring) last(n int) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var all []string
+	if len(r.lines) == 0 { // a zero-size ring holds nothing (and % 0 would panic)
+		return nil
+	}
+	count := r.next
 	if r.full {
-		all = append(all, r.lines[r.next:]...)
+		count = len(r.lines)
 	}
-	all = append(all, r.lines[:r.next]...)
-	if n > 0 && n < len(all) {
-		all = all[len(all)-n:]
+	if n <= 0 || n > count {
+		n = count
 	}
-	return all
+	out := make([]string, n)
+	start := (r.next - n + len(r.lines)) % len(r.lines)
+	for i := range out {
+		out[i] = r.lines[(start+i)%len(r.lines)]
+	}
+	return out
 }

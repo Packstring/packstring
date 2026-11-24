@@ -93,6 +93,9 @@ func TestBuild(t *testing.T) {
 	if len(v.Lanes[0].Devices) != 1 || v.Lanes[0].Devices[0].Name != "Vulkan2" {
 		t.Errorf("4070 lane devices = %+v", v.Lanes[0].Devices)
 	}
+	if len(v.Lanes[2].Devices) != 1 || v.Lanes[2].Devices[0].Name != "Vulkan1" {
+		t.Errorf("iGPU lane devices = %+v", v.Lanes[2].Devices)
+	}
 	if len(v.Split) != 1 || v.Split[0].ID != "big" || !reflect.DeepEqual(v.Split[0].GPUs, []int{1, 0}) {
 		t.Errorf("split = %+v", v.Split)
 	}

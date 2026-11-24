@@ -231,6 +231,9 @@ func Install(ctx context.Context, client *http.Client, root, tag string, f Flavo
 		if err != nil {
 			return "", err
 		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		done += n
 		if progress != nil {
 			progress(done, total, "unpacking "+a.Name)
@@ -238,19 +241,109 @@ func Install(ctx context.Context, client *http.Client, root, tag string, f Flavo
 		if err := unzip(zipPath, unpacked); err != nil {
 			return "", fmt.Errorf("%s: %w", a.Name, err)
 		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		os.Remove(zipPath)
 	}
 	exe := findExe(unpacked)
 	if exe == "" {
 		return "", errors.New("the download has no llama-server.exe")
 	}
-	// Flatten: the release zips are flat today, but if one ever has a top
-	// folder, install that folder.
+	// Merge every asset into the executable's folder. The release zips are flat
+	// today, but if the main zip ever has a top folder, runtime DLLs from a
+	// second zip would otherwise be left at the unpack root.
 	src := filepath.Dir(exe)
+	if err := mergeFiles(unpacked, src); err != nil {
+		return "", err
+	}
+	if err := removeIncomplete(root, final); err != nil {
+		return "", err
+	}
 	if err := os.Rename(src, final); err != nil {
 		return "", err
 	}
 	return filepath.Join(final, "llama-server.exe"), nil
+}
+
+// mergeFiles moves what sits at the unpack root (from) beside the folder that
+// holds llama-server.exe (to, somewhere below from): top-level files and
+// folders move as they are, keeping any structure. The build's own files win
+// a name clash: the clashing extra is left out rather than overwriting
+// (os.Rename replaces silently on Windows).
+func mergeFiles(from, to string) error {
+	if from == to {
+		return nil
+	}
+	rel, err := filepath.Rel(from, to)
+	if err != nil || !inside(rel) {
+		return fmt.Errorf("build folder %s is not inside %s", to, from)
+	}
+	// The top-level entry that leads to the build folder stays where it is.
+	leading := strings.Split(rel, string(filepath.Separator))[0]
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() == leading {
+			continue
+		}
+		dst := filepath.Join(to, entry.Name())
+		if _, err := os.Lstat(dst); err == nil {
+			continue // the build already has this name: keep the build's
+		}
+		if err := os.Rename(filepath.Join(from, entry.Name()), dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// inside reports whether a filepath.Rel result points below its base: not the
+// base itself and not out of it. A name that merely starts with ".." (a folder
+// called "..build") is still inside.
+func inside(rel string) bool {
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// incompleteDir returns the absolute final folder if it lies strictly inside
+// root, so removeIncomplete may consider deleting it. Kept apart from the
+// deletion so the path checks can be tested without deleting anything.
+func incompleteDir(root, final string) (string, bool) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", false
+	}
+	absFinal, err := filepath.Abs(final)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(absRoot, absFinal)
+	if err != nil || !inside(rel) {
+		return "", false
+	}
+	return absFinal, true
+}
+
+// removeIncomplete deletes a final folder left by an earlier failed install
+// (inside root, but with no llama-server.exe), so the new one can take its place.
+func removeIncomplete(root, final string) error {
+	final, ok := incompleteDir(root, final)
+	if !ok {
+		return nil
+	}
+	st, err := os.Stat(final)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !st.IsDir() || fileExists(filepath.Join(final, "llama-server.exe")) {
+		return nil
+	}
+	return os.RemoveAll(final)
 }
 
 func download(ctx context.Context, client *http.Client, a Asset, to string, onProgress func(int64)) (int64, error) {

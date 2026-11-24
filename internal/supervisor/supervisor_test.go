@@ -318,14 +318,36 @@ func TestBaseURL(t *testing.T) {
 }
 
 func TestRing(t *testing.T) {
+	before := newRing(5)
+	for _, s := range []string{"a", "b", "c"} {
+		before.add(s)
+	}
+	for _, tc := range []struct {
+		n    int
+		want string
+	}{
+		{2, "bc"}, {3, "abc"}, {4, "abc"},
+	} {
+		if got := strings.Join(before.last(tc.n), ""); got != tc.want {
+			t.Errorf("before wrap last(%d) = %q, want %q", tc.n, got, tc.want)
+		}
+	}
+
 	r := newRing(3)
 	for _, s := range []string{"a", "b", "c", "d"} {
 		r.add(s)
 	}
+	for _, tc := range []struct {
+		n    int
+		want string
+	}{
+		{2, "cd"}, {3, "bcd"}, {4, "bcd"},
+	} {
+		if got := strings.Join(r.last(tc.n), ""); got != tc.want {
+			t.Errorf("after wrap last(%d) = %q, want %q", tc.n, got, tc.want)
+		}
+	}
 	if got := strings.Join(r.last(0), ""); got != "bcd" {
 		t.Errorf("last(0) = %q", got)
-	}
-	if got := strings.Join(r.last(2), ""); got != "cd" {
-		t.Errorf("last(2) = %q", got)
 	}
 }

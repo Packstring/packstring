@@ -119,7 +119,7 @@ func SetValue(src string, path []string, value any) (string, error) {
 	block := val.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0
 	if block {
 		end := blockEnd(t, li, keyIndent)
-		if isStr && strings.Contains(str, "\n") || isStr {
+		if isStr {
 			rendered := renderBlock(str, keyIndent+2)
 			head := t.lines[li][:start] + rendered[0]
 			newLines := append([]string{head}, rendered[1:]...)

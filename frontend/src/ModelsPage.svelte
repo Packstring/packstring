@@ -492,11 +492,11 @@
                 <span class="ok small">Installed</span>
               {:else if d?.state === 'running'}
                 <div class="bar"><div class="need-fill fits" style="left:0; width:{d.total ? (d.done / d.total) * 100 : 0}%"></div></div>
-                <span class="muted small">{d.stage} · {mib(d.done)} / {mib(d.total)} MiB</span>
+                <div class="row between small"><span class="muted">{d.stage} · {mib(d.done)} / {mib(d.total)} MiB</span><button class="link" onclick={() => ModelsService.CancelBuildDownload(f.id)}>Cancel</button></div>
               {:else}
-                {#if d?.state === 'failed'}<span class="err small">{d.error}</span>{/if}
+                {#if d?.state === 'failed' || d?.state === 'cancelled'}<span class="err small">{d.error}</span>{/if}
                 {@const older = olderTag(f.id)}
-                <button onclick={() => install(f.id)}>{d?.state === 'failed' ? 'Retry' : older ? `Update (you have ${older})` : 'Download'}</button>
+                <button onclick={() => install(f.id)}>{d?.state === 'failed' || d?.state === 'cancelled' ? 'Retry' : older ? `Update (you have ${older})` : 'Download'}</button>
               {/if}
             </div>
           {/each}
