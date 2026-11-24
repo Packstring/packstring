@@ -224,6 +224,35 @@ func TestMergeFilesKeepsStructureAndBuildFiles(t *testing.T) {
 	}
 }
 
+// The path checks behind removeIncomplete and mergeFiles, tested without
+// deleting or moving anything.
+func TestIncompleteDirAndInside(t *testing.T) {
+	root := t.TempDir()
+	cases := []struct {
+		final string
+		ok    bool
+	}{
+		{filepath.Join(root, "b1-vulkan"), true},
+		{filepath.Join(root, "..build"), true}, // a name starting with "..", still inside
+		{root, false},
+		{filepath.Dir(root), false},
+		{filepath.Join(filepath.Dir(root), "other"), false},
+	}
+	for _, c := range cases {
+		if _, ok := incompleteDir(root, c.final); ok != c.ok {
+			t.Errorf("incompleteDir(%q) = %v, want %v", c.final, ok, c.ok)
+		}
+	}
+	for rel, want := range map[string]bool{
+		"b1": true, "..build": true, filepath.Join("a", "b"): true,
+		".": false, "..": false, filepath.Join("..", "x"): false,
+	} {
+		if inside(rel) != want {
+			t.Errorf("inside(%q) = %v, want %v", rel, !want, want)
+		}
+	}
+}
+
 func TestInstallReplacesIncompleteFinal(t *testing.T) {
 	zip := makeZip(t, map[string]string{"llama-server.exe": "vulkan"})
 	name := "llama-b12627-bin-win-vulkan-x64.zip"

@@ -276,7 +276,7 @@ func mergeFiles(from, to string) error {
 		return nil
 	}
 	rel, err := filepath.Rel(from, to)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+	if err != nil || !inside(rel) {
 		return fmt.Errorf("build folder %s is not inside %s", to, from)
 	}
 	// The top-level entry that leads to the build folder stays where it is.
@@ -300,17 +300,37 @@ func mergeFiles(from, to string) error {
 	return nil
 }
 
+// inside reports whether a filepath.Rel result points below its base: not the
+// base itself and not out of it. A name that merely starts with ".." (a folder
+// called "..build") is still inside.
+func inside(rel string) bool {
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// incompleteDir returns the absolute final folder if it lies strictly inside
+// root, so removeIncomplete may consider deleting it. Kept apart from the
+// deletion so the path checks can be tested without deleting anything.
+func incompleteDir(root, final string) (string, bool) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", false
+	}
+	absFinal, err := filepath.Abs(final)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(absRoot, absFinal)
+	if err != nil || !inside(rel) {
+		return "", false
+	}
+	return absFinal, true
+}
+
+// removeIncomplete deletes a final folder left by an earlier failed install
+// (inside root, but with no llama-server.exe), so the new one can take its place.
 func removeIncomplete(root, final string) error {
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return err
-	}
-	final, err = filepath.Abs(final)
-	if err != nil {
-		return err
-	}
-	rel, err := filepath.Rel(root, final)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	final, ok := incompleteDir(root, final)
+	if !ok {
 		return nil
 	}
 	st, err := os.Stat(final)

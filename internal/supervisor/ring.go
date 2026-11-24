@@ -31,6 +31,9 @@ func (r *ring) reset() {
 func (r *ring) last(n int) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if len(r.lines) == 0 { // a zero-size ring holds nothing (and % 0 would panic)
+		return nil
+	}
 	count := r.next
 	if r.full {
 		count = len(r.lines)
