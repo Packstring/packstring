@@ -66,7 +66,8 @@ const (
 
 	pdhFmtLarge   = 0x00000400
 	pdhMoreData   = 0x800007D2
-	integratedMax = 2 << 30 // adapters with < 2 GiB dedicated VRAM are treated as iGPUs
+	pdhNoInstance = 0x800007D1 // PDH_CSTATUS_NO_INSTANCE
+	integratedMax = 2 << 30    // adapters with < 2 GiB dedicated VRAM are treated as iGPUs
 )
 
 type luid struct {
@@ -214,6 +215,9 @@ func adapterDedicatedUsage() (map[string]int64, error) {
 // "pid_47664_luid_0x00000000_0x0001A4A6_phys_0").
 func (Windows) Processes() ([]ProcessUsage, error) {
 	items, err := counterArray(`\GPU Process Memory(*)\Dedicated Usage`)
+	if errors.Is(err, errNoInstances) {
+		return []ProcessUsage{}, nil // no process is using a GPU
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -237,6 +241,9 @@ func (Windows) Processes() ([]ProcessUsage, error) {
 	}
 	return out, nil
 }
+
+// errNoInstances means a wildcard counter matched nothing right now.
+var errNoInstances = errors.New("no instances")
 
 type counterItem struct {
 	name  string
@@ -263,6 +270,11 @@ func counterArray(counterPath string) ([]counterItem, error) {
 		items, err := counter.read()
 		if err == nil {
 			return items, nil
+		}
+		if errors.Is(err, errNoInstances) {
+			// Nothing to report (no GPU processes, say): the query is fine,
+			// so keep it open rather than rebuilding it on every poll.
+			return nil, fmt.Errorf("%w of %s", err, counterPath)
 		}
 		lastErr = err
 		counter.close()
@@ -307,11 +319,14 @@ func (c *pdhCounter) read() ([]counterItem, error) {
 	}
 	var size, count uint32
 	r, _, _ := procPdhGetFormattedArray.Call(c.counter, pdhFmtLarge, uintptr(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&count)), 0)
+	if r == pdhNoInstance {
+		return nil, errNoInstances
+	}
 	if r != pdhMoreData {
 		return nil, fmt.Errorf("PdhGetFormattedCounterArray (size): 0x%08x", r)
 	}
 	if size == 0 {
-		return nil, errors.New("no instances of " + c.path)
+		return nil, errNoInstances
 	}
 	buf := make([]byte, size)
 	r, _, _ = procPdhGetFormattedArray.Call(c.counter, pdhFmtLarge, uintptr(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&buf[0])))
