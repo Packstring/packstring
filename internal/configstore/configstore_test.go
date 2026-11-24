@@ -474,3 +474,41 @@ func TestPruneKeepsNewBackupAfterUpgrade(t *testing.T) {
 		t.Errorf("newest backup holds %q, want the config before the save", b)
 	}
 }
+
+// Glob metacharacters in the config's name must not hide its backups.
+func TestBackupsWithBracketsInName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config[1].yaml")
+	if err := os.WriteFile(path, []byte("a: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(path)
+	if _, err := s.Save("a: 2\n", ""); err != nil {
+		t.Fatal(err)
+	}
+	if all, err := s.Backups(); err != nil || len(all) != 1 {
+		t.Errorf("Backups = %v, %v; want 1", all, err)
+	}
+}
+
+// A snapshot whose file was deleted by hand can still be removed from the list.
+func TestDeleteSnapshotWithMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("a: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(path)
+	v, err := s.Snapshot("good")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(s.backupDir(), v.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(v.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	names, err := s.metadata()
+	if err != nil || names[v.ID] != "" {
+		t.Errorf("metadata still names %s: %v, %v", v.ID, names, err)
+	}
+}

@@ -175,7 +175,8 @@ func (s *Store) backup(content []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	name := fmt.Sprintf("%s-%s%s", s.base(), stamp(), s.ext())
+	ts := stamp() // one stamp, so the -n suffix is what separates collisions
+	name := fmt.Sprintf("%s-%s%s", s.base(), ts, s.ext())
 	path := filepath.Join(dir, name)
 	for n := 1; ; n++ {
 		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
@@ -183,7 +184,7 @@ func (s *Store) backup(content []byte) error {
 		} else if err != nil {
 			return err
 		}
-		name = fmt.Sprintf("%s-%s-%d%s", s.base(), stamp(), n, s.ext())
+		name = fmt.Sprintf("%s-%s-%d%s", s.base(), ts, n, s.ext())
 		path = filepath.Join(dir, name)
 	}
 	if err := os.WriteFile(path, content, 0o644); err != nil {
@@ -194,14 +195,18 @@ func (s *Store) backup(content []byte) error {
 
 // Backups lists backup files, newest first.
 func (s *Store) Backups() ([]string, error) {
-	m, err := filepath.Glob(filepath.Join(s.backupDir(), s.base()+"-*"+s.ext()))
+	// ReadDir, not Glob: a config name with [ ] * ? would be read as a pattern.
+	entries, err := os.ReadDir(s.backupDir())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	var out []string
-	for _, path := range m {
-		if s.isAutomaticID(filepath.Base(path)) {
-			out = append(out, path)
+	for _, e := range entries {
+		if !e.IsDir() && s.isAutomaticID(e.Name()) {
+			out = append(out, filepath.Join(s.backupDir(), e.Name()))
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(out))) // timestamp names sort chronologically
@@ -244,7 +249,7 @@ func (s *Store) History() ([]Version, error) {
 		}
 		info, err := entry.Info()
 		if err != nil {
-			return nil, err
+			continue // pruned or deleted since ReadDir
 		}
 		if !info.Mode().IsRegular() {
 			continue
@@ -297,7 +302,8 @@ func (s *Store) Snapshot(name string) (Version, error) {
 	if err := os.MkdirAll(s.backupDir(), 0o755); err != nil {
 		return Version{}, err
 	}
-	id := fmt.Sprintf("%s%s%s", s.namedPrefix(), stamp(), s.ext())
+	ts := stamp()
+	id := fmt.Sprintf("%s%s%s", s.namedPrefix(), ts, s.ext())
 	path := filepath.Join(s.backupDir(), id)
 	for n := 1; ; n++ {
 		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
@@ -305,7 +311,7 @@ func (s *Store) Snapshot(name string) (Version, error) {
 		} else if err != nil {
 			return Version{}, err
 		}
-		id = fmt.Sprintf("%s%s-%d%s", s.namedPrefix(), stamp(), n, s.ext())
+		id = fmt.Sprintf("%s%s-%d%s", s.namedPrefix(), ts, n, s.ext())
 		path = filepath.Join(s.backupDir(), id)
 	}
 	if err := os.WriteFile(path, content, 0o644); err != nil {
@@ -363,7 +369,8 @@ func (s *Store) Delete(id string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil {
+	// Already gone (deleted by hand)? Still drop its name from the metadata.
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	names, err := s.metadata()
