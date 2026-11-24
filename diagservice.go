@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -97,15 +98,20 @@ func (l *LogService) ExportBundle() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	ok := false
+	defer func() {
+		if !ok { // don't leave a half-written zip behind
+			_ = f.Close()
+			_ = os.Remove(path)
+		}
+	}()
 	if err := diagbundle.Write(f, l.diagnosticInput()); err != nil {
-		_ = f.Close()
-		_ = os.Remove(path) // don't leave a half-written zip behind
 		return "", err
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(path)
 		return "", err
 	}
+	ok = true
 	return path, nil
 }
 
@@ -114,7 +120,9 @@ func (l *LogService) ExportBundle() (string, error) {
 // itself is never in settings; it lives encrypted in hf-token.bin.)
 func withoutHFUser(b []byte) []byte {
 	var m map[string]any
-	if len(b) == 0 || json.Unmarshal(b, &m) != nil {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber() // keep numbers exactly as written, not as float64
+	if len(b) == 0 || dec.Decode(&m) != nil {
 		return b
 	}
 	if u, ok := m["hfUser"].(string); !ok || u == "" {
@@ -182,18 +190,37 @@ func diagnosticLogs(dir string, now time.Time, missing []string) ([]diagbundle.L
 		if remaining == 0 {
 			break
 		}
-		b, err := os.ReadFile(filepath.Join(dir, file.name))
+		b, err := readTail(filepath.Join(dir, file.name), remaining)
 		if err != nil {
 			missing = append(missing, "logs/"+file.name+" (not available)")
 			continue
-		}
-		if len(b) > remaining {
-			b = b[len(b)-remaining:]
 		}
 		out = append(out, diagbundle.LogFile{Name: file.name, Data: b})
 		remaining -= len(b)
 	}
 	return out, missing
+}
+
+// readTail reads at most max bytes from the end of a file, without loading
+// the rest of it.
+func readTail(path string, max int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	off := st.Size() - int64(max)
+	if off < 0 {
+		off = 0
+	}
+	if _, err := f.Seek(off, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.LimitReader(f, int64(max)))
 }
 
 func userHome() string {

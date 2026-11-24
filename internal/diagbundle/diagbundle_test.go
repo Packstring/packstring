@@ -107,3 +107,13 @@ func TestWriteCapsLogsNewestFirst(t *testing.T) {
 		t.Errorf("log order = %v", z.File)
 	}
 }
+
+// A drive or filesystem root as "home" must not redact every "C:" or path.
+func TestRedactIgnoresRootHome(t *testing.T) {
+	const in = `C:\models\a.gguf and /var/log`
+	for _, home := range []string{`C:\`, `C:`, `/`, `\`} {
+		if got := redact(in, home); got != in {
+			t.Errorf("redact with home %q = %q, want it unchanged", home, got)
+		}
+	}
+}

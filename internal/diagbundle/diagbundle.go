@@ -26,7 +26,6 @@ type GPU struct {
 	Name    string
 	Vendor  string
 	VRAMMiB int
-	Driver  string
 }
 
 // Device is one line reported by a llama.cpp build's --list-devices command.
@@ -141,6 +140,11 @@ func redact(text, home string) string {
 	// A Windows path can use either separator even when it came from a
 	// different tool, so build the home matcher with both spellings allowed.
 	parts := windowsSlash.Split(home, -1)
+	// A drive or filesystem root (C:\, /) is not a home folder: redacting it
+	// would replace every "C:" in the bundle.
+	if len(parts) < 2 || strings.HasSuffix(parts[len(parts)-1], ":") {
+		return text
+	}
 	quoted := make([]string, len(parts))
 	for i, part := range parts {
 		quoted[i] = regexp.QuoteMeta(part)
@@ -151,8 +155,7 @@ func redact(text, home string) string {
 	homeRE := regexp.MustCompile(`(?i)` + strings.Join(quoted, `[\\/]+`) + `([^A-Za-z0-9._$-]|$)`)
 	text = homeRE.ReplaceAllString(text, `%USERPROFILE%$1`)
 
-	user := parts[len(parts)-1]
-	if user != "" {
+	if user := parts[len(parts)-1]; user != "" {
 		// Only replace a username as a complete path component. This avoids
 		// redacting ordinary prose while covering paths outside the home root.
 		userRE := regexp.MustCompile(`(?i)(^|[\\/]+)` + regexp.QuoteMeta(user) + `([^A-Za-z0-9._$-]|$)`)
@@ -187,9 +190,6 @@ func renderSystem(s SystemInfo) string {
 			name = "unknown"
 		}
 		fmt.Fprintf(&b, "  %s (%s, %d MiB VRAM", name, valueOr(g.Vendor, "vendor unknown"), g.VRAMMiB)
-		if g.Driver != "" {
-			fmt.Fprintf(&b, ", driver %s", g.Driver)
-		}
 		b.WriteString(")\n")
 	}
 	b.WriteString("llama.cpp builds:\n")
