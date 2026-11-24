@@ -25,6 +25,7 @@
   let schemaVersion = $state('');
 
   let validateTimer: ReturnType<typeof setTimeout> | undefined;
+  let validateSequence = 0;
 
   function setText(text: string) {
     if (!model) return;
@@ -55,10 +56,16 @@
 
   function scheduleValidate() {
     clearTimeout(validateTimer);
+    const sequence = ++validateSequence;
     validateTimer = setTimeout(async () => {
       const text = model?.getValue() ?? '';
-      problems = (await ConfigService.Validate(text)) ?? [];
-      models = (await ConfigService.Models(text).catch(() => models)) ?? [];
+      const [nextProblems, nextModels] = await Promise.all([
+        ConfigService.Validate(text),
+        ConfigService.Models(text).catch(() => models),
+      ]);
+      if (sequence !== validateSequence) return;
+      problems = nextProblems ?? [];
+      models = nextModels ?? [];
     }, 400);
   }
 
@@ -173,6 +180,10 @@
       mq.removeEventListener('change', onTheme);
       editor?.dispose();
       model?.dispose();
+      validateSequence++;
+      clearTimeout(validateTimer);
+      editor = null;
+      model = null;
     };
   });
 </script>
