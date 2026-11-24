@@ -17,6 +17,7 @@ import (
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/estimator"
+	flagcatalogue "github.com/packstring/packstring/internal/flags"
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/lanes"
 	"github.com/packstring/packstring/internal/library"
@@ -316,10 +317,16 @@ func (m *ModelsService) SetUseLMStudio(on bool) error {
 // BackendView is a llama-server build and what it can see.
 type BackendView struct {
 	library.Backend
-	Checked bool             `json:"checked"` // --list-devices has run
-	Devices []devices.Mapped `json:"devices"`
-	GPUs    []int            `json:"gpus"` // discrete GPUs it can use
-	Error   string           `json:"error"`
+	Checked      bool             `json:"checked"` // --list-devices has run
+	Devices      []devices.Mapped `json:"devices"`
+	GPUs         []int            `json:"gpus"` // discrete GPUs it can use
+	Error        string           `json:"error"`
+	FlagsChecked bool             `json:"flagsChecked"` // --help has run
+	FlagCount    int              `json:"flagCount"`    // flags its --help lists
+	FlagsError   string           `json:"flagsError"`
+	// Flags stays Go-side: the full catalogue (descriptions and all, a few
+	// hundred flags) would otherwise go to the UI on every Backends() poll.
+	Flags flagcatalogue.Catalogue `json:"-"`
 }
 
 // Backends lists llama-server builds. The first call starts checking each
@@ -373,9 +380,16 @@ func (m *ModelsService) check(todo []*BackendView) {
 		go func(bv *BackendView) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			ds, err := m.lanes.devs.List(context.Background(), bv.Path, library.ExpandEnv(bv.Env))
+			env := library.ExpandEnv(bv.Env)
+			ds, err := m.lanes.devs.List(context.Background(), bv.Path, env)
+			cat, flagErr := m.lanes.flags.List(context.Background(), bv.Path, env)
 			m.mu.Lock()
 			defer m.mu.Unlock()
+			bv.FlagsChecked = true
+			bv.Flags, bv.FlagCount = cat, len(cat)
+			if flagErr != nil {
+				bv.FlagsError = flagErr.Error()
+			}
 			bv.Checked = true
 			if err != nil {
 				bv.Error = err.Error()
@@ -582,6 +596,11 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 		return p
 	}
 	p.Cmd, p.Env = g.Cmd, bv.Env
+	if bv.FlagsChecked && len(bv.Flags) > 0 {
+		if unknown := flagcatalogue.Unknown(lanes.Split(p.Cmd), bv.Flags); len(unknown) > 0 {
+			issue("warning", fmt.Sprintf("this build doesn't know %s; llama-server will refuse to start", strings.Join(unknown, ", ")))
+		}
+	}
 
 	est, err := estimator.Estimate(estimator.Request{
 		Model: r.Model, MMProj: r.MMProj, Ctx: r.Ctx, KVType: r.KV,
