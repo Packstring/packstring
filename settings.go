@@ -31,6 +31,9 @@ type Settings struct {
 	// HFUser is the Hugging Face account name of the saved token, for
 	// display. The token itself is stored encrypted in hf-token.bin.
 	HFUser string `json:"hfUser"`
+
+	// Inverted so an omitted value keeps the existing behaviour: load README images.
+	HideReadmeImages bool `json:"hideReadmeImages"`
 }
 
 func defaultSettings() Settings {
