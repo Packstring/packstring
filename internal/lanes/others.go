@@ -13,7 +13,7 @@ import (
 // Other is VRAM on a GPU that llama-swap didn't put there: another app's
 // model (LM Studio, Ollama...), or the desktop and ordinary apps.
 type Other struct {
-	App     string `json:"app"`    // e.g. "LM Studio", "Ollama", "Desktop and other apps"
+	App     string `json:"app"`    // e.g. "LM Studio", "Ollama", "Other apps" (the desktop and everything unnamed)
 	Model   string `json:"model"`  // model file name, when the command line shows it
 	Detail  string `json:"detail"` // e.g. the process names in a group
 	PIDs    []int  `json:"pids"`
@@ -126,7 +126,7 @@ func modelArg(cmdline string) string {
 // models, so they're left out). cmdline may be nil.
 func Others(usage []gpu.ProcessUsage, all map[int]procs.Proc, ownRoot int, cmdline func(int) string) []Other {
 	var out []Other
-	desktop := Other{App: "Desktop and other apps"}
+	desktop := Other{App: "Other apps"}
 	type named struct {
 		exe string
 		mib int
