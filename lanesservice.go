@@ -19,6 +19,7 @@ import (
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/lanes"
 	"github.com/packstring/packstring/internal/library"
+	"github.com/packstring/packstring/internal/loadstage"
 	"github.com/packstring/packstring/internal/logstore"
 	"github.com/packstring/packstring/internal/procs"
 	"github.com/packstring/packstring/internal/supervisor"
@@ -39,11 +40,12 @@ type LanesService struct {
 	diag     map[string]diagnose.Diagnosis // model id -> why it failed, in plain words
 	ready    map[string]time.Time          // models seen ready, since when (to notice crashes)
 	stopping map[string]time.Time          // models Packstring is stopping on purpose
+	stages   map[string]*loadstage.Tracker // active model loads, by model ID
 }
 
 func NewLanesService(sup *SupervisorService, gpus *GPUService) *LanesService {
 	return &LanesService{sup: sup, gpus: gpus, loadErr: map[string]string{}, loading: map[string]bool{},
-		diag: map[string]diagnose.Diagnosis{}, ready: map[string]time.Time{}, stopping: map[string]time.Time{}}
+		diag: map[string]diagnose.Diagnosis{}, ready: map[string]time.Time{}, stopping: map[string]time.Time{}, stages: map[string]*loadstage.Tracker{}}
 }
 
 // LanesView is lanes.View plus llama-swap's state.
@@ -139,9 +141,11 @@ func (s *LanesService) Get() LanesView {
 			}
 		}
 	}
+	loadInfo := s.loadInfo(in.Running)
 	s.mu.Unlock()
 
 	out.View = lanes.Build(in)
+	addLoadInfo(&out.View, loadInfo)
 	for i := range out.View.Lanes {
 		for j := range out.View.Lanes[i].Models {
 			addUnknownFlagNote(&out.View.Lanes[i].Models[j], unknownFlags)
@@ -154,6 +158,86 @@ func (s *LanesService) Get() LanesView {
 		addUnknownFlagNote(&out.View.Unpinned[i], unknownFlags)
 	}
 	return out
+}
+
+type loadInfo struct {
+	stage          string
+	stageStartedAt time.Time
+	loadStartedAt  time.Time
+}
+
+// loadInfo returns only active, non-failed attempts; ready and stopped cards
+// should not retain an old progress line.
+func (s *LanesService) loadInfo(state map[string]string) map[string]loadInfo {
+	// Drop trackers for loads that are over. The Load goroutine leaves its
+	// tracker in place: /running can still say "starting" for a poll after
+	// /health returns, and the bar shouldn't jump back to the first step.
+	for id := range s.stages {
+		if state[id] != "starting" && !s.loading[id] {
+			delete(s.stages, id)
+		}
+	}
+	out := map[string]loadInfo{}
+	for id, st := range state {
+		if st != "starting" || s.loadErr[id] != "" {
+			continue
+		}
+		tr := s.stages[id]
+		if tr == nil {
+			if s.stages == nil {
+				s.stages = map[string]*loadstage.Tracker{}
+			}
+			tr = loadstage.New(time.Now())
+			s.stages[id] = tr
+		}
+		x := tr.Snapshot()
+		out[id] = loadInfo{stage: string(x.Stage), stageStartedAt: x.StageStartedAt, loadStartedAt: x.LoadStartedAt}
+	}
+	return out
+}
+
+func addLoadInfo(v *lanes.View, info map[string]loadInfo) {
+	add := func(m *lanes.Model) {
+		x, ok := info[m.ID]
+		if !ok {
+			return
+		}
+		m.LoadStage = x.stage
+		m.LoadStageStartedAt = x.stageStartedAt
+		m.LoadStartedAt = x.loadStartedAt
+	}
+	for i := range v.Lanes {
+		for j := range v.Lanes[i].Models {
+			add(&v.Lanes[i].Models[j])
+		}
+	}
+	for i := range v.Split {
+		add(&v.Split[i])
+	}
+	for i := range v.Unpinned {
+		add(&v.Unpinned[i])
+	}
+}
+
+// acceptLogLine consumes the model stream already used by LogService.
+func (s *LanesService) acceptLogLine(id, line string, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tr := s.stages[id]
+	if tr == nil {
+		// The log stream can see the new process before the next /running poll.
+		// A process marker lets us start tracking without treating old history
+		// as a new load.
+		if loadstage.Detect(line) != loadstage.Starting {
+			return
+		}
+		if s.stages == nil {
+			s.stages = map[string]*loadstage.Tracker{}
+		}
+		tr = loadstage.New(at)
+		s.stages[id] = tr
+	}
+	tr.Observe(line, at)
 }
 
 func addUnknownFlagNote(m *lanes.Model, unknown map[string][]string) {
@@ -432,20 +516,24 @@ func (s *LanesService) Load(id string) error {
 	if err != nil {
 		return err
 	}
+	started := time.Now()
 	s.mu.Lock()
 	if s.loading[id] {
 		s.mu.Unlock()
 		return nil
 	}
 	s.loading[id] = true
+	if s.stages == nil {
+		s.stages = map[string]*loadstage.Tracker{}
+	}
+	s.stages[id] = loadstage.New(started)
 	delete(s.loadErr, id)
 	delete(s.diag, id)
 	delete(s.stopping, id)
 	s.mu.Unlock()
 
 	logEvent(id, logstore.Info, "Loading %s", id)
-	go func() {
-		start := time.Now()
+	go func(start time.Time) {
 		err := s.request(http.MethodGet, base+"/upstream/"+url.PathEscape(id)+"/health", 30*time.Minute)
 		s.mu.Lock()
 		delete(s.loading, id)
@@ -459,7 +547,7 @@ func (s *LanesService) Load(id string) error {
 		} else {
 			logEvent(id, logstore.Info, "%s is ready (took %s)", id, time.Since(start).Round(100*time.Millisecond))
 		}
-	}()
+	}(started)
 	return nil
 }
 
@@ -472,6 +560,7 @@ func (s *LanesService) Unload(id string) error {
 	s.mu.Lock()
 	delete(s.loadErr, id)
 	delete(s.diag, id)
+	delete(s.stages, id)
 	s.mu.Unlock()
 	s.expectStop(id)
 	logEvent(id, logstore.Info, "Unloading %s", id)

@@ -92,10 +92,11 @@ type LogService struct {
 	gpus     *GPUService
 	models   *ModelsService
 
-	mu      sync.Mutex
-	cancel  context.CancelFunc
-	streams map[string]*logStream // by logger: model ID or "http"
-	base    string
+	mu          sync.Mutex
+	cancel      context.CancelFunc
+	streams     map[string]*logStream // by logger: model ID or "http"
+	base        string
+	onModelLine func(model, line string, at time.Time)
 }
 
 func NewLogService(store *logstore.Store, sup *SupervisorService) *LogService {
@@ -174,6 +175,13 @@ func (l *LogService) reconcile(ctx context.Context) {
 		if _, ok := l.streams[id]; !ok {
 			sctx, cancel := context.WithCancel(ctx)
 			st := &logStream{id: id, cancel: cancel, store: l.store}
+			if id != logstore.HTTP {
+				st.onLine = func(line string, at time.Time) {
+					if l.onModelLine != nil {
+						l.onModelLine(id, line, at)
+					}
+				}
+			}
 			l.streams[id] = st
 			go st.run(sctx, l.base)
 		}
@@ -195,6 +203,7 @@ type logStream struct {
 	id     string
 	cancel context.CancelFunc
 	store  *logstore.Store
+	onLine func(line string, at time.Time)
 	tail   []string // last lines saved, to recognise replayed history
 }
 
@@ -290,7 +299,10 @@ func (st *logStream) save(lines []string) {
 			}
 			e.Level = httpLevel(line)
 		}
-		st.store.Add(e)
+		e = st.store.Add(e)
+		if st.onLine != nil {
+			st.onLine(e.Text, e.Time)
+		}
 	}
 	if over := len(st.tail) - tailKeep; over > 0 {
 		st.tail = slices.Delete(st.tail, 0, over)

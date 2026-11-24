@@ -10,6 +10,7 @@ import (
 	"github.com/packstring/packstring/internal/diagnose"
 	"github.com/packstring/packstring/internal/lanes"
 	"github.com/packstring/packstring/internal/library"
+	"github.com/packstring/packstring/internal/loadstage"
 	"github.com/packstring/packstring/internal/logstore"
 )
 
@@ -156,6 +157,7 @@ func (s *LanesService) expectStop(ids ...string) {
 func (s *LanesService) watchExits(state map[string]string) {
 	if state == nil {
 		clear(s.ready) // llama-swap is down or restarting: start over
+		clear(s.stages)
 		return
 	}
 	now := time.Now()
@@ -174,11 +176,23 @@ func (s *LanesService) watchExits(state map[string]string) {
 	}
 	for id, st := range state {
 		if st == "ready" {
+			delete(s.stages, id)
 			if _, ok := s.ready[id]; !ok {
 				s.ready[id] = now
 				delete(s.diag, id)     // it works now
 				delete(s.stopping, id) // a new run: an earlier unload doesn't cover it
 			}
+		} else if st == "starting" {
+			if s.loadErr[id] == "" {
+				if s.stages == nil {
+					s.stages = map[string]*loadstage.Tracker{}
+				}
+				if s.stages[id] == nil {
+					s.stages[id] = loadstage.New(now)
+				}
+			}
+		} else {
+			delete(s.stages, id)
 		}
 	}
 	for id, t := range s.stopping {
