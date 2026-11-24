@@ -115,3 +115,20 @@ func TestBuildNoIGPULaneWhenUnused(t *testing.T) {
 		t.Errorf("want 2 lanes (discrete only), got %d", len(v.Lanes))
 	}
 }
+
+func TestBuildWarnsWhenOtherAppsCrowdPlannedModels(t *testing.T) {
+	in := devInput(configstore.ModelSummary{
+		ID: "chat", Cmd: "${vk} -m a.gguf --device Vulkan0 --port ${PORT}",
+		Capacities: map[string]int{"radeon-rx-7900-xtx": 9000},
+	})
+	in.Others = map[int][]Other{1: {{App: "LM Studio", UsedMiB: 14830}}}
+	in.Pools = map[string]int{"radeon-rx-7900-xtx": 23500}
+	v := Build(in)
+	if len(v.Lanes) < 2 {
+		t.Fatalf("lanes = %+v", v.Lanes)
+	}
+	l := v.Lanes[1]
+	if !l.OtherWarn || l.PlannedMiB != 9000 || l.RealFreeMiB != 8706 || l.PoolMiB != 23500 {
+		t.Errorf("lane capacity = %+v", l)
+	}
+}

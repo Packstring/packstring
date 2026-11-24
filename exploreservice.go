@@ -174,11 +174,11 @@ func (e *ExploreService) size(id string, q hf.Quant, f *QuantFit) {
 }
 
 func judge(need int, gpus []gpu.GPU, free map[int]int, totalPool int) ([]GPUFit, string) {
-	rank := map[string]int{FitNow: 0, FitWhenFree: 1, FitSplit: 2, FitTooBig: 3}
+	rank := map[string]int{FitNow: 0, FitWhenFree: 1, FitOthers: 2, FitSplit: 3, FitTooBig: 4}
 	best := FitTooBig
 	var fits []GPUFit
 	for _, g := range gpus {
-		s := fitOn(need, g, free)
+		s := fitOn(need, g, free, nil) // Explore has no per-app breakdown yet
 		fits = append(fits, GPUFit{GPU: g.Index, Status: s})
 		if rank[s] < rank[best] {
 			best = s

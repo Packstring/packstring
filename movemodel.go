@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/packstring/packstring/internal/capacity"
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/estimator"
@@ -198,6 +199,9 @@ func (m *ModelsService) Move(id string, gpuIndex int) MoveResult {
 		need := est.PerGPUMiB[0]
 		if need > pools[pool] {
 			return fail("%s needs ~%.1f GiB, more than %s's %.1f GiB; lower its context or use a smaller quant", id, gib(need), target.Name, gib(pools[pool]))
+		}
+		if other := m.lanes.otherMiB(all)[target.Index]; capacity.BlockedByOthers(need, target.TotalMiB, other) {
+			notes = append(notes, othersInTheWay(target, need, other, pools[pool]))
 		}
 		if text, err = configstore.EnsurePools(text, pools); err != nil {
 			return fail("%v", err)
