@@ -38,6 +38,19 @@ func TestScan(t *testing.T) {
 	}
 }
 
+func TestScanShardsWithBrackets(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "[Q4_K_M]")
+	write(t, filepath.Join(dir, "x[model]-00001-of-00003.gguf"), 1<<20)
+	write(t, filepath.Join(dir, "x[model]-00002-of-00003.gguf"), 2<<20)
+	write(t, filepath.Join(dir, "x[model]-00003-of-00003.gguf"), 3<<20)
+
+	got := Scan([]string{root})
+	if len(got) != 1 || got[0].Name != "x[model]" || got[0].FileMiB != 6 {
+		t.Fatalf("got %+v, want one six-MiB sharded model", got)
+	}
+}
+
 func TestLMStudioBackends(t *testing.T) {
 	root := t.TempDir()
 	be := filepath.Join(root, "extensions", "backends")

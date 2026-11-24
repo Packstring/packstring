@@ -28,7 +28,16 @@ func (f File) Save(value string) error {
 	if err := os.WriteFile(tmp, enc, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, f.Path)
+	return renameTemp(tmp, f.Path)
+}
+
+func renameTemp(tmp, dest string) error {
+	if err := os.Rename(tmp, dest); err != nil {
+		// Do not leave an encrypted temporary secret behind after a failed rename.
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // Load reads and decrypts the secret.

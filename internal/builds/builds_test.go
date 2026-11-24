@@ -186,10 +186,39 @@ func TestAllowedHost(t *testing.T) {
 func TestRemoveOnlyUnderRoot(t *testing.T) {
 	root := t.TempDir()
 	other := t.TempDir()
-	if err := Remove(root, filepath.Join(other, "llama-server.exe")); err == nil {
-		t.Error("Remove outside root was allowed")
+	for _, tc := range []struct {
+		name string
+		exe  string
+	}{
+		{"empty", ""},
+		{"relative", filepath.Join("build", "llama-server.exe")},
+		{"root itself", root},
+		{"root folder", filepath.Join(root, "llama-server.exe")},
+		{"deeper", filepath.Join(root, "build", "nested", "llama-server.exe")},
+		{"outside", filepath.Join(other, "llama-server.exe")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := Remove(root, tc.exe); err == nil {
+				t.Errorf("Remove accepted %q", tc.exe)
+			}
+		})
 	}
 	if _, err := os.Stat(other); err != nil {
 		t.Error("folder outside root was deleted")
+	}
+}
+
+// With a drive root as the builds root, Dir(absDir) == absDir == root, so
+// the old check passed and Remove would have deleted the whole drive. Only
+// the pure check is tested here: never call Remove with a real drive root.
+func TestBuildDirRefusesDriveRoot(t *testing.T) {
+	tmp := t.TempDir()
+	vol := filepath.VolumeName(tmp) + string(filepath.Separator) // C:\ (or / on Linux)
+	if dir, err := buildDir(vol, filepath.Join(vol, "llama-server.exe")); err == nil {
+		t.Errorf("buildDir accepted the drive root itself (%q)", dir)
+	}
+	// A normal build folder under that root is still allowed.
+	if dir, err := buildDir(tmp, filepath.Join(tmp, "b1-vulkan", "llama-server.exe")); err != nil || dir != filepath.Join(tmp, "b1-vulkan") {
+		t.Errorf("normal build: %q, %v", dir, err)
 	}
 }

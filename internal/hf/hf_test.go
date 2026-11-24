@@ -203,8 +203,27 @@ func TestFetchChecksum(t *testing.T) {
 }
 
 func TestLocalPath(t *testing.T) {
-	got := LocalPath(`D:\models`, "unsloth/Qwen3.8-27B-GGUF", File{Path: "BF16/x-00001-of-00002.gguf"})
-	if got != filepath.Join(`D:\models`, "unsloth", "Qwen3.8-27B-GGUF", "x-00001-of-00002.gguf") {
-		t.Error(got)
+	root := t.TempDir()
+	got, err := LocalPath(root, "unsloth/Qwen3.8-27B-GGUF", File{Path: "BF16/x-00001-of-00002.gguf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(root, "unsloth", "Qwen3.8-27B-GGUF", "x-00001-of-00002.gguf")
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if rel, err := filepath.Rel(root, got); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		t.Errorf("path escaped root: %q", got)
+	}
+
+	for _, id := range []string{"../x", "a/..", "a/b/c", ".", "a\\b", "C:/x"} {
+		if _, err := LocalPath(root, id, File{Path: "x.gguf"}); err == nil {
+			t.Errorf("LocalPath accepted bad id %q", id)
+		}
+	}
+	for _, name := range []string{"", ".", ".."} {
+		if _, err := LocalPath(root, "a/b", File{Path: name}); err == nil {
+			t.Errorf("LocalPath accepted bad file name %q", name)
+		}
 	}
 }

@@ -221,17 +221,27 @@ func (e *ExploreService) folders() []ModelDir {
 }
 
 func (e *ExploreService) inLibrary(id string, q hf.Quant, folders []ModelDir) string {
+	if len(q.Files) == 0 {
+		return ""
+	}
 	for _, d := range folders {
-		ok := true
-		for _, f := range q.Files {
-			st, err := os.Stat(hf.LocalPath(d.Path, id, f))
-			if err != nil || st.Size() != f.Size {
-				ok = false
+		first := ""
+		for i, f := range q.Files {
+			p, err := hf.LocalPath(d.Path, id, f)
+			if err != nil {
+				first = ""
 				break
 			}
+			if st, err := os.Stat(p); err != nil || st.Size() != f.Size {
+				first = ""
+				break
+			}
+			if i == 0 {
+				first = p
+			}
 		}
-		if ok {
-			return hf.LocalPath(d.Path, id, q.Files[0])
+		if first != "" {
+			return first
 		}
 	}
 	return ""
@@ -269,6 +279,9 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 		return errors.New("no such quant: " + quantID)
 	}
 	q := d.Quants[qi]
+	if len(q.Files) == 0 { // before any side effect; dests[0] below is the model file
+		return errors.New("this quant has no files to download")
+	}
 	if d.Gated && !e.hub.HasToken() {
 		return errors.New("this model is gated: add your Hugging Face token (and accept the model's terms on its page) to download it")
 	}
@@ -286,6 +299,13 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 	files := append([]hf.File(nil), q.Files...)
 	if withVision && len(d.MMProj) > 0 {
 		files = append(files, d.MMProj[0])
+	}
+	dests := make([]string, len(files))
+	for i, f := range files {
+		var err error
+		if dests[i], err = hf.LocalPath(folder, id, f); err != nil {
+			return err
+		}
 	}
 	key := id + "|" + q.ID
 	ctx, cancel := context.WithCancel(context.Background())
@@ -305,8 +325,8 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 	go func() {
 		defer cancel()
 		var before int64
-		for _, f := range files {
-			dest := hf.LocalPath(folder, id, f)
+		for i, f := range files {
+			dest := dests[i]
 			e.mu.Lock()
 			job.File = filepath.Base(dest)
 			e.mu.Unlock()
@@ -330,7 +350,7 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 		}
 		e.mu.Lock()
 		job.State, job.Done, job.File = "done", job.Total, ""
-		job.Path = hf.LocalPath(folder, id, q.Files[0])
+		job.Path = dests[0]
 		e.mu.Unlock()
 	}()
 	return nil

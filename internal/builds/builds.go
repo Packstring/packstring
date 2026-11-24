@@ -401,11 +401,33 @@ func buildNum(exe string) int {
 // Remove deletes an installed build. It only touches folders directly
 // under root.
 func Remove(root, exe string) error {
-	dir := filepath.Dir(exe)
-	absRoot, _ := filepath.Abs(root)
-	absDir, _ := filepath.Abs(dir)
-	if filepath.Dir(absDir) != absRoot {
-		return errors.New("not a build Packstring installed")
+	dir, err := buildDir(root, exe)
+	if err != nil {
+		return err
 	}
-	return os.RemoveAll(absDir)
+	return os.RemoveAll(dir)
+}
+
+// buildDir returns the folder Remove may delete for exe: an absolute path
+// whose folder sits directly inside root, and is never root itself. Kept
+// apart from the deletion so the checks can be tested without deleting.
+func buildDir(root, exe string) (string, error) {
+	notOurs := errors.New("not a build Packstring installed")
+	if !filepath.IsAbs(exe) {
+		return "", notOurs
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	absDir, err := filepath.Abs(filepath.Dir(exe))
+	if err != nil {
+		return "", err
+	}
+	// absDir == absRoot happens when root is a drive root (C:\llama-server.exe,
+	// whose Dir is C:\ again). Abs already returns cleaned paths.
+	if strings.EqualFold(absDir, absRoot) || !strings.EqualFold(filepath.Dir(absDir), absRoot) {
+		return "", notOurs
+	}
+	return absDir, nil
 }

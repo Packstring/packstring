@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -92,9 +93,19 @@ func Scan(roots []string) []Entry {
 					}
 					name = shardRE.ReplaceAllString(filepath.Base(f), "")
 					size = 0
-					shards, _ := filepath.Glob(shardRE.ReplaceAllString(f, "") + "-*-of-" + m[2] + ".gguf")
-					for _, s := range shards {
-						size += fileSize(s)
+					prefix := shardRE.ReplaceAllString(filepath.Base(f), "")
+					total, _ := strconv.Atoi(m[2])
+					// Filter the files already found above: Glob treats brackets in
+					// Windows paths as metacharacters.
+					for _, s := range files {
+						sm := shardRE.FindStringSubmatch(filepath.Base(s))
+						if sm == nil || sm[2] != m[2] || !strings.EqualFold(shardRE.ReplaceAllString(filepath.Base(s), ""), prefix) {
+							continue
+						}
+						part, _ := strconv.Atoi(sm[1])
+						if part >= 1 && part <= total {
+							size += fileSize(s)
+						}
 					}
 				}
 				k := strings.ToLower(f)

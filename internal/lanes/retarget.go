@@ -141,7 +141,9 @@ func Retarget(raw, dev, newBinary string) (string, error) {
 	if !devFound {
 		edits = append(edits, edit{sp[0].end, sp[0].end, " --device " + dev})
 	}
-	sort.Slice(edits, func(a, b int) bool { return edits[a].start > edits[b].start })
+	// Equal-offset edits must keep insertion order so a split-flag removal
+	// cannot consume a device insertion added at the same offset.
+	sort.SliceStable(edits, func(a, b int) bool { return edits[a].start > edits[b].start })
 	out := raw
 	for _, e := range edits {
 		out = out[:e.start] + e.text + out[e.end:]

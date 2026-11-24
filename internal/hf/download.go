@@ -139,7 +139,14 @@ func fileSHA(p, want string) (bool, error) {
 
 // LocalPath is where a repo file is saved under a model folder:
 // <root>/<author>/<repo>/<file name>, the layout LM Studio uses.
-func LocalPath(root, id string, f File) string {
+func LocalPath(root, id string, f File) (string, error) {
+	if !idRE.MatchString(id) {
+		return "", fmt.Errorf("invalid Hugging Face model id: %q", id)
+	}
+	base := filepath.Base(filepath.FromSlash(f.Path))
+	if base == "" || base == "." || base == ".." {
+		return "", fmt.Errorf("invalid Hugging Face file path: %q", f.Path)
+	}
 	author, name, _ := strings.Cut(id, "/")
-	return filepath.Join(root, author, name, filepath.Base(filepath.FromSlash(f.Path)))
+	return filepath.Join(root, author, name, base), nil
 }
