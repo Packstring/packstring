@@ -75,22 +75,6 @@ func Build(in Input) View {
 		fileMiB = func(string) int { return 0 }
 	}
 
-	// Which llama.cpp names each GPU has (shown on the lane header).
-	seen := map[string]bool{}
-	for _, ms := range in.Devices {
-		for _, m := range ms {
-			key := m.Name + "\x00" + m.Description
-			if m.GPU < 0 || seen[key] {
-				continue
-			}
-			seen[key] = true
-			if _, ok := laneOf[m.GPU]; ok {
-				l := &v.Lanes[laneOf[m.GPU]]
-				l.Devices = append(l.Devices, m)
-			}
-		}
-	}
-
 	for _, s := range in.Models {
 		cmd := Parse(Expand(s.Cmd, s.ID, s.Macros, in.GlobalMacros))
 		m := Model{ID: s.ID, Name: s.Name, Cmd: cmd, State: in.Running[s.ID], Line: s.Line}
@@ -119,6 +103,22 @@ func Build(in Input) View {
 			v.Split = append(v.Split, m)
 		default:
 			v.Unpinned = append(v.Unpinned, m)
+		}
+	}
+
+	// Map after models too: a model pinned to the iGPU can add its lane late.
+	seen := map[string]bool{}
+	for _, ms := range in.Devices {
+		for _, m := range ms {
+			key := m.Name + "\x00" + m.Description
+			if m.GPU < 0 || seen[key] {
+				continue
+			}
+			seen[key] = true
+			if _, ok := laneOf[m.GPU]; ok {
+				l := &v.Lanes[laneOf[m.GPU]]
+				l.Devices = append(l.Devices, m)
+			}
 		}
 	}
 	return v

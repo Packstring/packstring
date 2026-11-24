@@ -7,12 +7,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func makeZip(t *testing.T, files map[string]string) []byte {
@@ -33,6 +36,20 @@ func makeZip(t *testing.T, files map[string]string) []byte {
 func sum(b []byte) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func memoryClient(files map[string][]byte) *http.Client {
+	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body, ok := files[filepath.Base(r.URL.Path)]
+		if !ok {
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("not found")), Request: r}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
+	})}
 }
 
 // fakeGitHub serves a releases list and its asset files.
@@ -141,6 +158,128 @@ func TestInstallCUDA(t *testing.T) {
 	}
 	if Installed(root) != nil {
 		t.Error("still installed after Remove")
+	}
+}
+
+func TestInstallMergesTopLevelBuildAndRuntime(t *testing.T) {
+	files := map[string][]byte{
+		"llama-b12627-bin-win-cuda-12.4-x64.zip": makeZip(t, map[string]string{
+			"llama-cuda/llama-server.exe": "cuda",
+		}),
+		"cudart-llama-bin-win-cuda-12.4-x64.zip": makeZip(t, map[string]string{
+			"cudart64_12.dll": "runtime",
+		}),
+	}
+	root := t.TempDir()
+	f := Flavor{ID: "cuda-12.4", Assets: []Asset{
+		{Name: "llama-b12627-bin-win-cuda-12.4-x64.zip", URL: "https://example/llama-b12627-bin-win-cuda-12.4-x64.zip", Size: int64(len(files["llama-b12627-bin-win-cuda-12.4-x64.zip"])), SHA256: sum(files["llama-b12627-bin-win-cuda-12.4-x64.zip"])},
+		{Name: "cudart-llama-bin-win-cuda-12.4-x64.zip", URL: "https://example/cudart-llama-bin-win-cuda-12.4-x64.zip", Size: int64(len(files["cudart-llama-bin-win-cuda-12.4-x64.zip"])), SHA256: sum(files["cudart-llama-bin-win-cuda-12.4-x64.zip"])},
+	}}
+	exe, err := Install(context.Background(), memoryClient(files), root, "b12627", f, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(exe), "cudart64_12.dll")); err != nil {
+		t.Error("cudart not merged next to llama-server.exe")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(exe), "llama-cuda")); !os.IsNotExist(err) {
+		t.Error("top-level build folder was installed inside the final folder")
+	}
+}
+
+// Extra assets keep their folder structure, and never overwrite a file the
+// build itself ships.
+func TestMergeFilesKeepsStructureAndBuildFiles(t *testing.T) {
+	from := t.TempDir()
+	to := filepath.Join(from, "llama-cuda")
+	write := func(p, s string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(to, "llama-server.exe"), "exe")
+	write(filepath.Join(to, "LICENSE"), "llama.cpp licence")
+	write(filepath.Join(from, "cudart64_12.dll"), "runtime")
+	write(filepath.Join(from, "LICENSE"), "cuda licence")
+	write(filepath.Join(from, "docs", "notes.txt"), "nested")
+	if err := mergeFiles(from, to); err != nil {
+		t.Fatal(err)
+	}
+	read := func(p string) string { b, _ := os.ReadFile(p); return string(b) }
+	if read(filepath.Join(to, "cudart64_12.dll")) != "runtime" {
+		t.Error("runtime DLL not moved beside llama-server.exe")
+	}
+	if read(filepath.Join(to, "docs", "notes.txt")) != "nested" {
+		t.Error("nested folder lost its structure")
+	}
+	if read(filepath.Join(to, "LICENSE")) != "llama.cpp licence" {
+		t.Error("the build's own LICENSE was overwritten")
+	}
+	if err := mergeFiles(from, filepath.Join(t.TempDir(), "x")); err == nil {
+		t.Error("a build folder outside the unpack root was accepted")
+	}
+}
+
+func TestInstallReplacesIncompleteFinal(t *testing.T) {
+	zip := makeZip(t, map[string]string{"llama-server.exe": "vulkan"})
+	name := "llama-b12627-bin-win-vulkan-x64.zip"
+	f := Flavor{ID: "vulkan", Assets: []Asset{{Name: name, URL: "https://example/" + name, Size: int64(len(zip)), SHA256: sum(zip)}}}
+	root := t.TempDir()
+	final := Dir(root, "b12627", f.ID)
+	if err := os.MkdirAll(final, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(final, "stale.tmp"), []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(context.Background(), memoryClient(map[string][]byte{name: zip}), root, "b12627", f, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(final, "stale.tmp")); !os.IsNotExist(err) {
+		t.Error("incomplete final folder was not replaced")
+	}
+	if !fileExists(filepath.Join(final, "llama-server.exe")) {
+		t.Error("new build was not installed")
+	}
+}
+
+func TestInstallCancellationCleansTemporaryFiles(t *testing.T) {
+	started := make(chan struct{})
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		close(started)
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	root := t.TempDir()
+	f := Flavor{ID: "vulkan", Assets: []Asset{{Name: "build.zip", URL: "https://example/build.zip", Size: 1, SHA256: sum([]byte("x"))}}}
+	done := make(chan error, 1)
+	go func() {
+		_, err := Install(ctx, client, root, "b12627", f, nil, false)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("download did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Install error = %v, want context cancellation", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Install did not stop after cancellation")
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Errorf("cancellation left %d entries behind", len(entries))
 	}
 }
 

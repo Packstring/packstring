@@ -33,11 +33,12 @@ type Download struct {
 	Done     int64  `json:"done"`
 	Total    int64  `json:"total"`
 	Stage    string `json:"stage"`
-	State    string `json:"state"` // running | done | failed
+	State    string `json:"state"` // running | done | failed | cancelled
 	Error    string `json:"error"`
 	Path     string `json:"path"` // llama-server.exe when done
 	Started  int64  `json:"started"`
 	Finished int64  `json:"finished"`
+	cancel   context.CancelFunc
 }
 
 var downloadClient = &http.Client{Timeout: 60 * time.Minute}
@@ -81,12 +82,14 @@ func (m *ModelsService) InstallBuild(flavorID string) error {
 		return fmt.Errorf("%s has no %s build", rel.Tag, flavorID)
 	}
 	key := rel.Tag + "-" + f.ID
+	ctx, cancel := context.WithCancel(context.Background())
 	m.mu.Lock()
 	if d, ok := m.downloads[key]; ok && d.State == "running" {
+		cancel()
 		m.mu.Unlock()
 		return nil
 	}
-	d := &Download{Tag: rel.Tag, Flavor: f.ID, Label: f.Label, State: "running", Stage: "starting", Started: time.Now().Unix()}
+	d := &Download{Tag: rel.Tag, Flavor: f.ID, Label: f.Label, State: "running", Stage: "starting", Started: time.Now().Unix(), cancel: cancel}
 	for _, a := range f.Assets {
 		d.Total += a.Size
 	}
@@ -94,7 +97,8 @@ func (m *ModelsService) InstallBuild(flavorID string) error {
 	m.mu.Unlock()
 
 	go func() {
-		exe, err := builds.Install(context.Background(), downloadClient, buildsRoot(), rel.Tag, *f,
+		defer cancel()
+		exe, err := builds.Install(ctx, downloadClient, buildsRoot(), rel.Tag, *f,
 			func(done, total int64, stage string) {
 				m.mu.Lock()
 				d.Done, d.Total, d.Stage = done, total, stage
@@ -102,13 +106,42 @@ func (m *ModelsService) InstallBuild(flavorID string) error {
 			}, true)
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		d.cancel = nil
 		d.Finished = time.Now().Unix()
 		if err != nil {
-			d.State, d.Error = "failed", err.Error()
+			if ctx.Err() != nil {
+				d.State, d.Error = "cancelled", "cancelled"
+			} else {
+				d.State, d.Error = "failed", err.Error()
+			}
 			return
 		}
 		d.State, d.Path, d.Done, d.Stage = "done", exe, d.Total, "installed"
 	}()
+	return nil
+}
+
+// CancelBuildDownload stops a running build download. Its temporary install
+// folder is removed by builds.Install when cancellation unwinds it.
+func (m *ModelsService) CancelBuildDownload(flavorID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, d := range m.downloads {
+		if d.Flavor == flavorID && d.cancel != nil && d.State == "running" {
+			d.cancel()
+		}
+	}
+}
+
+// ServiceShutdown cancels build downloads when the app quits.
+func (m *ModelsService) ServiceShutdown() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, d := range m.downloads {
+		if d.cancel != nil && d.State == "running" {
+			d.cancel()
+		}
+	}
 	return nil
 }
 
