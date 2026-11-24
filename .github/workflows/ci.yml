@@ -1,15 +1,12 @@
 name: CI
 
+# No paths-ignore here: main requires the build check, and a check that never
+# reports would block docs-only PRs. The changes job decides instead, and a
+# skipped build counts as passing.
 on:
   pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
   push:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
   # Run by hand from the Actions tab; choose GitHub's runner if Desk-PC is off.
   workflow_dispatch:
     inputs:
@@ -28,7 +25,43 @@ permissions:
   contents: read
 
 jobs:
+  # Is anything besides docs and Markdown changed? Cheap: no toolchains.
+  changes:
+    runs-on: ${{ inputs.runner == 'github' && 'windows-latest' || fromJSON('["self-hosted","Windows"]') }}
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    defaults:
+      run:
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; & '{0}'; exit $LASTEXITCODE"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          $base = if ($env:EVENT -eq 'pull_request') { $env:PR_BASE } elseif ($env:EVENT -eq 'push') { $env:PUSH_BEFORE } else { '' }
+          $code = 'true'  # build when unsure (manual runs, new branches, odd diffs)
+          if ($base -and $base -notmatch '^0+$') {
+            $files = @(git diff --name-only $base $env:HEAD_SHA)
+            if ($LASTEXITCODE -eq 0) {
+              $other = @($files | Where-Object { $_ -notmatch '^docs/' -and $_ -notmatch '\.md$' })
+              if ($files.Count -gt 0 -and $other.Count -eq 0) { $code = 'false' }
+            }
+          }
+          Write-Output "Changed files need a build: $code"
+          # AppendAllText writes UTF-8 without a BOM (Add-Content in PowerShell 5.1 adds one).
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "code=$code`n")
+          exit 0
+
   build:
+    needs: changes
+    # Skipped for docs-only changes; a skipped job satisfies the required check.
+    if: needs.changes.outputs.code == 'true'
     # The self-hosted runner on Desk-PC (private repo only: never let pull
     # requests from forks run here). Pushes and PRs wait in the queue while
     # it's off; a manual run can pick GitHub's windows-latest instead.
