@@ -199,3 +199,62 @@ func TestWithoutDropsOnlyNamedOptions(t *testing.T) {
 		t.Errorf("Without = %+v (original %+v)", got.Options, p.Options)
 	}
 }
+
+// A damaged file is moved aside, not overwritten by the next save.
+func TestStoreCorruptFileIsKeptAside(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "presets.json")
+	if err := os.WriteFile(path, []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = NewStore(path).Load()
+	if b, err := os.ReadFile(path + ".bad"); err != nil || string(b) != "not json" {
+		t.Errorf("presets.json.bad = %q, %v", b, err)
+	}
+}
+
+// One invalid preset is skipped; the others survive, including a later save.
+func TestStoreSkipsOnlyTheBadPreset(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "presets.json")
+	data := `[{"name":"Good","options":[{"flag":"--temp","value":"0.3","hasValue":true}]},
+	          {"name":"Bad","options":[{"flag":"--threads","value":"8","hasValue":true}]}]`
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(path)
+	if err := s.Load(); err == nil || !strings.Contains(err.Error(), `"Bad"`) {
+		t.Errorf("Load = %v, want it to name the skipped preset", err)
+	}
+	if err := s.Save(Preset{Name: "New", Options: []Option{flag("--jinja")}}); err != nil {
+		t.Fatal(err)
+	}
+	again := NewStore(path)
+	if err := again.Load(); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range again.List() {
+		if !p.BuiltIn {
+			names = append(names, p.Name)
+		}
+	}
+	if !reflect.DeepEqual(names, []string{"Good", "New"}) {
+		t.Errorf("user presets after save = %v, want [Good New]", names)
+	}
+}
+
+func TestFromCommandSkipsBadValues(t *testing.T) {
+	p := FromCommand(`llama-server -m a.gguf --jinja=true --temp 0.4 --ctx-size`)
+	if _, err := Normalize(Preset{Name: "x", Options: p.Options}); err != nil {
+		t.Fatalf("FromCommand result doesn't validate: %v (%+v)", err, p.Options)
+	}
+	want := []Option{flag("--jinja"), value("--temp", "0.4")}
+	if !reflect.DeepEqual(p.Options, want) {
+		t.Errorf("FromCommand = %+v, want %+v", p.Options, want)
+	}
+}
+
+func TestNormalizeNeedsValues(t *testing.T) {
+	if _, err := Normalize(Preset{Name: "x", Options: []Option{flag("--ctx-size")}}); err == nil {
+		t.Error("--ctx-size without a value should not validate")
+	}
+}

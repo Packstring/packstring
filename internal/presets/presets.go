@@ -152,6 +152,9 @@ func Normalize(p Preset) (Preset, error) {
 		if !s.value && p.Options[i].HasValue {
 			return Preset{}, fmt.Errorf("option %q does not take a value", s.canonical)
 		}
+		if s.value && !p.Options[i].HasValue {
+			return Preset{}, fmt.Errorf("option %q needs a value", s.canonical)
+		}
 	}
 	return p, nil
 }
@@ -332,7 +335,7 @@ func FromCommand(cmd string) Preset {
 		}
 		seen[s.canonical] = true
 		o := Option{Flag: s.canonical}
-		if args[i].eq {
+		if args[i].eq && s.value {
 			o.HasValue = true
 			o.Value = args[i].value[strings.IndexByte(args[i].value, '=')+1:]
 		} else if s.value && i+1 < len(args) && !isLikelyFlag(args[i+1].value) {
@@ -343,6 +346,8 @@ func FromCommand(cmd string) Preset {
 			// llama.cpp accepts bare -fa as the old spelling for on.
 			o.HasValue = true
 			o.Value = "on"
+		} else if s.value {
+			continue // a value option with nothing after it: not worth saving
 		}
 		options = append(options, o)
 	}
@@ -363,29 +368,7 @@ func NewStore(path string) *Store { return &Store{path: path} }
 func (s *Store) Load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	b, err := os.ReadFile(s.path)
-	if errors.Is(err, os.ErrNotExist) {
-		s.users, s.loaded = nil, true
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var users []Preset
-	if err := json.Unmarshal(b, &users); err != nil {
-		s.users, s.loaded = nil, true // recoverable: the UI can save a clean file
-		return fmt.Errorf("read presets: %w", err)
-	}
-	for i := range users {
-		users[i].BuiltIn = false
-		users[i], err = Normalize(users[i])
-		if err != nil {
-			s.users, s.loaded = nil, true
-			return fmt.Errorf("read presets: %w", err)
-		}
-	}
-	s.users, s.loaded = users, true
-	return nil
+	return s.loadLocked()
 }
 
 func (s *Store) List() []Preset {
@@ -521,19 +504,31 @@ func (s *Store) loadLocked() error {
 	}
 	var users []Preset
 	if err := json.Unmarshal(b, &users); err != nil {
+		// Move the damaged file aside, so saving a preset afterwards doesn't
+		// silently overwrite presets the user might recover by hand.
 		s.users, s.loaded = nil, true
-		return fmt.Errorf("read presets: %w", err)
-	}
-	for i := range users {
-		users[i].BuiltIn = false
-		var err error
-		users[i], err = Normalize(users[i])
-		if err != nil {
-			s.users, s.loaded = nil, true
-			return fmt.Errorf("read presets: %w", err)
+		if mvErr := os.Rename(s.path, s.path+".bad"); mvErr != nil {
+			return fmt.Errorf("read presets: %w (and couldn't move it aside: %v)", err, mvErr)
 		}
+		return fmt.Errorf("read presets: %w (moved to %s.bad)", err, filepath.Base(s.path))
 	}
-	s.users, s.loaded = users, true
+	// Skip a preset that no longer validates rather than all of them: the
+	// next save rewrites the file from what's kept here.
+	var bad []string
+	kept := users[:0]
+	for _, u := range users {
+		u.BuiltIn = false
+		n, err := Normalize(u)
+		if err != nil {
+			bad = append(bad, fmt.Sprintf("%q: %v", u.Name, err))
+			continue
+		}
+		kept = append(kept, n)
+	}
+	s.users, s.loaded = kept, true
+	if len(bad) > 0 {
+		return fmt.Errorf("skipped presets: %s", strings.Join(bad, "; "))
+	}
 	return nil
 }
 
