@@ -28,6 +28,7 @@ func main() {
 	logSvc := NewLogService(oplog, sup)
 	gpus := &GPUService{}
 	lanesSvc := NewLanesService(sup, gpus)
+	logSvc.onModelLine = lanesSvc.acceptLogLine
 	cfgSvc := NewConfigService(sup)
 	cfgSvc.lanes = lanesSvc
 	presetsSvc := NewPresetsService(settings)
