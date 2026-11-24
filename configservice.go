@@ -124,6 +124,71 @@ func (c *ConfigService) Load() (ConfigView, error) {
 	return view(d), nil
 }
 
+// History lists saved config versions, newest first.
+func (c *ConfigService) History() ([]configstore.Version, error) {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	st, err := c.store()
+	if err != nil {
+		return nil, err
+	}
+	return st.History()
+}
+
+// ReadVersion returns the text of one saved config version.
+func (c *ConfigService) ReadVersion(id string) (string, error) {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	st, err := c.store()
+	if err != nil {
+		return "", err
+	}
+	b, err := st.Read(id)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// Snapshot saves the current config as a named version without changing it.
+func (c *ConfigService) Snapshot(name string) (configstore.Version, error) {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	st, err := c.store()
+	if err != nil {
+		return configstore.Version{}, err
+	}
+	v, err := st.Snapshot(name)
+	if err != nil {
+		logEvent("", logstore.Error, "Saving config.yaml snapshot failed: %v", err)
+		return configstore.Version{}, err
+	}
+	logEvent("", logstore.Info, "Saved config.yaml snapshot %q", v.Name)
+	return v, nil
+}
+
+// RenameSnapshot changes a named snapshot's display name.
+func (c *ConfigService) RenameSnapshot(id, name string) error {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	st, err := c.store()
+	if err != nil {
+		return err
+	}
+	return st.Rename(id, name)
+}
+
+// DeleteSnapshot removes a named snapshot.
+func (c *ConfigService) DeleteSnapshot(id string) error {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	st, err := c.store()
+	if err != nil {
+		return err
+	}
+	return st.Delete(id)
+}
+
 // Validate checks text against the schema only (fast; for live feedback).
 func (c *ConfigService) Validate(text string) []configstore.Problem {
 	return configstore.Validate([]byte(text))
@@ -166,6 +231,31 @@ func (c *ConfigService) Save(text, baseHash string, force bool) (SaveResult, err
 	}
 	if err == nil && res.Saved && c.lanes != nil {
 		// llama-swap stops every model when it reloads the file; reload them.
+		c.lanes.RestoreAfterReload(prev, "")
+	}
+	return res, err
+}
+
+// Restore validates and saves a saved config version like any other edit.
+func (c *ConfigService) Restore(id, baseHash string) (SaveResult, error) {
+	text, err := c.ReadVersion(id)
+	if err != nil {
+		return SaveResult{}, err
+	}
+	var prev []string
+	if c.lanes != nil {
+		prev = c.lanes.RunningIDs()
+	}
+	res, err := c.save(text, baseHash, false)
+	switch {
+	case err != nil:
+		logEvent("", logstore.Error, "Restoring config.yaml failed: %v", err)
+	case res.Saved:
+		logEvent("", logstore.Info, "Restored config.yaml from version %s (%d warnings)", id, len(res.Problems))
+	case res.Conflict:
+		logEvent("", logstore.Warn, "Didn't restore config.yaml: it changed on disk since it was opened")
+	}
+	if err == nil && res.Saved && c.lanes != nil {
 		c.lanes.RestoreAfterReload(prev, "")
 	}
 	return res, err

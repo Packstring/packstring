@@ -255,6 +255,109 @@ func TestStoreSaveBackupsAndConflicts(t *testing.T) {
 	}
 }
 
+func TestHistorySnapshotsAndIDs(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	orig := "models: {}\n"
+	if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(path)
+	s.KeepBackup = 2
+
+	snap, err := s.Snapshot("Before the edit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Name != "Before the edit" || !s.isNamedID(snap.ID) {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	if got, err := s.Read(snap.ID); err != nil || string(got) != orig {
+		t.Fatalf("read snapshot: %q, %v", got, err)
+	}
+	time.Sleep(2 * time.Millisecond)
+
+	cur, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		cur, err = s.Save(cur.Text+"# edit\n", cur.Hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	versions, err := s.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != 3 {
+		t.Fatalf("history length = %d, want named snapshot plus two backups: %+v", len(versions), versions)
+	}
+	if versions[len(versions)-1].Name != snap.Name {
+		t.Errorf("history names = %+v, want snapshot last by time", versions)
+	}
+	for _, v := range versions[:2] {
+		if v.Name != "" || v.Size == 0 {
+			t.Errorf("automatic version = %+v", v)
+		}
+	}
+
+	if err := s.Rename(snap.ID, "Renamed"); err != nil {
+		t.Fatal(err)
+	}
+	versions, err = s.History()
+	if err != nil || versions[len(versions)-1].Name != "Renamed" {
+		t.Fatalf("renamed history = %+v, %v", versions, err)
+	}
+	if err := s.Delete(snap.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Read(snap.ID); err == nil {
+		t.Error("deleted snapshot is still readable")
+	}
+
+	for _, id := range []string{"../config.yaml", `..\config.yaml`, "..hidden", "a/b", "config.yaml"} {
+		if _, err := s.Read(id); err == nil {
+			t.Errorf("Read(%q) succeeded", id)
+		}
+	}
+	safe, err := s.Snapshot("Release / 1 ..")
+	if err != nil || strings.ContainsAny(safe.ID, `/\\`) || strings.Contains(safe.ID, "..") {
+		t.Fatalf("unsafe snapshot id: %+v, %v", safe, err)
+	}
+	found := false
+	for _, v := range mustHistory(t, s) {
+		if v.ID == safe.ID && v.Name == "Release / 1 .." {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("snapshot display name was not retained safely")
+	}
+	if err := s.Rename(filepath.Base(mustFirstBackup(t, s)), "name"); err == nil {
+		t.Error("renamed an automatic backup")
+	}
+}
+
+func mustHistory(t *testing.T, s *Store) []Version {
+	t.Helper()
+	h, err := s.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func mustFirstBackup(t *testing.T, s *Store) string {
+	t.Helper()
+	b, err := s.Backups()
+	if err != nil || len(b) == 0 {
+		t.Fatalf("backups: %v (%d)", err, len(b))
+	}
+	return b[0]
+}
+
 func TestWatchSeesExternalChange(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	os.WriteFile(path, []byte("models: {}\n"), 0o644)
@@ -339,4 +442,73 @@ func TestValidateWithRealLlamaSwap(t *testing.T) {
 		t.Fatalf("broken config should fail: %v %+v", err, probs)
 	}
 	t.Logf("llama-swap says: %s", probs[0].Message)
+}
+
+// Backups made by earlier releases (local time, millisecond names) must not
+// outrank new ones when pruning, or the newest backup is the one deleted.
+func TestPruneKeepsNewBackupAfterUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("a: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(path)
+	s.KeepBackup = 2
+	if err := os.MkdirAll(s.backupDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i, ago := range []time.Duration{2 * time.Minute, time.Minute} {
+		name := "config-" + time.Now().Add(-ago).Format("20060102-150405.000") + ".yaml"
+		if err := os.WriteFile(filepath.Join(s.backupDir(), name), []byte{byte('0' + i)}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Save("a: 2\n", ""); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.Backups()
+	if err != nil || len(all) != 2 {
+		t.Fatalf("Backups = %v, %v; want 2", all, err)
+	}
+	if b, _ := os.ReadFile(all[0]); string(b) != "a: 1\n" {
+		t.Errorf("newest backup holds %q, want the config before the save", b)
+	}
+}
+
+// Glob metacharacters in the config's name must not hide its backups.
+func TestBackupsWithBracketsInName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config[1].yaml")
+	if err := os.WriteFile(path, []byte("a: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(path)
+	if _, err := s.Save("a: 2\n", ""); err != nil {
+		t.Fatal(err)
+	}
+	if all, err := s.Backups(); err != nil || len(all) != 1 {
+		t.Errorf("Backups = %v, %v; want 1", all, err)
+	}
+}
+
+// A snapshot whose file was deleted by hand can still be removed from the list.
+func TestDeleteSnapshotWithMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("a: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(path)
+	v, err := s.Snapshot("good")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(s.backupDir(), v.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(v.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	names, err := s.metadata()
+	if err != nil || names[v.ID] != "" {
+		t.Errorf("metadata still names %s: %v, %v", v.ID, names, err)
+	}
 }
