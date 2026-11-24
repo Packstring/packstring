@@ -221,25 +221,27 @@ func (e *ExploreService) folders() []ModelDir {
 }
 
 func (e *ExploreService) inLibrary(id string, q hf.Quant, folders []ModelDir) string {
+	if len(q.Files) == 0 {
+		return ""
+	}
 	for _, d := range folders {
-		ok := true
-		for _, f := range q.Files {
+		first := ""
+		for i, f := range q.Files {
 			p, err := hf.LocalPath(d.Path, id, f)
 			if err != nil {
-				ok = false
+				first = ""
 				break
 			}
-			st, err := os.Stat(p)
-			if err != nil || st.Size() != f.Size {
-				ok = false
+			if st, err := os.Stat(p); err != nil || st.Size() != f.Size {
+				first = ""
 				break
+			}
+			if i == 0 {
+				first = p
 			}
 		}
-		if ok {
-			p, err := hf.LocalPath(d.Path, id, q.Files[0])
-			if err == nil {
-				return p
-			}
+		if first != "" {
+			return first
 		}
 	}
 	return ""
@@ -277,6 +279,9 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 		return errors.New("no such quant: " + quantID)
 	}
 	q := d.Quants[qi]
+	if len(q.Files) == 0 { // before any side effect; dests[0] below is the model file
+		return errors.New("this quant has no files to download")
+	}
 	if d.Gated && !e.hub.HasToken() {
 		return errors.New("this model is gated: add your Hugging Face token (and accept the model's terms on its page) to download it")
 	}

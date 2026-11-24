@@ -207,3 +207,18 @@ func TestRemoveOnlyUnderRoot(t *testing.T) {
 		t.Error("folder outside root was deleted")
 	}
 }
+
+// With a drive root as the builds root, Dir(absDir) == absDir == root, so
+// the old check passed and Remove would have deleted the whole drive. Only
+// the pure check is tested here: never call Remove with a real drive root.
+func TestBuildDirRefusesDriveRoot(t *testing.T) {
+	tmp := t.TempDir()
+	vol := filepath.VolumeName(tmp) + string(filepath.Separator) // C:\ (or / on Linux)
+	if dir, err := buildDir(vol, filepath.Join(vol, "llama-server.exe")); err == nil {
+		t.Errorf("buildDir accepted the drive root itself (%q)", dir)
+	}
+	// A normal build folder under that root is still allowed.
+	if dir, err := buildDir(tmp, filepath.Join(tmp, "b1-vulkan", "llama-server.exe")); err != nil || dir != filepath.Join(tmp, "b1-vulkan") {
+		t.Errorf("normal build: %q, %v", dir, err)
+	}
+}
