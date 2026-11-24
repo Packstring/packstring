@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -29,6 +31,31 @@ var (
 	iidIDXGIFactory1                 = syscall.GUID{Data1: 0x770aae78, Data2: 0xf26f, Data3: 0x4dba, Data4: [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}}
 	errDXGINotFound          uintptr = 0x887A0002
 )
+
+// Windows is value-shaped in callers, so keep its shared adapter snapshot here.
+var adapterListCache struct {
+	sync.RWMutex
+	gpus  []GPU
+	valid bool
+	at    time.Time // when gpus was enumerated
+}
+
+// staleAfter limits re-enumeration when an adapter has no counter (a driver
+// restart can change its LUID), so a GPU that never reports one can't make
+// every sample enumerate again.
+const staleAfter = 30 * time.Second
+
+type pdhCounter struct {
+	path    string
+	query   uintptr
+	counter uintptr
+}
+
+// Keep one query per path; each Windows value uses the same provider state.
+var pdhCounters = struct {
+	sync.Mutex
+	byPath map[string]*pdhCounter
+}{byPath: map[string]*pdhCounter{}}
 
 const (
 	vtblRelease       = 2
@@ -114,6 +141,11 @@ func (Windows) List() ([]GPU, error) {
 			Integrated: uint64(d.DedicatedVideoMemory) < integratedMax,
 		})
 	}
+	adapterListCache.Lock()
+	adapterListCache.gpus = append([]GPU(nil), gpus...)
+	adapterListCache.valid = true
+	adapterListCache.at = time.Now()
+	adapterListCache.Unlock()
 	return gpus, nil
 }
 
@@ -123,13 +155,25 @@ func luidString(l luid) string {
 
 // Sample reads dedicated VRAM usage per adapter from the performance counters.
 func (w Windows) Sample() ([]Sample, error) {
-	gpus, err := w.List()
-	if err != nil {
-		return nil, err
+	adapterListCache.RLock()
+	valid, at := adapterListCache.valid, adapterListCache.at
+	gpus := append([]GPU(nil), adapterListCache.gpus...)
+	adapterListCache.RUnlock()
+	if !valid {
+		var err error
+		if gpus, err = w.List(); err != nil {
+			return nil, err
+		}
+		at = time.Now()
 	}
 	usage, err := adapterDedicatedUsage()
 	if err != nil {
 		return nil, err
+	}
+	if missingCounter(gpus, usage) && time.Since(at) > staleAfter {
+		if fresh, err := w.List(); err == nil {
+			gpus = fresh
+		}
 	}
 	out := make([]Sample, 0, len(gpus))
 	for _, g := range gpus {
@@ -137,6 +181,15 @@ func (w Windows) Sample() ([]Sample, error) {
 		out = append(out, Sample{Index: g.Index, UsedMiB: used, FreeMiB: max(g.TotalMiB-used, 0)})
 	}
 	return out, nil
+}
+
+func missingCounter(gpus []GPU, usage map[string]int64) bool {
+	for _, g := range gpus {
+		if _, ok := usage[g.LUID]; !ok {
+			return true
+		}
+	}
+	return false
 }
 
 // adapterDedicatedUsage returns bytes in use per adapter LUID prefix, summed over physical parts.
@@ -170,21 +223,9 @@ func (Windows) Processes() ([]ProcessUsage, error) {
 	}
 	sum := map[key]int64{}
 	for _, it := range items {
-		name := strings.ToLower(it.name)
-		rest, ok := strings.CutPrefix(name, "pid_")
+		pid, luidPart, ok := parseProcessCounterName(it.name)
 		if !ok {
 			continue
-		}
-		pidStr, luidPart, ok := strings.Cut(rest, "_")
-		if !ok {
-			continue
-		}
-		var pid int
-		if _, err := fmt.Sscan(pidStr, &pid); err != nil {
-			continue
-		}
-		if i := strings.Index(luidPart, "_phys_"); i > 0 {
-			luidPart = luidPart[:i]
 		}
 		sum[key{pid, luidPart}] += it.value
 	}
@@ -204,18 +245,57 @@ type counterItem struct {
 
 // counterArray reads every instance of a wildcard PDH counter once.
 func counterArray(counterPath string) ([]counterItem, error) {
+	pdhCounters.Lock()
+	defer pdhCounters.Unlock()
+
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		counter := pdhCounters.byPath[counterPath]
+		if counter == nil {
+			var err error
+			counter, err = newPDHCounter(counterPath)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			pdhCounters.byPath[counterPath] = counter
+		}
+		items, err := counter.read()
+		if err == nil {
+			return items, nil
+		}
+		lastErr = err
+		counter.close()
+		delete(pdhCounters.byPath, counterPath)
+	}
+	return nil, lastErr
+}
+
+func newPDHCounter(counterPath string) (*pdhCounter, error) {
 	var query uintptr
 	if r, _, _ := procPdhOpenQuery.Call(0, 0, uintptr(unsafe.Pointer(&query))); r != 0 {
 		return nil, fmt.Errorf("PdhOpenQuery: 0x%08x", r)
 	}
-	defer procPdhCloseQuery.Call(query)
-
+	c := &pdhCounter{path: counterPath, query: query}
 	path, _ := syscall.UTF16PtrFromString(counterPath)
-	var counter uintptr
-	if r, _, _ := procPdhAddEnglishCounter.Call(query, uintptr(unsafe.Pointer(path)), 0, uintptr(unsafe.Pointer(&counter))); r != 0 {
+	if r, _, _ := procPdhAddEnglishCounter.Call(query, uintptr(unsafe.Pointer(path)), 0, uintptr(unsafe.Pointer(&c.counter))); r != 0 {
+		c.close()
 		return nil, fmt.Errorf("PdhAddEnglishCounter: 0x%08x", r)
 	}
-	if r, _, _ := procPdhCollectQueryData.Call(query); r != 0 {
+	return c, nil
+}
+
+func (c *pdhCounter) close() {
+	if c.query != 0 {
+		procPdhCloseQuery.Call(c.query)
+		c.query = 0
+		c.counter = 0
+	}
+}
+
+// Each collect refreshes wildcard instances; a new process needs no new query.
+func (c *pdhCounter) read() ([]counterItem, error) {
+	if r, _, _ := procPdhCollectQueryData.Call(c.query); r != 0 {
 		return nil, fmt.Errorf("PdhCollectQueryData: 0x%08x", r)
 	}
 
@@ -226,15 +306,15 @@ func counterArray(counterPath string) ([]counterItem, error) {
 		Value   int64
 	}
 	var size, count uint32
-	r, _, _ := procPdhGetFormattedArray.Call(counter, pdhFmtLarge, uintptr(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&count)), 0)
+	r, _, _ := procPdhGetFormattedArray.Call(c.counter, pdhFmtLarge, uintptr(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&count)), 0)
 	if r != pdhMoreData {
 		return nil, fmt.Errorf("PdhGetFormattedCounterArray (size): 0x%08x", r)
 	}
 	if size == 0 {
-		return nil, errors.New("no instances of " + counterPath)
+		return nil, errors.New("no instances of " + c.path)
 	}
 	buf := make([]byte, size)
-	r, _, _ = procPdhGetFormattedArray.Call(counter, pdhFmtLarge, uintptr(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&buf[0])))
+	r, _, _ = procPdhGetFormattedArray.Call(c.counter, pdhFmtLarge, uintptr(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&buf[0])))
 	if r != 0 {
 		return nil, fmt.Errorf("PdhGetFormattedCounterArray: 0x%08x", r)
 	}
@@ -245,6 +325,17 @@ func counterArray(counterPath string) ([]counterItem, error) {
 		out = append(out, counterItem{utf16PtrToString(it.Name), it.Value})
 	}
 	return out, nil
+}
+
+// Close releases the long-lived PDH handles when the GPU service shuts down.
+func (Windows) Close() error {
+	pdhCounters.Lock()
+	defer pdhCounters.Unlock()
+	for path, counter := range pdhCounters.byPath {
+		counter.close()
+		delete(pdhCounters.byPath, path)
+	}
+	return nil
 }
 
 func utf16PtrToString(p *uint16) string {
