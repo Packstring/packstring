@@ -24,6 +24,9 @@ type Settings struct {
 	GPULayers   int    `json:"gpuLayers,omitempty"`
 	Batch       int    `json:"batch,omitempty"`
 	UBatch      int    `json:"ubatch,omitempty"`
+	// CPUMoE keeps the experts of this many layers on the CPU (-ncmoe), so a
+	// MoE model slightly too big for the GPU can still run there.
+	CPUMoE int `json:"cpuMoe,omitempty"`
 }
 
 // SettingsForPreset returns the fixed settings shared by every build.
@@ -88,6 +91,9 @@ func ArgsFor(modelPath, device string, s Settings) ([]string, error) {
 	}
 	if s.UBatch > 0 {
 		args = append(args, "-ub", fmt.Sprint(s.UBatch))
+	}
+	if s.CPUMoE > 0 {
+		args = append(args, "-ncmoe", fmt.Sprint(s.CPUMoE))
 	}
 	args = append(args, "-o", "json")
 	return args, nil

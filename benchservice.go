@@ -103,7 +103,11 @@ func (s *BenchService) Results(modelPath string) []bench.Record {
 
 // Run validates the model and selected builds, then starts the benchmark in
 // the background so the Models page remains responsive.
-func (s *BenchService) Run(modelPath string, gpuIndex int, buildPaths []string, preset string) error {
+//
+// cpuMoE keeps the experts of that many layers on the CPU (llama-bench
+// -ncmoe), for MoE models slightly too big for the GPU; 0 keeps everything
+// on the GPU.
+func (s *BenchService) Run(modelPath string, gpuIndex int, buildPaths []string, preset string, cpuMoE int) error {
 	if s.store == nil {
 		return errors.New("benchmark results file is unavailable")
 	}
@@ -112,6 +116,9 @@ func (s *BenchService) Run(modelPath string, gpuIndex int, buildPaths []string, 
 	}
 	if _, err := bench.SettingsForPreset(preset); err != nil {
 		return err
+	}
+	if cpuMoE < 0 {
+		return errors.New("CPU expert layers can't be negative")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -137,7 +144,7 @@ func (s *BenchService) Run(modelPath string, gpuIndex int, buildPaths []string, 
 	if !ok {
 		return fail(fmt.Errorf("GPU %d is not installed", gpuIndex))
 	}
-	if err := s.checkFit(modelPath, g); err != nil {
+	if err := s.checkFit(modelPath, g, cpuMoE); err != nil {
 		return fail(err)
 	}
 	targets, err := s.targets(gpuIndex, buildPaths)
@@ -148,8 +155,36 @@ func (s *BenchService) Run(modelPath string, gpuIndex int, buildPaths []string, 
 		return fail(err)
 	}
 
-	go s.run(ctx, cancel, modelPath, g, targets, preset)
+	go s.run(ctx, cancel, modelPath, g, targets, preset, cpuMoE)
 	return nil
+}
+
+// SuggestCPUMoE returns the fewest layers whose experts must stay on the CPU
+// for the model to fit the GPU's free VRAM: 0 if it fits as it is, -1 if it
+// doesn't fit even with every layer's experts on the CPU. Fewer is faster,
+// but too few makes the NVIDIA driver on Windows spill into shared system
+// memory instead of failing, which is several times slower; the fit check's
+// margin keeps clear of that (measured on a 4070 Ti SUPER with Inkling-2-Mini:
+// 2 layers spilled at 17.7 tok/s, 3 ran at 53).
+func (s *BenchService) SuggestCPUMoE(modelPath string, gpuIndex int) (int, error) {
+	g, ok := s.gpu(gpuIndex)
+	if !ok {
+		return 0, fmt.Errorf("GPU %d is not installed", gpuIndex)
+	}
+	layers, perLayer, err := estimator.ExpertLayers(modelPath)
+	if err != nil {
+		return 0, err
+	}
+	maxN := layers
+	if perLayer == 0 {
+		maxN = 0 // dense model: nothing to move
+	}
+	for n := 0; n <= maxN; n++ {
+		if s.checkFit(modelPath, g, n) == nil {
+			return n, nil
+		}
+	}
+	return -1, nil
 }
 
 func (s *BenchService) gpu(index int) (gpu.GPU, bool) {
@@ -161,13 +196,26 @@ func (s *BenchService) gpu(index int) (gpu.GPU, bool) {
 	return gpu.GPU{}, false
 }
 
-func (s *BenchService) checkFit(modelPath string, g gpu.GPU) error {
+func (s *BenchService) checkFit(modelPath string, g gpu.GPU, cpuMoE int) error {
 	est, err := estimator.Estimate(estimator.Request{Model: modelPath, Ctx: defaultCtx, FlashAttn: true})
 	if err != nil {
 		return fmt.Errorf("could not estimate %s: %w", filepath.Base(modelPath), err)
 	}
 	if len(est.PerGPUMiB) == 0 {
 		return fmt.Errorf("could not estimate VRAM for %s", filepath.Base(modelPath))
+	}
+	if cpuMoE > 0 {
+		layers, perLayer, err := estimator.ExpertLayers(modelPath)
+		switch {
+		case err != nil:
+			return fmt.Errorf("could not read %s's layers: %w", filepath.Base(modelPath), err)
+		case perLayer == 0:
+			return fmt.Errorf("%s isn't a MoE model, so there are no expert layers to keep on the CPU", filepath.Base(modelPath))
+		case cpuMoE > layers:
+			return fmt.Errorf("%s has %d layers; it can keep at most %d layers' experts on the CPU", filepath.Base(modelPath), layers, layers)
+		}
+		// Those layers' experts load into system RAM instead of VRAM.
+		est.PerGPUMiB[0] -= cpuMoE * perLayer
 	}
 	free := s.models.freeMiB()
 	freeMiB, ok := free[g.Index]
@@ -177,7 +225,7 @@ func (s *BenchService) checkFit(modelPath string, g gpu.GPU) error {
 	need := s.models.correctedNeed(est.PerGPUMiB[0], g)
 	status := fitOn(need, g, free, s.lanes.otherMiB(s.lanes.gpuInfo()))
 	if status != FitNow {
-		return fmt.Errorf("%s needs about %.1f GiB, but only %.1f GiB is free on %s; close or unload another model/app before benchmarking", filepath.Base(modelPath), gib(need), gib(freeMiB), g.Name)
+		return fmt.Errorf("%s needs about %.1f GiB, but only %.1f GiB is free on %s; close or unload another model/app before benchmarking%s", filepath.Base(modelPath), gib(need), gib(freeMiB), g.Name, cpuMoEHint(cpuMoE))
 	}
 	return nil
 }
@@ -228,10 +276,11 @@ func (s *BenchService) gpuName(index int) string {
 	return fmt.Sprintf("GPU %d", index)
 }
 
-func (s *BenchService) run(ctx context.Context, cancel context.CancelFunc, modelPath string, g gpu.GPU, targets []benchTarget, preset string) {
+func (s *BenchService) run(ctx context.Context, cancel context.CancelFunc, modelPath string, g gpu.GPU, targets []benchTarget, preset string, cpuMoE int) {
 	defer cancel()
 	defer s.finish()
 	settings, _ := bench.SettingsForPreset(preset)
+	settings.CPUMoE = cpuMoE
 	modelSize := int64(0)
 	if st, err := os.Stat(modelPath); err == nil {
 		modelSize = st.Size()
@@ -278,7 +327,7 @@ func (s *BenchService) run(ctx context.Context, cancel context.CancelFunc, model
 }
 
 func (s *BenchService) runOne(ctx context.Context, modelPath string, target benchTarget, preset string, settings bench.Settings, g gpu.GPU, modelSize int64) (bench.Record, string, error) {
-	args, err := bench.Args(modelPath, target.device, preset)
+	args, err := bench.ArgsFor(modelPath, target.device, settings)
 	if err != nil {
 		return bench.Record{}, "", err
 	}
@@ -382,4 +431,12 @@ func (s *BenchService) Cancel() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// cpuMoEHint points at the CPU expert layers setting when it isn't in use.
+func cpuMoEHint(cpuMoE int) string {
+	if cpuMoE > 0 {
+		return ", or keep more expert layers on the CPU"
+	}
+	return " (for a MoE model, keeping some expert layers on the CPU can make it fit)"
 }

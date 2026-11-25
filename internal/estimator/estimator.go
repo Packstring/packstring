@@ -265,3 +265,26 @@ func quantFamily(s string) string {
 	}
 	return s
 }
+
+// ExpertLayers returns a model's layer count and the MiB of expert weights
+// in each layer (MoE "_exps" tensors), so callers can work out how much VRAM
+// keeping N layers' experts on the CPU (llama.cpp -ncmoe/--n-cpu-moe) saves.
+// Dense models return 0 MiB per layer.
+func ExpertLayers(path string) (layers, perLayerMiB int, err error) {
+	f, err := gguf.ParseGGUFFile(path, gguf.SkipLargeMetadata(), gguf.UseMMap())
+	if err != nil {
+		return 0, 0, err
+	}
+	layers = int(f.Architecture().BlockCount)
+	var exps uint64
+	for _, t := range f.TensorInfos {
+		if strings.Contains(t.Name, "_exps") {
+			exps += t.Bytes()
+		}
+	}
+	if layers == 0 || exps == 0 {
+		return layers, 0, nil
+	}
+	// Round down: claiming a little less is freed keeps the fit check cautious.
+	return layers, int(exps / uint64(layers) >> 20), nil
+}
