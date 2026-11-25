@@ -49,21 +49,43 @@ func NewExploreService(m *ModelsService, st *settingsStore) *ExploreService {
 	return e
 }
 
+// ExploreFilters are the filters used by Explore's Hugging Face search.
+type ExploreFilters struct {
+	Task    string `json:"task"`
+	MoeOnly bool   `json:"moeOnly"`
+}
+
+// SearchFilters returns the filters last used in Explore.
+func (e *ExploreService) SearchFilters() ExploreFilters {
+	if e.st == nil {
+		return ExploreFilters{}
+	}
+	set := e.st.get()
+	return ExploreFilters{Task: set.ExploreTask, MoeOnly: set.ExploreMoeOnly}
+}
+
 // Search lists GGUF repos on Hugging Face. sortBy: trendingScore (default),
 // downloads, likes, lastModified.
-func (e *ExploreService) Search(query, sortBy string) ([]hf.Repo, error) {
+func (e *ExploreService) Search(query, sortBy, task string, moeOnly bool) ([]hf.Repo, error) {
+	if e.st != nil {
+		_, _ = e.st.update(func(set *Settings) {
+			set.ExploreTask = task
+			set.ExploreMoeOnly = moeOnly
+		})
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return e.hub.Search(ctx, query, sortBy, 40)
+	return e.hub.Search(ctx, query, sortBy, 40, hf.SearchOptions{Task: task, MoeOnly: moeOnly})
 }
 
 // QuantFit is the estimate for one quant, filled in in the background.
 type QuantFit struct {
-	Done    bool     `json:"done"`
-	NeedMiB int      `json:"needMiB"` // one GPU at the default context
-	Fits    []GPUFit `json:"fits"`
-	Overall string   `json:"overall"`
-	Error   string   `json:"error"`
+	Done        bool     `json:"done"`
+	NeedMiB     int      `json:"needMiB"`     // one GPU at the default context
+	ExpertCount int      `json:"expertCount"` // number of experts in a sized GGUF
+	Fits        []GPUFit `json:"fits"`
+	Overall     string   `json:"overall"`
+	Error       string   `json:"error"`
 }
 
 // ExploreDetail is the details panel.
@@ -163,6 +185,9 @@ func (e *ExploreService) size(id string, q hf.Quant, f *QuantFit) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	f.Done = true
+	if err == nil {
+		f.ExpertCount = est.ExpertCount
+	}
 	switch {
 	case err != nil:
 		f.Error = err.Error()

@@ -232,17 +232,88 @@ func hasTag(tags []string, t string) bool {
 // Sorts the search supports.
 var sorts = map[string]bool{"trendingScore": true, "downloads": true, "likes": true, "lastModified": true}
 
+// SearchOptions narrows a GGUF search. An empty Task leaves the pipeline tag
+// unfiltered; MoeOnly adds the Hub's MoE filter.
+type SearchOptions struct {
+	Task    string
+	MoeOnly bool
+}
+
 // Search finds GGUF repos. An empty query lists them by sortBy (default
-// trending), which stands in for LM Studio's staff picks.
-func (c *Client) Search(ctx context.Context, query, sortBy string, limit int) ([]Repo, error) {
+// trending), which stands in for LM Studio's staff picks. The optional
+// options argument keeps callers that only need the old search working.
+func (c *Client) Search(ctx context.Context, query, sortBy string, limit int, options ...SearchOptions) ([]Repo, error) {
 	if !sorts[sortBy] {
 		sortBy = "trendingScore"
 	}
 	if limit <= 0 || limit > 100 {
 		limit = 40
 	}
+	var opt SearchOptions
+	if len(options) > 0 {
+		opt = options[0]
+	}
+	if !SearchTasks[opt.Task] {
+		opt.Task = "" // unknown task: search everything rather than send it on
+	}
+	tasks := []string{opt.Task}
+	if opt.Task == "feature-extraction" {
+		// Embedding repos use both tags on the Hub; merge them below.
+		tasks = []string{"feature-extraction", "sentence-similarity"}
+	}
+
+	lists := make([][]Repo, 0, len(tasks))
+	for _, task := range tasks {
+		ms, err := c.search(ctx, query, sortBy, limit, task, opt.MoeOnly)
+		if err != nil {
+			return nil, err
+		}
+		lists = append(lists, ms)
+	}
+	return interleave(lists, limit), nil
+}
+
+// SearchTasks are the Hub pipeline tags Explore can filter by: the tasks
+// llama.cpp can serve.
+var SearchTasks = map[string]bool{
+	"": true, "text-generation": true, "image-text-to-text": true, "feature-extraction": true,
+	"text-ranking": true, "automatic-speech-recognition": true, "text-to-speech": true,
+}
+
+// interleave merges ranked lists turn by turn, dropping repeats, so both
+// halves of a merged search (feature-extraction + sentence-similarity) keep
+// their best results near the top, and stops at limit.
+func interleave(lists [][]Repo, limit int) []Repo {
+	seen := map[string]bool{}
+	var out []Repo
+	for i := 0; len(out) < limit; i++ {
+		more := false
+		for _, l := range lists {
+			if i >= len(l) {
+				continue
+			}
+			more = true
+			if m := l[i]; !seen[m.ID] && len(out) < limit {
+				seen[m.ID] = true
+				out = append(out, m)
+			}
+		}
+		if !more {
+			break
+		}
+	}
+	return out
+}
+
+func (c *Client) search(ctx context.Context, query, sortBy string, limit int, task string, moeOnly bool) ([]Repo, error) {
 	q := url.Values{}
 	q.Set("filter", "gguf")
+	if moeOnly {
+		q.Add("filter", "moe")
+	}
+	if task != "" {
+		q.Set("pipeline_tag", task)
+	}
 	q.Set("sort", sortBy)
 	q.Set("direction", "-1")
 	q.Set("limit", fmt.Sprint(limit))
