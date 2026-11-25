@@ -41,7 +41,8 @@
   };
   const number = (value: number) => value > 0 ? value.toFixed(1) : '–';
   const milliseconds = (value: number) => value > 0 ? `${value.toFixed(1)} ms` : '–';
-  const requests = (window: PerfWindow) => `${window.requests} · ${window.requestsPerMinute.toFixed(1)}/min`;
+  const requests = (window: PerfWindow) =>
+    `${window.requests}${window.running ? ` (${window.running} running)` : ''} · ${window.requestsPerMinute.toFixed(1)}/min`;
 
   function sparkPath(values: number[]) {
     if (values.length === 0) return '';

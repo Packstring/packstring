@@ -43,6 +43,10 @@ type PerfWindow struct {
 	GenerationP50TokensPerSecond     float64 `json:"generationP50TokensPerSecond"`
 	GenerationP95TokensPerSecond     float64 `json:"generationP95TokensPerSecond"`
 	TimeToFirstTokenAverageMS        float64 `json:"timeToFirstTokenAverageMs"`
+	// Running is how many of Requests are still generating. They count at
+	// their generation speed so far; prompt figures come only from finished
+	// requests (llama-server reports prompt time when a request ends).
+	Running int `json:"running"`
 }
 
 // PerfPoint is a request-sized point for the two sparklines.
@@ -166,8 +170,8 @@ func (s *PerfService) Get() PerfView {
 		item.Live = liveByID[model.ID]
 		sort.Slice(item.Live, func(i, j int) bool { return item.Live[i].Slot < item.Live[j].Slot })
 		item.LastRequest = lastRequest(rows)
-		item.OneMinute = window(rows, now, time.Minute)
-		item.FifteenMinutes = window(rows, now, perfWindowSize)
+		item.OneMinute = window(rows, item.Live, now, time.Minute)
+		item.FifteenMinutes = window(rows, item.Live, now, perfWindowSize)
 		out.Models = append(out.Models, item)
 	}
 	// Ask each ready model for its slots at once, so one slow model doesn't
@@ -275,7 +279,9 @@ func lastRequest(rows []perf.Record) *PerfRequest {
 	return &out
 }
 
-func window(rows []perf.Record, now time.Time, duration time.Duration) PerfWindow {
+// window summarises finished requests in the period plus the ones still
+// generating, so a long request shows up before it ends.
+func window(rows []perf.Record, live []PerfLive, now time.Time, duration time.Duration) PerfWindow {
 	cut := now.Add(-duration)
 	var prompt, generation, ttft []float64
 	count := 0
@@ -294,6 +300,13 @@ func window(rows []perf.Record, now time.Time, duration time.Duration) PerfWindo
 			ttft = append(ttft, r.PromptMS)
 		}
 	}
+	// Live entries are at most perfLiveMaxAge old, so always inside the window.
+	for _, l := range live {
+		count++
+		if l.AverageTokensPerSecond > 0 {
+			generation = append(generation, l.AverageTokensPerSecond)
+		}
+	}
 	sort.Float64s(prompt)
 	sort.Float64s(generation)
 	sort.Float64s(ttft)
@@ -302,6 +315,7 @@ func window(rows []perf.Record, now time.Time, duration time.Duration) PerfWindo
 		PromptAverageTokensPerSecond: average(prompt), PromptP50TokensPerSecond: percentile(prompt, .50), PromptP95TokensPerSecond: percentile(prompt, .95),
 		GenerationAverageTokensPerSecond: average(generation), GenerationP50TokensPerSecond: percentile(generation, .50), GenerationP95TokensPerSecond: percentile(generation, .95),
 		TimeToFirstTokenAverageMS: average(ttft),
+		Running:                   len(live),
 	}
 }
 
