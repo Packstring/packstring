@@ -70,3 +70,35 @@ func TestRetarget(t *testing.T) {
 		}
 	}
 }
+
+func TestRewriteRoundTripKeepsUnrelatedArguments(t *testing.T) {
+	raw := "llama-server --model \"C:\\models\\my model.gguf\" --port ${PORT} -c 4096 --batch-size=1024 --device Vulkan0\n# keep this\n --temp 0.7 --top-p 0.9 --repeat-penalty 1.1"
+	c := Parse(raw)
+	tuning := TuningFromCmd(c)
+	tuning.Ctx = "8192"
+	got, err := Rewrite(raw, tuning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "llama-server --model \"C:\\models\\my model.gguf\" --port ${PORT} -c 8192 --batch-size=1024 --device Vulkan0\n# keep this\n --temp 0.7 --top-p 0.9 --repeat-penalty 1.1"
+	if got != want {
+		t.Fatalf("Rewrite = %q\nwant   %q", got, want)
+	}
+	if reparsed := Parse(got); reparsed.Ctx != 8192 || reparsed.Model != `C:\models\my model.gguf` || reparsed.Temp != 0.7 || reparsed.TopP != 0.9 {
+		t.Fatalf("reparsed = %+v", reparsed)
+	}
+}
+
+func TestRewriteAddsMissingSettingsAndHandlesEquals(t *testing.T) {
+	got, err := Rewrite("llama-server --model m.gguf --device CUDA0", Tuning{Batch: "2048", FlashAttn: "off", Threads: "16"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "llama-server --model m.gguf --device CUDA0 -b 2048 -fa off -t 16" {
+		t.Errorf("Rewrite = %q", got)
+	}
+	got, err = Rewrite("llama-server --ctx-size=4096 --model m.gguf", Tuning{Ctx: "8192"})
+	if err != nil || got != "llama-server --ctx-size=8192 --model m.gguf" {
+		t.Errorf("equals rewrite = %q (%v)", got, err)
+	}
+}
