@@ -3,6 +3,7 @@
   import { GPUService, PerfService } from '../bindings/github.com/packstring/packstring';
   import type { PerfModel, PerfView, PerfWindow } from '../bindings/github.com/packstring/packstring/models';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
+  import SpeedChart from './SpeedChart.svelte';
 
   let view = $state<PerfView | null>(null);
   let gpus: GPU[] = $state([]);
@@ -10,6 +11,7 @@
   let error = $state('');
   let firstLoad = $state(true);
   let refreshing = false; // skip a tick rather than pile up calls when the backend is slow
+  let nowMs = $state(Date.now()); // the charts' "now", moved on each refresh
 
   async function refresh() {
     if (refreshing) return;
@@ -17,6 +19,7 @@
     try {
       const [next, reading] = await Promise.all([PerfService.Get(), GPUService.Sample()]);
       view = next;
+      nowMs = Date.now();
       samples = Object.fromEntries((reading ?? []).map((x) => [x.index, x]));
       error = next?.error || '';
     } catch (e) {
@@ -44,18 +47,8 @@
   const requests = (window: PerfWindow) =>
     `${window.requests}${window.running ? ` (${window.running} running)` : ''} · ${window.requestsPerMinute.toFixed(1)}/min`;
 
-  function sparkPath(values: number[]) {
-    if (values.length === 0) return '';
-    const max = Math.max(...values, 1);
-    return values.map((value, i) => {
-      const x = values.length === 1 ? 80 : (i / (values.length - 1)) * 160;
-      const y = 34 - (value / max) * 30;
-      return `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`;
-    }).join(' ');
-  }
-
-  const generationPath = (model: PerfModel) => sparkPath((model.series ?? []).map((point) => point.generationTokensPerSecond));
-  const promptPath = (model: PerfModel) => sparkPath((model.series ?? []).map((point) => point.promptTokensPerSecond));
+  const generationPoints = (model: PerfModel) => (model.series ?? []).map((p) => ({ at: String(p.at), value: p.generationTokensPerSecond }));
+  const promptPoints = (model: PerfModel) => (model.series ?? []).map((p) => ({ at: String(p.at), value: p.promptTokensPerSecond }));
 </script>
 
 <section class="panel intro">
@@ -122,15 +115,11 @@
           <div class="charts">
             <div class="chart">
               <div class="row between small"><span>Generation speed</span><strong>{number(model.lastRequest.generationTokensPerSecond)} tok/s</strong></div>
-              <svg viewBox="0 0 160 36" role="img" aria-label="Generation speed over the last 15 minutes">
-                <path d={generationPath(model)} />
-              </svg>
+              <SpeedChart points={generationPoints(model)} {nowMs} label="Generation speed" />
             </div>
             <div class="chart">
               <div class="row between small"><span>Prompt speed</span><strong>{number(model.lastRequest.promptTokensPerSecond)} tok/s</strong></div>
-              <svg viewBox="0 0 160 36" role="img" aria-label="Prompt speed over the last 15 minutes">
-                <path d={promptPath(model)} />
-              </svg>
+              <SpeedChart points={promptPoints(model)} {nowMs} label="Prompt speed" />
             </div>
           </div>
         {:else}
@@ -201,8 +190,6 @@
   @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
   .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .chart { border: 1px solid var(--border); border-radius: 7px; padding: 8px; }
-  svg { display: block; width: 100%; height: 42px; margin-top: 5px; }
-  path { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
   .windows { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .window { border-top: 1px solid var(--border); padding-top: 10px; }
   .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 9px; font-variant-numeric: tabular-nums; }
