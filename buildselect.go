@@ -39,7 +39,8 @@ func selectBuild(views []BackendView, records []bench.Record, modelPath string, 
 	if useBenchmarks && modelPath != "" {
 		byFramework := map[string]bench.Record{}
 		for _, r := range records {
-			if !buildSelectSamePath(r.ModelPath, modelPath) || !sameGPU(r, g) || r.Preset != preset || r.Settings.CPUMoE != cpuMoE {
+			// Split runs (two GPUs at once) aren't single-GPU measurements.
+			if r.SplitRatio != "" || !buildSelectSamePath(r.ModelPath, modelPath) || !sameGPU(r, g) || r.Preset != preset || r.Settings.CPUMoE != cpuMoE {
 				continue
 			}
 			fw := recordFramework(r, usable)
