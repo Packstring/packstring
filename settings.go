@@ -44,6 +44,10 @@ type Settings struct {
 	// Inverted so an omitted value keeps the existing behaviour: load README images.
 	HideReadmeImages bool `json:"hideReadmeImages"`
 
+	// Profiles are Packstring's named sets of models to load together. They do
+	// not replace llama-swap groups, which control what stays resident there.
+	Profiles []Profile `json:"profiles"`
+
 	// Explore remembers the last search filters so returning to the tab is quick.
 	ExploreTask    string `json:"exploreTask"`
 	ExploreMoeOnly bool   `json:"exploreMoeOnly"`

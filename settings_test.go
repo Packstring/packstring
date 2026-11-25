@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 )
@@ -76,5 +77,26 @@ func TestListenOrDefaultKeepsLlamaSwapOnLoopback(t *testing.T) {
 	}
 	if got := listenOrDefault(Settings{Listen: "127.0.0.1:9090"}); got != "127.0.0.1:9090" {
 		t.Fatalf("custom loopback listen = %q", got)
+	}
+}
+
+func TestProfilesSaveReplaceListDelete(t *testing.T) {
+	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json"), s: defaultSettings()}
+	svc := NewProfilesService(st, nil, nil, nil)
+	if err := svc.Save(Profile{Name: " Dev ", ModelIDs: []string{"coder", "coder", "review"}, Note: "coding"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Save(Profile{Name: "dev", ModelIDs: []string{"review"}, Note: "updated"}); err != nil {
+		t.Fatal(err)
+	}
+	want := []Profile{{Name: "dev", ModelIDs: []string{"review"}, Note: "updated"}}
+	if got := svc.List(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("profiles = %+v, want %+v", got, want)
+	}
+	if err := svc.Delete("DEV"); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.List(); len(got) != 0 {
+		t.Fatalf("profiles after delete = %+v", got)
 	}
 }
