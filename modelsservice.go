@@ -252,7 +252,7 @@ func (m *ModelsService) Library() LibraryView {
 		rank := map[string]int{FitNow: 0, FitWhenFree: 1, FitOthers: 2, FitSplit: 3, FitTooBig: 4}
 		// The whole model's need, with the largest of the GPUs' corrections
 		// (each GPU's need is the whole model, so they mustn't be summed).
-		splitNeed := lm.NeedMiB
+		splitNeed := 0
 		for _, g := range v.GPUs {
 			need := m.correctedNeed(lm.NeedMiB, g)
 			splitNeed = max(splitNeed, need)

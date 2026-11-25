@@ -215,10 +215,13 @@ func ApplyMiB(mib int, c Correction) int {
 
 // Note is the short UI explanation of an applied correction.
 func Note(c Correction) string {
-	if c.Count < 3 || c.Factor == 1 {
+	if c.Count < 3 {
 		return ""
 	}
 	pct := int(math.Round((c.Factor - 1) * 100))
+	if pct == 0 {
+		return "" // "0%" would only confuse
+	}
 	return formatPercent(pct) + " from " + itoa(c.Count) + " measured " + c.Backend + " loads"
 }
 

@@ -82,7 +82,11 @@ func (s *LanesService) addCalibration(v *lanes.View, models []configstore.ModelS
 		}
 	}
 	add := func(m *lanes.Model) {
-		r, ok := calibration.Match(records, byID[m.ID])
+		key, ok := byID[m.ID]
+		if !ok {
+			return // no usable key: a zero Key must not match anything
+		}
+		r, ok := calibration.Match(records, key)
 		if !ok {
 			return
 		}
@@ -173,6 +177,16 @@ func (s *LanesService) calibrateWhenReady(id string, readyAt time.Time) {
 		s.calibrationSkip(id, "process list unavailable: "+err.Error())
 		return
 	}
+	// Read each of llama-swap's child command lines once, not once per model.
+	servers := map[int]lanes.Cmd{}
+	for pid := range all {
+		if !procs.IsDescendant(all, pid, info.PID) {
+			continue
+		}
+		if cmd := lanes.Parse(procs.CommandLine(pid)); cmd.LlamaServer {
+			servers[pid] = cmd
+		}
+	}
 	pids := map[string][]int{}
 	for _, m := range models {
 		if running[m.ID] != "ready" {
@@ -182,12 +196,8 @@ func (s *LanesService) calibrateWhenReady(id string, readyAt time.Time) {
 		if !ok {
 			continue
 		}
-		for pid := range all {
-			if !procs.IsDescendant(all, pid, info.PID) {
-				continue
-			}
-			cmd := lanes.Parse(procs.CommandLine(pid))
-			if cmd.LlamaServer && samePath(cmd.Model, mc.Model) {
+		for pid, cmd := range servers {
+			if samePath(cmd.Model, mc.Model) {
 				pids[m.ID] = append(pids[m.ID], pid)
 			}
 		}
