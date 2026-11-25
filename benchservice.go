@@ -363,7 +363,13 @@ func (s *BenchService) runSplitOne(ctx context.Context, modelPath string, plan B
 	if err != nil {
 		return nil, "", err
 	}
-	cmd := exec.CommandContext(ctx, plan.BuildPath, args...)
+	// plan.BuildPath is the build's llama-server.exe; the sweep runs its
+	// llama-bench.exe (v0.1.11 ran llama-server, which rejected -dev A/B).
+	exe := benchPath(plan.BuildPath)
+	if exe == "" {
+		return nil, "", fmt.Errorf("%s has no llama-bench.exe", plan.BuildLabel)
+	}
+	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Env = append(os.Environ(), library.ExpandEnv(findBackendEnv(s.models.readyBackends(), plan.BuildPath))...)
 	procs.HideWindow(cmd)
 	var stdout, stderr bytes.Buffer
