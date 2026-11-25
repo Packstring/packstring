@@ -12,12 +12,24 @@ import (
 // ErrNotSet means no secret is stored.
 var ErrNotSet = errors.New("not set")
 
-// File is one secret stored at Path.
-type File struct{ Path string }
+// File is one secret stored at Path. Purpose keeps DPAPI blobs from being
+// interchangeable between unrelated secrets; empty means the original HF
+// token purpose for compatibility.
+type File struct {
+	Path    string
+	Purpose string
+}
+
+func (f File) purpose() string {
+	if f.Purpose != "" {
+		return f.Purpose
+	}
+	return "Packstring HF token v1"
+}
 
 // Save encrypts and writes the secret (atomically).
 func (f File) Save(value string) error {
-	enc, err := protect([]byte(value))
+	enc, err := protect([]byte(value), f.purpose())
 	if err != nil {
 		return err
 	}
@@ -49,7 +61,7 @@ func (f File) Load() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	b, err := unprotect(enc)
+	b, err := unprotect(enc, f.purpose())
 	if err != nil {
 		return "", err
 	}

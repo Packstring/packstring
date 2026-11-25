@@ -25,6 +25,8 @@ func main() {
 	}
 	oplog = logstore.New(logsDir())
 	sup := NewSupervisorService(settings)
+	lanSvc := NewLANService(settings, sup)
+	sup.lan = lanSvc
 	logSvc := NewLogService(oplog, sup)
 	gpus := &GPUService{}
 	lanesSvc := NewLanesService(sup, gpus)
@@ -43,6 +45,7 @@ func main() {
 		Description: "Windows desktop GUI for llama-swap",
 		Services: []application.Service{
 			application.NewService(sup),
+			application.NewService(lanSvc),
 			application.NewService(cfgSvc),
 			application.NewService(gpus),
 			application.NewService(lanesSvc),
