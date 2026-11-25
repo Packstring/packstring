@@ -67,11 +67,14 @@ func (e *ExploreService) SearchFilters() ExploreFilters {
 // Search lists GGUF repos on Hugging Face. sortBy: trendingScore (default),
 // downloads, likes, lastModified.
 func (e *ExploreService) Search(query, sortBy, task string, moeOnly bool) ([]hf.Repo, error) {
+	// Only write settings.json when the filters changed, not on every search.
 	if e.st != nil {
-		_, _ = e.st.update(func(set *Settings) {
-			set.ExploreTask = task
-			set.ExploreMoeOnly = moeOnly
-		})
+		if set := e.st.get(); set.ExploreTask != task || set.ExploreMoeOnly != moeOnly {
+			_, _ = e.st.update(func(set *Settings) {
+				set.ExploreTask = task
+				set.ExploreMoeOnly = moeOnly
+			})
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
