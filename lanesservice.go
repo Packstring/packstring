@@ -93,7 +93,7 @@ func (s *LanesService) Get() LanesView {
 		Models: models, GlobalMacros: global, GPUs: gpus,
 		Devices: map[string][]devices.Mapped{}, DeviceErrors: map[string]string{},
 		FileMiB: lanes.FileMiB,
-		Pools: configstore.CapacityPools(d.Text),
+		Pools:   configstore.CapacityPools(d.Text),
 	}
 	unknownFlags := map[string][]string{}
 	for _, m := range models {
@@ -378,31 +378,38 @@ func (s *LanesService) Busy() []BusyModel {
 // slotsBusy counts the slots a llama-server at base is processing; 0 if it
 // can't be asked.
 func slotsBusy(ctx context.Context, base string) int {
+	busy, _, _ := slotsInfo(ctx, base)
+	return busy
+}
+
+// slotsInfo returns busy and total slots. The third result distinguishes a
+// server that does not expose /slots from a server with zero busy slots.
+func slotsInfo(ctx context.Context, base string) (int, int, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/slots", nil)
 	if err != nil {
-		return 0
+		return 0, 0, false
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return 0
+		return 0, 0, false
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return 0
+		return 0, 0, false
 	}
 	var slots []struct {
 		IsProcessing bool `json:"is_processing"`
 	}
 	if jsonDecode(resp, &slots) != nil {
-		return 0
+		return 0, 0, false
 	}
-	n := 0
+	busy := 0
 	for _, sl := range slots {
 		if sl.IsProcessing {
-			n++
+			busy++
 		}
 	}
-	return n
+	return busy, len(slots), true
 }
 
 // listed reports whether llama-swap's /v1/models has id.

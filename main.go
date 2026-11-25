@@ -4,6 +4,7 @@ import (
 	"embed"
 	"log"
 	"os"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -28,7 +29,11 @@ func main() {
 	logSvc := NewLogService(oplog, sup)
 	gpus := &GPUService{}
 	lanesSvc := NewLanesService(sup, gpus)
-	logSvc.onModelLine = lanesSvc.acceptLogLine
+	perfSvc := NewPerfService(sup)
+	logSvc.onModelLine = func(model, line string, at time.Time) {
+		lanesSvc.acceptLogLine(model, line, at)
+		perfSvc.acceptLogLine(model, line, at)
+	}
 	cfgSvc := NewConfigService(sup)
 	cfgSvc.lanes = lanesSvc
 	presetsSvc := NewPresetsService(settings)
@@ -46,6 +51,7 @@ func main() {
 			application.NewService(cfgSvc),
 			application.NewService(gpus),
 			application.NewService(lanesSvc),
+			application.NewService(perfSvc),
 			application.NewService(modelsSvc),
 			application.NewService(presetsSvc),
 			application.NewService(NewExploreService(modelsSvc, settings)),

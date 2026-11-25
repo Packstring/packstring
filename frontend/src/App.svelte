@@ -7,11 +7,12 @@
   import ExplorePage from './ExplorePage.svelte';
   import SaveGuard from './SaveGuard.svelte';
   import LogsPage from './LogsPage.svelte';
+  import PerformancePage from './PerformancePage.svelte';
 
-  // "#config" / "#overview" / "#models" / "#explore" / "#logs" in the URL opens that tab directly; GPU lanes is home.
-  type Tab = 'lanes' | 'models' | 'explore' | 'overview' | 'config' | 'logs';
+  // "#config" / "#overview" / "#models" / "#explore" / "#logs" / "#performance" in the URL opens that tab directly; GPU lanes is home.
+  type Tab = 'lanes' | 'models' | 'explore' | 'overview' | 'config' | 'logs' | 'performance';
   const hashTab = location.hash.slice(1);
-  const startTab: Tab = (['config', 'overview', 'models', 'explore', 'logs'] as const).find((t) => t === hashTab) ?? 'lanes';
+  const startTab: Tab = (['config', 'overview', 'models', 'explore', 'logs', 'performance'] as const).find((t) => t === hashTab) ?? 'lanes';
   let exploreMounted = $state(startTab === 'explore');
   let tab = $state<Tab>(startTab);
   let configMounted = $state(startTab === 'config');
@@ -96,6 +97,7 @@
     <h1>Packstring</h1>
     <nav>
       <button class:active={tab === 'lanes'} onclick={() => (tab = 'lanes')}>GPU lanes</button>
+      <button class:active={tab === 'performance'} onclick={() => (tab = 'performance')}>Performance</button>
       <button class:active={tab === 'models'} onclick={() => openModels(null)}>Models</button>
       <button class:active={tab === 'explore'} onclick={() => { tab = 'explore'; exploreMounted = true; }}>Explore</button>
       <button class:active={tab === 'overview'} onclick={() => (tab = 'overview')}>llama-swap</button>
@@ -112,6 +114,9 @@
 
   {#if tab === 'lanes'}
     <div class="tab"><LanesPage onOpenConfig={openConfig} onAddModel={openModels} onOpenLogs={openLogs} /></div>
+  {/if}
+  {#if tab === 'performance'}
+    <div class="tab"><PerformancePage /></div>
   {/if}
   {#if tab === 'logs'}
     {#key logsKey}<div class="tab"><LogsPage initialModel={logsModel} /></div>{/key}
