@@ -414,8 +414,10 @@ func trimStderr(s string) string {
 // every record's flavor "llama-server".
 func buildIdentity(serverPath, version string) (string, string) {
 	p := strings.ReplaceAll(serverPath, `\`, `/`)
-	if strings.EqualFold(path.Ext(p), ".exe") {
-		p = path.Dir(p)
+	if name := strings.TrimSuffix(strings.ToLower(path.Base(p)), ".exe"); name == "llama-server" {
+		if dir := path.Dir(p); dir != "." && dir != "/" {
+			p = dir
+		}
 	}
 	base := path.Base(p)
 	parts := strings.SplitN(base, "-", 2)

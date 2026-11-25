@@ -317,7 +317,8 @@
   // 12.4"), else its folder ("b12627-vulkan"). Older records stored
   // "llama-server" as the flavor, so the path is used, not buildFlavor.
   const benchBuildName = (r: BenchRecord) => {
-    const key = (p: string) => p.replace(/\//g, '\\').toLowerCase();
+    if (!r.buildPath) return r.buildTag || '';
+    const key = (p: string) => (p || '').replace(/\//g, '\\').toLowerCase();
     const b = builds.find((x) => key(x.path) === key(r.buildPath));
     if (b?.label) return b.label.replace(/^llama\.cpp\s+/i, '');
     const parts = r.buildPath.split(/[\\/]/).filter(Boolean);

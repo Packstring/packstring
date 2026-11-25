@@ -9,6 +9,9 @@ func TestBuildIdentity(t *testing.T) {
 		{`C:\Users\alice\AppData\Local\Packstring\builds\b12627-cuda-12.4\llama-server.exe`, "b12627", "b12627", "cuda-12.4"},
 		{`C:\Users\alice\AppData\Local\Packstring\builds\b12627-vulkan\llama-server.exe`, "", "b12627", "vulkan"},
 		{`C:\tools\llama\llama-server.exe`, "", "", "llama"},
+		// Unix-style paths, without .exe.
+		{`/home/user/builds/b12631-rocm-10.0/llama-server`, "", "b12631", "rocm-10.0"},
+		{`/usr/local/bin/llama-server`, "", "", "bin"},
 	} {
 		tag, flavor := buildIdentity(tc.path, tc.version)
 		if tag != tc.tag || flavor != tc.flavor {
