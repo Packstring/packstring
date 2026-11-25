@@ -28,7 +28,7 @@ type PerfRequest struct {
 	GeneratedTokens           int       `json:"generatedTokens"`
 	GenerationMS              float64   `json:"generationMs"`
 	GenerationTokensPerSecond float64   `json:"generationTokensPerSecond"`
-	TimeToFirstTokenMS        float64   `json:"timeToFirstTokenMs"`
+	PromptProcessingMS        float64   `json:"promptProcessingMs"`
 	ArrivedAt                 time.Time `json:"arrivedAt"`
 }
 
@@ -42,7 +42,7 @@ type PerfWindow struct {
 	GenerationAverageTokensPerSecond float64 `json:"generationAverageTokensPerSecond"`
 	GenerationP50TokensPerSecond     float64 `json:"generationP50TokensPerSecond"`
 	GenerationP95TokensPerSecond     float64 `json:"generationP95TokensPerSecond"`
-	TimeToFirstTokenAverageMS        float64 `json:"timeToFirstTokenAverageMs"`
+	PromptProcessingAverageMS        float64 `json:"promptProcessingAverageMs"`
 }
 
 // PerfPoint is a request-sized point for the two sparklines.
@@ -234,7 +234,7 @@ func requestView(r perf.Record) PerfRequest {
 		Slot: r.Slot, Task: r.Task, PromptTokens: r.PromptTokens, PromptMS: r.PromptMS,
 		PromptTokensPerSecond: rate(r.PromptTokens, r.PromptMS), GeneratedTokens: r.GeneratedTokens,
 		GenerationMS: r.GenerationMS, GenerationTokensPerSecond: rate(r.GeneratedTokens, r.GenerationMS),
-		TimeToFirstTokenMS: r.PromptMS, ArrivedAt: r.ArrivedAt,
+		PromptProcessingMS: r.PromptMS, ArrivedAt: r.ArrivedAt,
 	}
 }
 
@@ -254,7 +254,7 @@ func lastRequest(rows []perf.Record) *PerfRequest {
 
 func window(rows []perf.Record, now time.Time, duration time.Duration) PerfWindow {
 	cut := now.Add(-duration)
-	var prompt, generation, ttft []float64
+	var prompt, generation, processing []float64
 	count := 0
 	for _, r := range rows {
 		if r.ArrivedAt.Before(cut) || r.ArrivedAt.After(now) {
@@ -268,17 +268,17 @@ func window(rows []perf.Record, now time.Time, duration time.Duration) PerfWindo
 			generation = append(generation, v)
 		}
 		if r.PromptMS > 0 {
-			ttft = append(ttft, r.PromptMS)
+			processing = append(processing, r.PromptMS)
 		}
 	}
 	sort.Float64s(prompt)
 	sort.Float64s(generation)
-	sort.Float64s(ttft)
+	sort.Float64s(processing)
 	return PerfWindow{
 		Requests: count, RequestsPerMinute: float64(count) / duration.Minutes(),
 		PromptAverageTokensPerSecond: average(prompt), PromptP50TokensPerSecond: percentile(prompt, .50), PromptP95TokensPerSecond: percentile(prompt, .95),
 		GenerationAverageTokensPerSecond: average(generation), GenerationP50TokensPerSecond: percentile(generation, .50), GenerationP95TokensPerSecond: percentile(generation, .95),
-		TimeToFirstTokenAverageMS: average(ttft),
+		PromptProcessingAverageMS: average(processing),
 	}
 }
 
