@@ -142,6 +142,18 @@ func (Windows) List() ([]GPU, error) {
 			Integrated: uint64(d.DedicatedVideoMemory) < integratedMax,
 		})
 	}
+	// ADL has the PCI bus number that DXGI's public adapter description omits.
+	// It is only an additional join key; a missing ADL DLL must not hide DXGI.
+	if amd, err := adlAdapters(); err == nil {
+		for i := range gpus {
+			for _, a := range amd {
+				if gpus[i].Vendor == "amd" && sameGPUName(gpus[i].Name, a.name) {
+					gpus[i].PCIBus = a.bus
+					break
+				}
+			}
+		}
+	}
 	adapterListCache.Lock()
 	adapterListCache.gpus = append([]GPU(nil), gpus...)
 	adapterListCache.valid = true
@@ -176,12 +188,91 @@ func (w Windows) Sample() ([]Sample, error) {
 			gpus = fresh
 		}
 	}
+	engineUtil, _ := adapterEngineUtilization()
 	out := make([]Sample, 0, len(gpus))
 	for _, g := range gpus {
 		used := int(usage[g.LUID] >> 20)
-		out = append(out, Sample{Index: g.Index, UsedMiB: used, FreeMiB: max(g.TotalMiB-used, 0)})
+		util, utilOK := engineUtil[g.LUID]
+		out = append(out, Sample{Index: g.Index, Name: g.Name, LUID: g.LUID, PCIBus: g.PCIBus,
+			UsedMiB: used, FreeMiB: max(g.TotalMiB-used, 0), UtilPct: util, UtilAvailable: utilOK})
+	}
+	// Vendor APIs provide the values that Windows counters do not. Errors here
+	// mean that a driver or utility is unavailable, not that the whole sample is.
+	mergeVendorSamples(out, func() []Sample {
+		rows, _ := adlSamples()
+		return rows
+	}())
+	mergeVendorSamples(out, func() []Sample {
+		rows, _ := (NvidiaSMI{}).Sample()
+		return rows
+	}())
+	return out, nil
+}
+
+func adapterEngineUtilization() (map[string]int, error) {
+	items, err := counterArray(`\GPU Engine(*)\Utilization Percentage`)
+	if err != nil {
+		return nil, err
+	}
+	// Engines can overlap. The busiest engine is a stable, bounded indication
+	// of adapter load and avoids reporting impossible values above 100 percent.
+	out := map[string]int{}
+	for _, item := range items {
+		luid, ok := parseCounterLUID(item.name)
+		if !ok {
+			continue
+		}
+		value := clampPct(int(item.value))
+		if value > out[luid] {
+			out[luid] = value
+		}
 	}
 	return out, nil
+}
+
+func sameGPUName(a, b string) bool {
+	return normalizeGPUName(a) == normalizeGPUName(b)
+}
+
+func normalizeGPUName(name string) string {
+	name = strings.ToLower(name)
+	for _, token := range []string{"(tm)", "(r)", "®", "™", ","} {
+		name = strings.ReplaceAll(name, token, "")
+	}
+	return strings.Join(strings.Fields(name), " ")
+}
+
+func mergeVendorSamples(dst []Sample, vendor []Sample) {
+	for i := range dst {
+		for _, src := range vendor {
+			if !vendorMatches(dst[i], src) {
+				continue
+			}
+			if src.UtilAvailable {
+				dst[i].UtilPct, dst[i].UtilAvailable = src.UtilPct, true
+			}
+			if src.TempAvailable {
+				dst[i].TempC, dst[i].HotspotC, dst[i].TempAvailable = src.TempC, src.HotspotC, true
+			}
+			if src.PowerAvailable {
+				dst[i].PowerW, dst[i].PowerAvailable = src.PowerW, true
+			}
+			if src.ClocksAvailable {
+				dst[i].GPUClockMHz, dst[i].MemoryClockMHz, dst[i].ClocksAvailable = src.GPUClockMHz, src.MemoryClockMHz, true
+			}
+			break
+		}
+	}
+}
+
+func vendorMatches(g Sample, v Sample) bool {
+	if g.PCIBus > 0 && v.PCIBus > 0 {
+		if g.PCIBus != v.PCIBus {
+			return false
+		}
+		return v.Name == "" || g.Name == "" || sameGPUName(g.Name, v.Name)
+	}
+	return g.Name != "" && v.Name != "" && sameGPUName(g.Name, v.Name)
 }
 
 func missingCounter(gpus []GPU, usage map[string]int64) bool {
@@ -350,6 +441,7 @@ func (Windows) Close() error {
 		counter.close()
 		delete(pdhCounters.byPath, path)
 	}
+	closeADL()
 	return nil
 }
 

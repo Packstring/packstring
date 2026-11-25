@@ -1,10 +1,16 @@
 package main
 
-import "github.com/packstring/packstring/internal/gpu"
+import (
+	"sync"
+
+	"github.com/packstring/packstring/internal/gpu"
+)
 
 // GPUService exposes GPU discovery and live VRAM to the frontend.
 type GPUService struct {
 	provider gpu.Provider
+	mu       sync.Mutex
+	history  *gpu.HistoryStore
 }
 
 func (s *GPUService) p() gpu.Provider {
@@ -17,8 +23,20 @@ func (s *GPUService) p() gpu.Provider {
 // List returns the installed GPUs (any vendor).
 func (s *GPUService) List() ([]gpu.GPU, error) { return s.p().List() }
 
-// Sample returns current VRAM usage per GPU.
-func (s *GPUService) Sample() ([]gpu.Sample, error) { return s.p().Sample() }
+// Sample returns current VRAM and telemetry, with a short history per GPU.
+func (s *GPUService) Sample() ([]gpu.Sample, error) {
+	samples, err := s.p().Sample()
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	if s.history == nil {
+		s.history = gpu.NewHistoryStore()
+	}
+	history := s.history
+	s.mu.Unlock()
+	return history.Add(samples), nil
+}
 
 // ServiceShutdown releases the Windows provider's persistent counter handles.
 func (s *GPUService) ServiceShutdown() error {
