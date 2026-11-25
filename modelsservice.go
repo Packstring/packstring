@@ -13,6 +13,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"github.com/packstring/packstring/internal/bench"
 	"github.com/packstring/packstring/internal/builds"
 	"github.com/packstring/packstring/internal/calibration"
 	"github.com/packstring/packstring/internal/capacity"
@@ -54,13 +55,14 @@ type ModelsService struct {
 	lanes   *LanesService
 	presets *PresetsService
 
-	mu        sync.Mutex
-	info      map[string]infoEntry // path -> cached GGUF info + default estimate
-	builds    map[string]*BackendView
-	checked   bool // background --list-devices run started
-	latest    *builds.Release
-	latestAt  time.Time
-	downloads map[string]*Download
+	mu         sync.Mutex
+	info       map[string]infoEntry // path -> cached GGUF info + default estimate
+	builds     map[string]*BackendView
+	benchStore *bench.Store
+	checked    bool // background --list-devices run started
+	latest     *builds.Release
+	latestAt   time.Time
+	downloads  map[string]*Download
 }
 
 type infoEntry struct {
@@ -73,6 +75,26 @@ type infoEntry struct {
 func NewModelsService(st *settingsStore, sup *SupervisorService, cfg *ConfigService, l *LanesService, ps *PresetsService) *ModelsService {
 	return &ModelsService{st: st, sup: sup, cfg: cfg, lanes: l, presets: ps, info: map[string]infoEntry{},
 		builds: map[string]*BackendView{}, downloads: map[string]*Download{}}
+}
+
+func (m *ModelsService) setBenchStore(store *bench.Store) { m.benchStore = store }
+
+func (m *ModelsService) benchmarkRecords(modelPath string) []bench.Record {
+	if m.benchStore == nil {
+		return nil
+	}
+	all := m.benchStore.Records()
+	out := make([]bench.Record, 0, len(all))
+	for _, r := range all {
+		if buildSelectSamePath(r.ModelPath, modelPath) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (m *ModelsService) useBenchmarkSelection() bool {
+	return m.st == nil || m.st.get().UseBenchmarkSelection
 }
 
 // ---- Library ---------------------------------------------------------------
@@ -609,17 +631,19 @@ type GPUNeed struct {
 
 // PlacePlan is what Add would write, shown live in the form.
 type PlacePlan struct {
-	ID         string            `json:"id"`
-	Cmd        string            `json:"cmd"`
-	Env        []string          `json:"env"`
-	Needs      []GPUNeed         `json:"needs"`
-	Issues     []placement.Issue `json:"issues"`
-	MaxCtx     int               `json:"maxCtx"`
-	Correction string            `json:"correction"`
-	Routing    string            `json:"routing"` // current routing mode
-	CanAdd     bool              `json:"canAdd"`
-	newModel   configstore.NewModel
-	pools      map[string]int
+	ID          string            `json:"id"`
+	Backend     string            `json:"backend"`
+	BuildReason string            `json:"buildReason"`
+	Cmd         string            `json:"cmd"`
+	Env         []string          `json:"env"`
+	Needs       []GPUNeed         `json:"needs"`
+	Issues      []placement.Issue `json:"issues"`
+	MaxCtx      int               `json:"maxCtx"`
+	Correction  string            `json:"correction"`
+	Routing     string            `json:"routing"` // current routing mode
+	CanAdd      bool              `json:"canAdd"`
+	newModel    configstore.NewModel
+	pools       map[string]int
 }
 
 var idUnsafe = strings.NewReplacer(" ", "-", "_", "-", ".", "-", "/", "-", `\`, "-", ":", "-")
@@ -673,10 +697,26 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 		issue("error", "choose a GPU")
 		return p
 	}
-	bv, ok := m.backend(r.Backend)
+	var bv BackendView
+	var ok bool
+	if r.Backend == "" {
+		views := m.Backends()
+		if slices.ContainsFunc(views, func(b BackendView) bool { return !b.Checked }) {
+			issue("info", "still checking which GPUs the builds can see…")
+			return p
+		}
+		var selected *BackendView
+		selected, p.BuildReason = m.selectBuildForGPUs(views, r.Model, selectedGPUs(all, r.GPUs), benchPresetForSelection(), cpuMoEFromArgs(lanes.Split(r.ExtraArgs)))
+		if selected != nil {
+			bv, ok = *selected, true
+			r.Backend = selected.Path
+		}
+	} else {
+		bv, ok = m.backend(r.Backend)
+	}
 	switch {
 	case r.Backend == "":
-		issue("error", "choose a llama-server build")
+		issue("error", "no llama-server build can use the selected GPU(s)")
 		return p
 	case !ok:
 		issue("error", "unknown build: "+r.Backend)
@@ -688,6 +728,7 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 		issue("error", filepath.Base(filepath.Dir(bv.Path))+": "+bv.Error)
 		return p
 	}
+	p.Backend = bv.Path
 	var devs []string
 	for _, gi := range r.GPUs {
 		name := ""
@@ -883,6 +924,9 @@ func (m *ModelsService) PreviewAdd(r PlaceRequest) (ConfigPreview, error) {
 		}
 	}
 	preview.Warnings = warnings
+	if p.BuildReason != "" {
+		preview.Notes = append(preview.Notes, p.BuildReason)
+	}
 	return preview, nil
 }
 

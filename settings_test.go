@@ -50,6 +50,23 @@ func TestDefaultSettingsLoadReadmeImages(t *testing.T) {
 	}
 }
 
+func TestBenchmarkSelectionSettingPersists(t *testing.T) {
+	if !defaultSettings().UseBenchmarkSelection {
+		t.Fatal("benchmark selection should be enabled by default")
+	}
+	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json"), s: defaultSettings()}
+	if _, err := st.update(func(s *Settings) { s.UseBenchmarkSelection = false }); err != nil {
+		t.Fatal(err)
+	}
+	again := &settingsStore{path: st.path}
+	if err := again.load(); err != nil {
+		t.Fatal(err)
+	}
+	if again.get().UseBenchmarkSelection {
+		t.Fatal("disabled benchmark selection was not persisted")
+	}
+}
+
 func TestExploreFiltersPersist(t *testing.T) {
 	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json"), s: defaultSettings()}
 	if _, err := st.update(func(s *Settings) {

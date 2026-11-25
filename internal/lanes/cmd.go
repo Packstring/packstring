@@ -5,6 +5,7 @@
 package lanes
 
 import (
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -14,18 +15,64 @@ import (
 // Cmd is what Packstring reads from a model's cmd. Only llama-server flags
 // are understood; for other servers just Binary and Args are set.
 type Cmd struct {
-	Binary      string   `json:"binary"`
-	Args        []string `json:"args"`
-	Model       string   `json:"model"`       // -m / --model
-	Devices     []string `json:"devices"`     // --device / -dev, comma-separated
-	SplitMode   string   `json:"splitMode"`   // -sm / --split-mode
-	TensorSplit string   `json:"tensorSplit"` // -ts / --tensor-split, as written
-	Ctx         int      `json:"ctx"`         // -c / --ctx-size; 0 = llama.cpp's default
-	KV          string   `json:"kv"`          // -ctk / --cache-type-k
-	KVV         string   `json:"kvV"`         // -ctv / --cache-type-v
-	FlashAttn   string   `json:"flashAttn"`   // -fa / --flash-attn
-	MMProj      string   `json:"mmproj"`      // --mmproj / -mm
-	LlamaServer bool     `json:"llamaServer"` // binary looks like llama-server
+	Binary        string   `json:"binary"`
+	Args          []string `json:"args"`
+	Model         string   `json:"model"`         // -m / --model
+	Devices       []string `json:"devices"`       // --device / -dev, comma-separated
+	SplitMode     string   `json:"splitMode"`     // -sm / --split-mode
+	TensorSplit   string   `json:"tensorSplit"`   // -ts / --tensor-split, as written
+	Ctx           int      `json:"ctx"`           // -c / --ctx-size; 0 = llama.cpp's default
+	Batch         int      `json:"batch"`         // -b / --batch-size
+	UBatch        int      `json:"ubatch"`        // -ub / --ubatch-size
+	KV            string   `json:"kv"`            // -ctk / --cache-type-k
+	KVV           string   `json:"kvV"`           // -ctv / --cache-type-v
+	FlashAttn     string   `json:"flashAttn"`     // -fa / --flash-attn
+	GPULayers     int      `json:"gpuLayers"`     // -ngl / --n-gpu-layers
+	CPUMoE        int      `json:"cpuMoe"`        // -ncmoe / --n-cpu-moe
+	Threads       int      `json:"threads"`       // -t / --threads
+	Parallel      int      `json:"parallel"`      // -np / --parallel
+	Temp          float64  `json:"temp"`          // --temp / --temperature
+	TopP          float64  `json:"topP"`          // --top-p
+	RepeatPenalty float64  `json:"repeatPenalty"` // --repeat-penalty
+	MMProj        string   `json:"mmproj"`        // --mmproj / -mm
+	LlamaServer   bool     `json:"llamaServer"`   // binary looks like llama-server
+	present       map[string]bool
+}
+
+// Tuning is the subset of llama-server settings that can be changed from the
+// tune dialog. Strings preserve an omitted value, as well as values such as
+// -1 that llama.cpp uses for automatic defaults.
+type Tuning struct {
+	Ctx           string `json:"ctx"`
+	Batch         string `json:"batch"`
+	UBatch        string `json:"ubatch"`
+	KV            string `json:"kv"`
+	KVV           string `json:"kvV"`
+	FlashAttn     string `json:"flashAttn"`
+	GPULayers     string `json:"gpuLayers"`
+	CPUMoE        string `json:"cpuMoe"`
+	Threads       string `json:"threads"`
+	Parallel      string `json:"parallel"`
+	Temp          string `json:"temp"`
+	TopP          string `json:"topP"`
+	RepeatPenalty string `json:"repeatPenalty"`
+}
+
+// TuningFromCmd turns only explicitly supplied flags into dialog values.
+func TuningFromCmd(c Cmd) Tuning {
+	set := func(key string, value any) string {
+		if !c.present[key] {
+			return ""
+		}
+		return fmt.Sprint(value)
+	}
+	return Tuning{
+		Ctx: set("ctx", c.Ctx), Batch: set("batch", c.Batch), UBatch: set("ubatch", c.UBatch),
+		KV: set("kv", c.KV), KVV: set("kvv", c.KVV), FlashAttn: set("flash", c.FlashAttn),
+		GPULayers: set("gpuLayers", c.GPULayers), CPUMoE: set("cpuMoe", c.CPUMoE),
+		Threads: set("threads", c.Threads), Parallel: set("parallel", c.Parallel),
+		Temp: set("temp", c.Temp), TopP: set("topP", c.TopP), RepeatPenalty: set("repeat", c.RepeatPenalty),
+	}
 }
 
 var macroRE = regexp.MustCompile(`\$\{([A-Za-z0-9_-]+)\}`)
@@ -108,7 +155,7 @@ func Parse(cmd string) Cmd {
 	if len(args) == 0 {
 		return Cmd{}
 	}
-	c := Cmd{Binary: args[0], Args: args[1:]}
+	c := Cmd{Binary: args[0], Args: args[1:], present: map[string]bool{}}
 	base := strings.ToLower(filepath.Base(strings.ReplaceAll(c.Binary, `\`, "/")))
 	c.LlamaServer = strings.HasPrefix(base, "llama-server")
 	if !c.LlamaServer {
@@ -143,10 +190,19 @@ func Parse(cmd string) Cmd {
 			c.TensorSplit = next()
 		case "-c", "--ctx-size":
 			c.Ctx, _ = strconv.Atoi(next())
+			c.present["ctx"] = true
+		case "-b", "--batch-size":
+			c.Batch, _ = strconv.Atoi(next())
+			c.present["batch"] = true
+		case "-ub", "--ubatch-size":
+			c.UBatch, _ = strconv.Atoi(next())
+			c.present["ubatch"] = true
 		case "-ctk", "--cache-type-k":
 			c.KV = next()
+			c.present["kv"] = true
 		case "-ctv", "--cache-type-v":
 			c.KVV = next()
+			c.present["kvv"] = true
 		case "-fa", "--flash-attn":
 			// Older llama.cpp took -fa with no value.
 			c.FlashAttn = "on"
@@ -159,6 +215,28 @@ func Parse(cmd string) Cmd {
 					c.FlashAttn = c.Args[i]
 				}
 			}
+			c.present["flash"] = true
+		case "-ngl", "--gpu-layers", "--n-gpu-layers":
+			c.GPULayers, _ = strconv.Atoi(next())
+			c.present["gpuLayers"] = true
+		case "-ncmoe", "--n-cpu-moe":
+			c.CPUMoE, _ = strconv.Atoi(next())
+			c.present["cpuMoe"] = true
+		case "-t", "--threads":
+			c.Threads, _ = strconv.Atoi(next())
+			c.present["threads"] = true
+		case "-np", "--parallel":
+			c.Parallel, _ = strconv.Atoi(next())
+			c.present["parallel"] = true
+		case "--temp", "--temperature":
+			c.Temp, _ = strconv.ParseFloat(next(), 64)
+			c.present["temp"] = true
+		case "--top-p":
+			c.TopP, _ = strconv.ParseFloat(next(), 64)
+			c.present["topP"] = true
+		case "--repeat-penalty":
+			c.RepeatPenalty, _ = strconv.ParseFloat(next(), 64)
+			c.present["repeat"] = true
 		case "--mmproj", "-mm":
 			c.MMProj = next()
 		}

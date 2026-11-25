@@ -179,6 +179,39 @@ func TestApplyLeavesThreadsAlone(t *testing.T) {
 	}
 }
 
+func TestScopedPresetsAreStoredAndListedForOnlyTheirModel(t *testing.T) {
+	s := NewStore(filepath.Join(t.TempDir(), "presets.json"))
+	if err := s.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(Preset{Name: "Long context", ModelPath: `C:\models\a.gguf`, Options: []Option{value("-c", "32768"), value("-ngl", "99"), value("-ncmoe", "3")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(Preset{Name: "Short context", ModelPath: `C:\models\b.gguf`, Options: []Option{value("-c", "16384")}}); err != nil {
+		t.Fatal(err)
+	}
+	a := s.ListForModel(`c:\models\A.gguf`)
+	var seenA, seenB bool
+	var scoped Preset
+	for _, p := range a {
+		seenA = seenA || p.ModelPath == `C:\models\a.gguf`
+		seenB = seenB || p.ModelPath == `C:\models\b.gguf`
+		if p.ModelPath == `C:\models\a.gguf` {
+			scoped = p
+		}
+	}
+	if !seenA || seenB {
+		t.Fatalf("presets for A = %+v", a)
+	}
+	if got := len(s.List()); got != len(BuiltIns())+2 {
+		t.Fatalf("all presets = %d", got)
+	}
+	cmd, err := Apply("llama-server -c 4096 --device CUDA0", scoped)
+	if err != nil || !strings.Contains(cmd, "-c 32768") || !strings.Contains(cmd, "--gpu-layers 99") || !strings.Contains(cmd, "--n-cpu-moe 3") || !strings.Contains(cmd, "--device CUDA0") {
+		t.Fatalf("reapplying scoped preset = %q (%v)", cmd, err)
+	}
+}
+
 func lookup(c flags.Catalogue, name string) *flags.Flag {
 	for i := range c {
 		for _, n := range c[i].Names {
@@ -216,7 +249,7 @@ func TestStoreCorruptFileIsKeptAside(t *testing.T) {
 func TestStoreSkipsOnlyTheBadPreset(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "presets.json")
 	data := `[{"name":"Good","options":[{"flag":"--temp","value":"0.3","hasValue":true}]},
-	          {"name":"Bad","options":[{"flag":"--threads","value":"8","hasValue":true}]}]`
+	          {"name":"Bad","options":[{"flag":"--not-a-real-option","value":"8","hasValue":true}]}]`
 	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package lanes
 import (
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -82,6 +83,13 @@ func quoteIfNeeded(s string) string {
 	return s
 }
 
+func quoteLikeValue(value, oldRaw string) string {
+	if len(oldRaw) >= 2 && ((oldRaw[0] == '"' && oldRaw[len(oldRaw)-1] == '"') || (oldRaw[0] == '\'' && oldRaw[len(oldRaw)-1] == '\'')) {
+		return string(oldRaw[0]) + value + string(oldRaw[0])
+	}
+	return quoteIfNeeded(value)
+}
+
 // splitFlags are dropped when a model moves onto a single GPU.
 var splitFlags = map[string]bool{
 	"-sm": true, "--split-mode": true, "-ts": true, "--tensor-split": true, "-mg": true, "--main-gpu": true,
@@ -144,6 +152,105 @@ func Retarget(raw, dev, newBinary string) (string, error) {
 	// Equal-offset edits must keep insertion order so a split-flag removal
 	// cannot consume a device insertion added at the same offset.
 	sort.SliceStable(edits, func(a, b int) bool { return edits[a].start > edits[b].start })
+	out := raw
+	for _, e := range edits {
+		out = out[:e.start] + e.text + out[e.end:]
+	}
+	return out, nil
+}
+
+// Rewrite replaces tuneable llama-server options in a raw command. It edits
+// only the flag/value spans, so comments, line breaks and unrelated arguments
+// remain in place. Empty settings mean that the option was not supplied.
+func Rewrite(raw string, s Tuning) (string, error) {
+	sp := spans(raw)
+	if len(sp) == 0 {
+		return "", errors.New("empty cmd")
+	}
+	wanted := map[string]string{
+		"-c": s.Ctx, "-b": s.Batch, "-ub": s.UBatch,
+		"-ctk": s.KV, "-ctv": s.KVV, "-fa": s.FlashAttn,
+		"-ngl": s.GPULayers, "-ncmoe": s.CPUMoE, "-t": s.Threads,
+		"-np": s.Parallel, "--temp": s.Temp, "--top-p": s.TopP,
+		"--repeat-penalty": s.RepeatPenalty,
+	}
+	aliases := map[string]string{
+		"--ctx-size": "-c", "--batch-size": "-b", "--ubatch-size": "-ub",
+		"--cache-type-k": "-ctk", "--cache-type-v": "-ctv", "--flash-attn": "-fa",
+		"--gpu-layers": "-ngl", "--n-gpu-layers": "-ngl", "--n-cpu-moe": "-ncmoe",
+		"--threads": "-t", "--parallel": "-np", "--temperature": "--temp",
+	}
+	type edit struct {
+		start, end int
+		text       string
+	}
+	var edits []edit
+	found := map[string]bool{}
+	valueToken := func(i int) bool {
+		if i >= len(sp) {
+			return false
+		}
+		t := raw[sp[i].start:sp[i].end]
+		if !strings.HasPrefix(t, "-") || t == "-" {
+			return true
+		}
+		_, err := strconv.ParseFloat(unquote(t), 64)
+		return err == nil
+	}
+	for i := 1; i < len(sp); i++ {
+		tok := raw[sp[i].start:sp[i].end]
+		flag, oldValue, eq := strings.Cut(tok, "=")
+		canonical := flag
+		if short, ok := aliases[strings.ToLower(flag)]; ok {
+			canonical = short
+		}
+		value, ok := wanted[canonical]
+		if !ok {
+			continue
+		}
+		found[canonical] = true
+		if value == "" {
+			// Cleared in the Tune dialog: drop the flag (and its value) so
+			// llama-server's default applies. The dialog sends every field,
+			// starting from the command's own values, so empty means removed.
+			start, end := sp[i].start, sp[i].end
+			if !eq && i+1 < len(sp) && valueToken(i+1) {
+				end = sp[i+1].end
+				i++
+			}
+			for start > 0 && (raw[start-1] == ' ' || raw[start-1] == '\t') {
+				start--
+			}
+			edits = append(edits, edit{start, end, ""})
+			continue
+		}
+		if eq {
+			edits = append(edits, edit{sp[i].start, sp[i].end, flag + "=" + quoteLikeValue(value, oldValue)})
+			continue
+		}
+		if i+1 < len(sp) && valueToken(i+1) {
+			edits = append(edits, edit{sp[i+1].start, sp[i+1].end, quoteLikeValue(value, raw[sp[i+1].start:sp[i+1].end])})
+			i++
+		} else {
+			edits = append(edits, edit{sp[i].end, sp[i].end, " " + value})
+		}
+	}
+	// Missing values are appended after the last real argument, before any
+	// trailing newline. This keeps a final comment on its own line.
+	insert := sp[len(sp)-1].end
+	var additions strings.Builder
+	for _, flag := range []string{"-c", "-b", "-ub", "-ctk", "-ctv", "-fa", "-ngl", "-ncmoe", "-t", "-np", "--temp", "--top-p", "--repeat-penalty"} {
+		if wanted[flag] != "" && !found[flag] {
+			additions.WriteString(" ")
+			additions.WriteString(flag)
+			additions.WriteString(" ")
+			additions.WriteString(wanted[flag])
+		}
+	}
+	if additions.Len() > 0 {
+		edits = append(edits, edit{insert, insert, additions.String()})
+	}
+	sort.SliceStable(edits, func(i, j int) bool { return edits[i].start > edits[j].start })
 	out := raw
 	for _, e := range edits {
 		out = out[:e.start] + e.text + out[e.end:]
