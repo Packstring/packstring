@@ -67,7 +67,8 @@ type PerfModel struct {
 	TotalSlots     int          `json:"totalSlots"`
 	SlotsKnown     bool         `json:"slotsKnown"`
 	Series         []PerfPoint  `json:"series"`
-	Live           []PerfLive   `json:"live"` // requests generating right now
+	Live           []PerfLive   `json:"live"`  // requests generating right now
+	State          string       `json:"state"` // llama-swap's: "starting" while loading, "ready", "stopping", …
 }
 
 // PerfLive is a request still generating, from llama-server's progress line
@@ -169,7 +170,7 @@ func (s *PerfService) Get() PerfView {
 		}
 		seen[model.ID] = true
 		rows := byID[model.ID]
-		item := PerfModel{ID: model.ID, Name: model.Name, BusySlots: -1, TotalSlots: -1, Series: series(rows, now)}
+		item := PerfModel{ID: model.ID, Name: model.Name, State: model.State, BusySlots: -1, TotalSlots: -1, Series: series(rows, now)}
 		item.Live = liveByID[model.ID]
 		sort.Slice(item.Live, func(i, j int) bool { return item.Live[i].Slot < item.Live[j].Slot })
 		item.LastRequest = lastRequest(rows)

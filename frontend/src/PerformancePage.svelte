@@ -80,6 +80,10 @@
           </div>
           {#if model.slotsKnown}
             <span class="tag">{model.busySlots} / {model.totalSlots} busy</span>
+          {:else if model.state === 'starting'}
+            <span class="tag">loading…</span>
+          {:else if model.state === 'stopping'}
+            <span class="tag">stopping…</span>
           {:else}
             <span class="tag">slots unavailable</span>
           {/if}
