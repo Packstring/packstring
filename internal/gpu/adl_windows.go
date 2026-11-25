@@ -3,6 +3,7 @@
 package gpu
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"sync"
@@ -55,9 +56,6 @@ var (
 	adlAdapterInfoGet = adlDLL.NewProc("ADL2_Adapter_AdapterInfo_Get")
 	adlPMLog          = adlDLL.NewProc("ADL2_New_QueryPMLogData_Get")
 
-	adlAllocationMu sync.Mutex
-	adlAllocations  = map[uintptr][]byte{}
-
 	// One ADL context for the process: creating one per sample is slow and
 	// each create can call the allocator below.
 	adlMu      sync.Mutex
@@ -67,20 +65,19 @@ var (
 )
 
 // ADL's allocator callback (ADL_MAIN_MALLOC_CALLBACK, void* (*)(int)) has to
-// return memory that stays valid after it returns. Retaining it until process
-// exit is safer than freeing memory the driver may still reference; on the
-// 7900 XTX machine ADL made no allocations at all for these calls. The
-// argument is a C int, so only the low 32 bits of the register are defined.
+// return memory that stays valid after it returns, outside Go's heap. It is
+// never freed: the driver may still reference it, and on the 7900 XTX machine
+// ADL made no allocations at all for these calls. The argument is a C int, so
+// only the low 32 bits of the register are defined.
 var adlAllocCallback = syscall.NewCallback(func(size uintptr) uintptr {
 	n := int32(uint32(size))
 	if n <= 0 || n > 64<<20 {
 		return 0
 	}
-	buf := make([]byte, n)
-	ptr := uintptr(unsafe.Pointer(&buf[0]))
-	adlAllocationMu.Lock()
-	adlAllocations[ptr] = buf
-	adlAllocationMu.Unlock()
+	ptr, err := windows.LocalAlloc(windows.LPTR, uint32(n))
+	if err != nil {
+		return 0
+	}
 	return ptr
 })
 
@@ -204,6 +201,7 @@ func adlSamples() ([]Sample, error) {
 		}
 		for _, adapter := range adapters {
 			var raw adlPMLogDataOutput
+			raw.size = int32(unsafe.Sizeof(raw)) // ADL structs carry their own size
 			r, _, _ := adlPMLog.Call(ctx, uintptr(adapter.index), uintptr(unsafe.Pointer(&raw)))
 			if r != 0 {
 				continue // one unsupported adapter must not hide the others
@@ -224,7 +222,7 @@ func adlSamples() ([]Sample, error) {
 }
 
 func adlCString(b []byte) string {
-	if i := strings.IndexByte(string(b), 0); i >= 0 {
+	if i := bytes.IndexByte(b, 0); i >= 0 {
 		b = b[:i]
 	}
 	return strings.TrimSpace(string(b))

@@ -196,16 +196,23 @@ func (w Windows) Sample() ([]Sample, error) {
 		out = append(out, Sample{Index: g.Index, Name: g.Name, LUID: g.LUID, PCIBus: g.PCIBus,
 			UsedMiB: used, FreeMiB: max(g.TotalMiB-used, 0), UtilPct: util, UtilAvailable: utilOK})
 	}
-	// Vendor APIs provide the values that Windows counters do not. Errors here
-	// mean that a driver or utility is unavailable, not that the whole sample is.
-	mergeVendorSamples(out, func() []Sample {
+	// Vendor APIs provide the values that Windows counters do not, asked only
+	// when such a GPU is present (no nvidia-smi process every 2 s on an
+	// all-AMD PC). Errors here mean that a driver or utility is unavailable,
+	// not that the whole sample is.
+	hasAMD, hasNvidia := false, false
+	for _, g := range gpus {
+		hasAMD = hasAMD || g.Vendor == "amd"
+		hasNvidia = hasNvidia || g.Vendor == "nvidia"
+	}
+	if hasAMD {
 		rows, _ := adlSamples()
-		return rows
-	}())
-	mergeVendorSamples(out, func() []Sample {
+		mergeVendorSamples(out, rows)
+	}
+	if hasNvidia {
 		rows, _ := (NvidiaSMI{}).Sample()
-		return rows
-	}())
+		mergeVendorSamples(out, rows)
+	}
 	return out, nil
 }
 
@@ -234,20 +241,38 @@ func sameGPUName(a, b string) bool {
 	return normalizeGPUName(a) == normalizeGPUName(b)
 }
 
+// normalizeGPUName makes names from DXGI, ADL and nvidia-smi comparable:
+// trademark marks go, and so do the vendor words one API includes and
+// another may not ("AMD Radeon RX 7900 XTX" / "Radeon RX 7900 XTX"). Whole
+// words only, so no model name is cut into.
 func normalizeGPUName(name string) string {
 	name = strings.ToLower(name)
 	for _, token := range []string{"(tm)", "(r)", "®", "™", ","} {
-		name = strings.ReplaceAll(name, token, "")
+		name = strings.ReplaceAll(name, token, " ")
 	}
-	return strings.Join(strings.Fields(name), " ")
+	words := strings.Fields(name)
+	out := words[:0]
+	for _, w := range words {
+		switch w {
+		case "amd", "nvidia", "intel", "graphics":
+			continue
+		}
+		out = append(out, w)
+	}
+	return strings.Join(out, " ")
 }
 
+// mergeVendorSamples copies vendor readings onto the matching GPUs. Each
+// vendor row is used once: two identical NVIDIA cards (no PCI bus on the
+// DXGI side, so matched by name) must each get their own row, in order.
 func mergeVendorSamples(dst []Sample, vendor []Sample) {
+	used := make([]bool, len(vendor))
 	for i := range dst {
-		for _, src := range vendor {
-			if !vendorMatches(dst[i], src) {
+		for j, src := range vendor {
+			if used[j] || !vendorMatches(dst[i], src) {
 				continue
 			}
+			used[j] = true
 			if src.UtilAvailable {
 				dst[i].UtilPct, dst[i].UtilAvailable = src.UtilPct, true
 			}
