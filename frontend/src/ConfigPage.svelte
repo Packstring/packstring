@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount } from 'svelte';
   import { Events } from '@wailsio/runtime';
   import { ConfigService } from '../bindings/github.com/packstring/packstring';
   import type { ConfigView } from '../bindings/github.com/packstring/packstring/models';
@@ -7,6 +7,7 @@
   import { ConfigChanged } from '../bindings/events';
   import { guardSave } from './saveGuardState.svelte';
   import { monaco, setupMonaco, CONFIG_URI, prefersDark } from './editor/monaco';
+  import ConfigDiff from './ConfigDiff.svelte';
 
   let host: HTMLDivElement;
   let editor: monaco.editor.IStandaloneCodeEditor | null = null;
@@ -27,13 +28,7 @@
   let validateTimer: ReturnType<typeof setTimeout> | undefined;
   let validateSequence = 0;
 
-  let diffHost = $state<HTMLDivElement | undefined>(undefined);
-  let diffEditor: monaco.editor.IStandaloneDiffEditor | null = null;
-  let diffOriginal: monaco.editor.ITextModel | null = null;
-  let diffModified: monaco.editor.ITextModel | null = null;
-  let diffOpen = $state(false);
-  let diffTitle = $state('Review changes');
-  let diffKind = $state<'save' | 'history'>('save');
+  let diffSpec = $state<{ original: string; modified: string; title: string; save: boolean } | null>(null);
   let diffResolve: ((save: boolean) => void) | null = null;
 
   let historyOpen = $state(false);
@@ -100,7 +95,8 @@
     busy = true;
     error = '';
     try {
-      const text = model.getValue();
+      const rawText = model.getValue();
+      const text = rawText && !rawText.endsWith('\n') ? rawText + (rawText.includes('\r\n') ? '\r\n' : '\n') : rawText;
       const disk = await ConfigService.Load();
       if (disk.doc.text === text) {
         apply(disk);
@@ -109,7 +105,7 @@
       }
       if (!(await showDiff(disk.doc.text, text, 'Review config changes', 'save'))) return;
       if (!(await guardSave('Saving the config'))) return;
-      const r = await ConfigService.Save(model.getValue(), baseHash, force);
+      const r = await ConfigService.Save(text, baseHash, force);
       problems = r.problems ?? [];
       if (r.saved) {
         apply(r.view);
@@ -128,44 +124,16 @@
     }
   }
 
-  function disposeDiff() {
-    diffEditor?.dispose();
-    diffOriginal?.dispose();
-    diffModified?.dispose();
-    diffEditor = null;
-    diffOriginal = null;
-    diffModified = null;
-    diffOpen = false;
-  }
-
   function finishDiff(save: boolean) {
     const resolve = diffResolve;
     diffResolve = null;
-    disposeDiff();
+    diffSpec = null;
     resolve?.(save);
   }
 
   async function showDiff(original: string, modified: string, title: string, kind: 'save' | 'history') {
     if (diffResolve) finishDiff(false);
-    diffTitle = title;
-    diffKind = kind;
-    diffOpen = true;
-    await tick();
-    if (!diffOpen || !diffHost) return false;
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    diffOriginal = monaco.editor.createModel(original, 'yaml', monaco.Uri.parse(`${CONFIG_URI}?original-${id}`));
-    diffModified = monaco.editor.createModel(modified, 'yaml', monaco.Uri.parse(`${CONFIG_URI}?modified-${id}`));
-    diffEditor = monaco.editor.createDiffEditor(diffHost, {
-      automaticLayout: true,
-      theme: prefersDark() ? 'vs-dark' : 'vs',
-      readOnly: true,
-      originalEditable: false,
-      minimap: { enabled: false },
-      fontSize: 13,
-      renderSideBySide: true,
-      scrollBeyondLastLine: false,
-    });
-    diffEditor.setModel({ original: diffOriginal, modified: diffModified });
+    diffSpec = { original, modified, title, save: kind === 'save' };
     return new Promise<boolean>((resolve) => (diffResolve = resolve));
   }
 
@@ -458,21 +426,14 @@
   </div>
 {/if}
 
-{#if diffOpen}
-  <div class="backdrop diff-backdrop" role="presentation">
-    <div class="dialog diff-dialog" role="dialog" aria-modal="true" aria-labelledby="diff-title">
-      <h2 id="diff-title">{diffTitle}</h2>
-      <div class="diff-editor" bind:this={diffHost}></div>
-      <div class="buttons">
-        {#if diffKind === 'save'}
-          <button class="primary" onclick={() => finishDiff(true)}>Save</button>
-          <button onclick={() => finishDiff(false)}>Cancel</button>
-        {:else}
-          <button onclick={() => finishDiff(false)}>Close</button>
-        {/if}
-      </div>
-    </div>
-  </div>
+{#if diffSpec}
+  <ConfigDiff
+    original={diffSpec.original}
+    modified={diffSpec.modified}
+    title={diffSpec.title}
+    saveEnabled={diffSpec.save}
+    onDecision={finishDiff}
+  />
 {/if}
 
 <style>
@@ -502,10 +463,6 @@
   .history-action { padding: 4px 8px; white-space: nowrap; }
   .history-action.danger { color: var(--err); }
   .buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
-  .diff-backdrop { z-index: 60; }
-  /* The editor row takes the space left; without it the row is 0 px tall and Monaco draws nothing. */
-  .diff-dialog { width: min(1100px, 100%); height: min(780px, 90vh); grid-template-rows: auto minmax(0, 1fr) auto; }
-  .diff-editor { border: 1px solid var(--border); border-radius: 7px; min-height: 0; height: 100%; overflow: hidden; }
   .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 12px; height: calc(100vh - 230px); min-height: 360px; }
   .editor { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; min-height: 0; }
   aside { overflow: auto; min-height: 0; }

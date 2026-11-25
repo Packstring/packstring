@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Events } from '@wailsio/runtime';
-  import { LANService, SupervisorService } from '../bindings/github.com/packstring/packstring';
+  import { ExploreService, LANService, SupervisorService, UIService } from '../bindings/github.com/packstring/packstring';
   import type { LANInterface, LANKeyInfo, LANStatus, Settings, SupervisorInfo } from '../bindings/github.com/packstring/packstring/models';
   import { SupervisorStatus } from '../bindings/events';
 
@@ -18,6 +18,7 @@
   let firewallRule = $state<boolean | null>(null);
   let lanError = $state('');
   let generatedKey = $state('');
+  let version = $state('dev');
 
   const swState = $derived(info?.state ?? 'stopped');
   const canStart = $derived(!!info?.binary && (swState === 'stopped' || swState === 'crashed'));
@@ -33,6 +34,7 @@
       settings = s;
       refreshLAN();
     });
+    UIService.Version().then((v) => (version = v));
     const off = Events.On(SupervisorStatus, (e) => (info = e.data));
     const t = setInterval(() => showLogs && refreshLogs(), 1500);
     return () => {
@@ -143,6 +145,10 @@
     showSettings = !showSettings;
     if (!showSettings) generatedKey = '';
   }
+
+  async function openReleases() {
+    await ExploreService.OpenLink('https://github.com/fredheathcote007/packstring/releases');
+  }
 </script>
 
 <section class="panel">
@@ -195,6 +201,7 @@
       </label>
       <label class="check"><input type="checkbox" bind:checked={settings.autoStart} /> Start llama-swap when Packstring opens</label>
       <div><button disabled={busy} onclick={save}>Save</button></div>
+      <div class="about"><strong>About</strong> Packstring {version} · <button class="link" onclick={openReleases}>GitHub releases</button></div>
     </div>
 
     <div class="lan-section">
@@ -287,6 +294,8 @@
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
   .grid label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
   .grid .wide { grid-column: 1 / -1; }
+  .about { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+  .about strong { color: var(--text); }
   label.check { display: flex; gap: 8px; align-items: center; color: var(--text); }
   input:not([type='checkbox']) { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
   .logs { max-height: 280px; overflow: auto; background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin: 0; font-size: 12px; white-space: pre-wrap; word-break: break-all; }

@@ -15,34 +15,35 @@ type RemoveResult struct {
 	Error   string `json:"error"`
 }
 
-// Remove takes a model out of config.yaml (and out of any group's members).
-// Its file stays on disk. The previous config is kept as a backup, so it can
-// be restored from Config → History. llama-swap stops every model when it
-// reloads the file; the others that were running are loaded again, the
-// removed one isn't.
-func (m *ModelsService) Remove(id string) RemoveResult {
-	fail := func(f string, a ...any) RemoveResult {
-		msg := fmt.Sprintf(f, a...)
+// PreviewRemove builds a config without writing it.
+func (m *ModelsService) PreviewRemove(id string) (ConfigPreview, error) {
+	d, err := m.loadConfig()
+	if err != nil {
+		return ConfigPreview{}, err
+	}
+	preview, err := previewRemoveText(d.Text, d.Hash, id)
+	if errors.Is(err, configstore.ErrUnsafeEdit) {
+		return ConfigPreview{}, fmt.Errorf("couldn't remove it safely (%v); delete %s in the Config tab", err, id)
+	}
+	if err != nil {
+		return ConfigPreview{}, err
+	}
+	return preview, nil
+}
+
+// SaveRemove writes a previously reviewed removal. The model file stays on
+// disk and the other running models are loaded again after the reload.
+func (m *ModelsService) SaveRemove(id string, p ConfigPreview) RemoveResult {
+	fail := func(msg string) RemoveResult {
 		logEvent(id, logstore.Warn, "Couldn't remove %s: %s", id, msg)
 		return RemoveResult{Error: msg}
 	}
-	d, err := m.loadConfig()
-	if err != nil {
-		return fail("%v", err)
-	}
-	text, err := configstore.RemoveModel(d.Text, id)
-	if errors.Is(err, configstore.ErrUnsafeEdit) {
-		return fail("couldn't remove it safely (%v); delete %s in the Config tab", err, id)
-	}
-	if err != nil {
-		return fail("%v", err)
-	}
 	prev := slices.DeleteFunc(m.lanes.RunningIDs(), func(x string) bool { return x == id })
 	m.lanes.expectStop(id) // the reload stops it; that isn't a crash
-	res, err := m.cfg.save(text, d.Hash, false)
+	res, err := m.cfg.save(p.Text, p.BaseHash, false)
 	switch {
 	case err != nil:
-		return fail("%v", err)
+		return fail(err.Error())
 	case res.Conflict:
 		return fail("config.yaml changed on disk meanwhile; try again")
 	case !res.Saved:
@@ -50,7 +51,7 @@ func (m *ModelsService) Remove(id string) RemoveResult {
 		if len(res.Problems) > 0 {
 			msg += ": " + res.Problems[0].Message
 		}
-		return fail("%s", msg)
+		return fail(msg)
 	}
 	logEvent(id, logstore.Info, "Removed %s from config.yaml (the previous version is in Config → History)", id)
 	m.lanes.RestoreAfterReload(prev, "")

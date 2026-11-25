@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build and publish (for example, v0.1.0)
+        required: true
+        type: string
+      runner:
+        description: Where to build
+        type: choice
+        options: [self-hosted, github]
+        default: self-hosted
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ${{ inputs.runner == 'github' && 'windows-latest' || fromJSON('["self-hosted","Windows"]') }}
+    defaults:
+      run:
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; & '{0}'; exit $LASTEXITCODE"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - id: metadata
+        name: Validate release tag
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
+            Write-Error "Release tag '$tag' must look like vX.Y.Z or a semver prerelease."
+            exit 1
+          }
+          $version = $tag.Substring(1)
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "tag=$tag`nversion=$version`n")
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          # The runner keeps Go's module and build caches on disk; uploading
+          # them to GitHub fails here (Git's tar.exe can't handle the paths).
+          cache: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false # same: npm's cache stays on the runner
+
+      - name: Install Wails CLI and Task
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go install github.com/go-task/task/v3/cmd/task@v3.53.1
+
+      - name: Go vet and test
+        run: |
+          go vet ./internal/...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test ./internal/... -v
+
+      - name: Generate bindings
+        run: wails3 generate bindings -ts -i -clean=true
+
+      - name: Frontend check
+        working-directory: frontend
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run check
+
+      - name: Build app
+        env:
+          VERSION: ${{ steps.metadata.outputs.version }}
+        run: wails3 build VERSION=$env:VERSION
+
+      # The top-level package embeds frontend/dist, so it only compiles after
+      # the app build has produced it.
+      - name: Go vet and test (app package)
+        run: |
+          go vet .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test . -v
+
+      - name: Package release files
+        env:
+          VERSION: ${{ steps.metadata.outputs.version }}
+        run: |
+          $exe = Join-Path $PWD 'bin\packstring.exe'
+          if (-not (Test-Path -LiteralPath $exe)) {
+            Write-Error "Build did not produce $exe"
+            exit 1
+          }
+          $zipName = "packstring-$env:VERSION-windows-amd64.zip"
+          $checksumName = "$zipName.sha256"
+          Compress-Archive -LiteralPath $exe -DestinationPath $zipName -Force
+          $hash = Get-FileHash -LiteralPath $zipName -Algorithm SHA256
+          # sha256sum format with a plain LF (Out-File would end it with CRLF).
+          [IO.File]::WriteAllText((Join-Path $PWD $checksumName), "$($hash.Hash.ToLowerInvariant())  $zipName`n", [Text.Encoding]::ASCII)
+
+      - name: Generate release notes
+        env:
+          RELEASE_TAG: ${{ steps.metadata.outputs.tag }}
+        run: |
+          $tags = @(git tag --merged $env:RELEASE_TAG --list 'v*' --sort=-creatordate)
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $previous = $tags | Where-Object { $_ -ne $env:RELEASE_TAG } | Select-Object -First 1
+          if ($previous) {
+            $subjects = @(git log --no-merges --format='- %s' "$previous..$env:RELEASE_TAG")
+          } else {
+            $subjects = @(git log --no-merges --format='- %s' $env:RELEASE_TAG)
+          }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($subjects.Count -eq 0) { $subjects = @('- No changes.') }
+          [IO.File]::WriteAllLines('release-notes.md', $subjects, [Text.UTF8Encoding]::new($false))
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.metadata.outputs.tag }}
+          VERSION: ${{ steps.metadata.outputs.version }}
+        run: |
+          if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+            Write-Error 'GitHub CLI (gh) is required to publish releases on this runner, but it was not found on PATH.'
+            exit 1
+          }
+          $zipName = "packstring-$env:VERSION-windows-amd64.zip"
+          $checksumName = "$zipName.sha256"
+          $ghArgs = @('release', 'create', $env:RELEASE_TAG, $zipName, $checksumName, '--title', "Packstring $env:VERSION", '--notes-file', 'release-notes.md')
+          if ($env:VERSION -match '-') { $ghArgs += '--prerelease' }
+          gh @ghArgs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

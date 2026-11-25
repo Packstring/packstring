@@ -23,6 +23,9 @@ tasks:
     summary: Builds the application
     cmds:
       - task: "{{.GOOS}}:build"
+        vars:
+          VERSION:
+            ref: .VERSION
 
   package:
     summary: Packages a production build of the application
