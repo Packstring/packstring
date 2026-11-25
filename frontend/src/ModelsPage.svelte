@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { Browser, Events } from '@wailsio/runtime';
+  import { errText } from './errText';
   import { BenchService, ConfigService, ModelsService, PresetsService } from '../bindings/github.com/packstring/packstring';
   import { BenchProgress } from '../bindings/events';
   import { guardSave } from './saveGuardState.svelte';
@@ -74,7 +75,7 @@
       lib = await ModelsService.Library();
       error = '';
     } catch (e) {
-      error = String(e);
+      error = errText(e);
     } finally {
       loading = false;
     }
@@ -85,7 +86,7 @@
       if (!presets.some((p) => p.name === presetName)) presetName = 'Chat';
       if (!presets.some((p) => p.name === presetViewName)) presetViewName = 'Chat';
     } catch (e) {
-      error = String(e);
+      error = errText(e);
     }
   }
   async function loadConfigured() {
@@ -105,7 +106,7 @@
     try {
       benchResults = (await BenchService.Results(path)) ?? [];
     } catch (e) {
-      benchError = String(e);
+      benchError = errText(e);
     }
   }
   // One Backends() call at a time. A call made while one is running doesn't
@@ -126,7 +127,7 @@
       } catch (e) {
         // The poll doesn't await this, so show the error rather than leave
         // an unhandled rejection; the next poll or refresh tries again.
-        buildError = String(e);
+        buildError = errText(e);
       } finally {
         buildsLoad = null;
       }
@@ -147,7 +148,7 @@
     try {
       release = await ModelsService.LatestBuilds();
     } catch (e) {
-      releaseError = String(e);
+      releaseError = errText(e);
     } finally {
       releaseLoading = false;
     }
@@ -164,7 +165,7 @@
       await ModelsService.InstallBuild(id);
       await refreshDownloads();
     } catch (e) {
-      buildError = String(e);
+      buildError = errText(e);
     }
   }
   async function removeBuild(path: string) {
@@ -173,7 +174,7 @@
       await ModelsService.RemoveBuild(path);
       await loadBuilds();
     } catch (e) {
-      buildError = String(e);
+      buildError = errText(e);
     }
   }
 
@@ -192,7 +193,7 @@
       const rows = await Promise.all(modelIDs.map(async (id) => [id, (await ModelsService.CompatibleBuilds(id)) ?? []] as const));
       switchOptions = Object.fromEntries(rows);
     } catch (e) {
-      switchError = String(e);
+      switchError = errText(e);
       switchOptions = {};
     } finally {
       switchLoading = false;
@@ -204,7 +205,7 @@
     try {
       switchPreview = await ModelsService.PreviewSwitchBuild(modelID, path);
     } catch (e) {
-      switchError = String(e);
+      switchError = errText(e);
     }
   }
 
@@ -222,7 +223,7 @@
       await Promise.all([loadLibrary(), loadConfigured(), loadBuilds()]);
       if (selected?.inConfig?.length) await loadSwitchOptions(selected.inConfig);
     } catch (e) {
-      switchError = String(e);
+      switchError = errText(e);
     }
   }
 
@@ -232,7 +233,7 @@
       await ModelsService.SetBuildPin(modelID, pinned);
       buildPins = { ...buildPins, [modelID]: pinned };
     } catch (e) {
-      switchError = String(e);
+      switchError = errText(e);
     }
   }
   // An older build of the same type, e.g. "b12627" when b12631 is newest.
@@ -455,7 +456,7 @@
       addPreview = await ModelsService.PreviewAdd(req);
       addPreviewLoad = load;
     } catch (e) {
-      result = String(e);
+      result = errText(e);
     } finally {
       busy = false;
     }
@@ -479,7 +480,7 @@
         for (const problem of r.problems ?? []) result += `\n${problem.line ? 'line ' + problem.line + ': ' : ''}${problem.message}`;
       }
     } catch (e) {
-      result = String(e);
+      result = errText(e);
     } finally {
       busy = false;
     }
@@ -504,41 +505,80 @@
   async function runBenchmark() {
     if (!selected || benchGPU === null || !benchBuilds.length) return;
     benchError = '';
+    let cpuMoE = selected.experts > 0 ? Math.max(0, Math.floor(Number(benchCPUMoE) || 0)) : 0;
+    if (selected.experts > 0) {
+      // Too few CPU layers would just fail the fit check (or, on NVIDIA,
+      // spill into shared memory); use the fewest that fit instead.
+      // Ask the service directly so the box isn't touched unless it must rise.
+      const asked = cpuMoE;
+      try {
+        const fewest = await BenchService.SuggestCPUMoE(selected.path, benchGPU);
+        if (fewest >= 0 && fewest > asked) {
+          cpuMoE = benchCPUMoE = fewest;
+          benchSuggestNote = `Raised from ${asked} to ${fewest} CPU layers: fewer don't fit the free VRAM.`;
+        }
+      } catch {
+        // Run anyway; its own fit check reports the problem.
+      }
+    }
     benchProgress = { modelPath: selected.path, state: 'running', buildPath: '', buildLabel: '', completed: 0, total: benchBuilds.length, message: 'Starting benchmark…', error: '' };
     try {
-      await BenchService.Run(selected.path, benchGPU, benchBuilds, benchPreset, selected.experts > 0 ? Math.max(0, Math.floor(Number(benchCPUMoE) || 0)) : 0);
+      await BenchService.Run(selected.path, benchGPU, benchBuilds, benchPreset, cpuMoE);
     } catch (e) {
       benchProgress = null;
-      benchError = String(e);
+      benchError = errText(e);
     }
   }
 
-  async function suggestCPUMoE() {
-    if (!selected || benchGPU === null) return;
+  /** Fills in the fewest CPU expert layers that fit the chosen GPU and says
+   * why. Returns the number, or null if it couldn't be worked out. */
+  // Only the latest request may update the panel: an earlier one finishing
+  // late (the choice changed meanwhile) must not clear "suggesting" or
+  // overwrite the newer answer.
+  let suggestRequest = 0;
+  async function suggestCPUMoE(): Promise<number | null> {
+    if (!selected || benchGPU === null) return null;
+    const path = selected.path, gpu = benchGPU, gpuName = benchGPUModel?.name ?? 'this GPU';
+    const mine = ++suggestRequest;
     suggesting = true;
-    benchSuggestNote = '';
+    benchSuggestNote = 'Working out how many layers fit…';
     try {
-      const n = await BenchService.SuggestCPUMoE(selected.path, benchGPU);
+      const n = await BenchService.SuggestCPUMoE(path, gpu);
+      if (mine !== suggestRequest || selectedPath !== path || benchGPU !== gpu) return null;
       if (n < 0) {
-        benchSuggestNote = `Doesn't fit ${benchGPUModel?.name ?? 'this GPU'} even with every layer's experts on the CPU.`;
-      } else {
-        benchCPUMoE = n;
-        benchSuggestNote = n === 0
-          ? 'It fits without any CPU layers.'
-          : `${n} is the fewest that fit the free VRAM now. Fewer can spill into shared memory, which is much slower; more fit but run slower too.`;
+        benchSuggestNote = `Doesn't fit ${gpuName} even with every layer's experts on the CPU.`;
+        return null;
       }
+      benchCPUMoE = n;
+      benchSuggestNote = n === 0
+        ? `Fits ${gpuName} without any CPU layers.`
+        : `${n} is the fewest that fit ${gpuName}'s free VRAM now. Fewer can spill into shared memory, which is much slower; more fit but run slower too.`;
+      return n;
     } catch (e) {
-      benchSuggestNote = String(e);
+      if (mine === suggestRequest) benchSuggestNote = `Couldn't work out the CPU layers: ${errText(e)}`;
+      return null;
     } finally {
-      suggesting = false;
+      if (mine === suggestRequest) suggesting = false;
     }
   }
+
+  // For a MoE model, fill in the CPU expert layers whenever the model or GPU
+  // changes, so it doesn't take a failed run and a click to find them.
+  // Keyed on model + GPU only: a library reload mustn't overwrite a number the
+  // user typed.
+  let suggestedFor = '';
+  $effect(() => {
+    const key = selected && selected.experts > 0 && benchGPU !== null ? `${selected.path}|${benchGPU}` : '';
+    if (key === suggestedFor) return;
+    suggestedFor = key; // also when empty, so returning to a MoE model suggests again
+    if (key) untrack(() => suggestCPUMoE());
+  });
 
   async function cancelBenchmark() {
     try {
       await BenchService.Cancel();
     } catch (e) {
-      benchError = String(e);
+      benchError = errText(e);
     }
   }
 
@@ -556,7 +596,7 @@
       moveModelID = id;
       moveGPU = r.gpu;
     } catch (e) {
-      benchError = String(e);
+      benchError = errText(e);
     }
   }
 
@@ -572,7 +612,7 @@
       await loadConfigured();
       await loadLibrary();
     } catch (e) {
-      benchError = String(e);
+      benchError = errText(e);
     } finally {
       moveBusy = false;
     }
@@ -588,7 +628,7 @@
       presetDialogOptions = p.options ?? [];
       presetDialogError = '';
     } catch (e) {
-      error = String(e);
+      error = errText(e);
     }
   }
 
@@ -628,7 +668,7 @@
       await loadPresets();
       presetViewName = name;
     } catch (e) {
-      presetDialogError = String(e);
+      presetDialogError = errText(e);
     } finally {
       presetDialogBusy = false;
     }
@@ -645,7 +685,7 @@
       deletePresetName = '';
       await loadPresets();
     } catch (e) {
-      error = String(e);
+      error = errText(e);
     } finally {
       presetDialogBusy = false;
     }
