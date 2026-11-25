@@ -35,7 +35,7 @@
 
   const xTicks = $derived([windowMinutes, (windowMinutes * 2) / 3, windowMinutes / 3, 0].map((m) => Math.round(m)));
   const yTicks = $derived([0, yMax / 2, yMax]);
-  const fmt = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(v % 1000 ? 1 : 0)}k` : `${+v.toFixed(1)}`);
+  const fmt = (v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)}k` : `${+v.toFixed(1)}`);
 </script>
 
 <svg viewBox="0 0 {W} {H}" role="img" aria-label="{label} in tokens per second over the last {windowMinutes} minutes">

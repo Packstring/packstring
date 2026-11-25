@@ -88,6 +88,9 @@ const perfLiveMaxAge = 7 * time.Second
 type PerfView struct {
 	Models []PerfModel `json:"models"`
 	Error  string      `json:"error"`
+	// Now is when this view was made. The charts measure "minutes ago" from
+	// it, so they agree with the request times whatever the page's clock says.
+	Now time.Time `json:"now"`
 }
 
 type PerfService struct {
@@ -158,7 +161,7 @@ func (s *PerfService) Get() PerfView {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	seen := map[string]bool{}
-	out := PerfView{}
+	out := PerfView{Now: now}
 	var wg sync.WaitGroup
 	for _, model := range models {
 		if seen[model.ID] {

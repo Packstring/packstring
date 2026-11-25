@@ -19,7 +19,7 @@
     try {
       const [next, reading] = await Promise.all([PerfService.Get(), GPUService.Sample()]);
       view = next;
-      nowMs = Date.now();
+      nowMs = next?.now ? Date.parse(String(next.now)) : Date.now();
       samples = Object.fromEntries((reading ?? []).map((x) => [x.index, x]));
       error = next?.error || '';
     } catch (e) {
