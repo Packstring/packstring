@@ -33,6 +33,7 @@ type Settings struct {
 	Backends     []string `json:"backends"`
 	SkipLMStudio bool     `json:"skipLMStudio"`
 	PinnedModels []string `json:"pinnedModels"` // model IDs that should keep their current build
+	UseBenchmarkSelection bool `json:"useBenchmarkSelection"` // choose builds from comparable benchmark results
 
 	// Zoom is the text/UI size, 1 = 100 %. 0 means 100 %.
 	Zoom float64 `json:"zoom"`
@@ -46,7 +47,8 @@ type Settings struct {
 
 	// Profiles are Packstring's named sets of models to load together. They do
 	// not replace llama-swap groups, which control what stays resident there.
-	Profiles []Profile `json:"profiles"`
+	Profiles  []Profile              `json:"profiles"`
+	Schedules []ProfileScheduleEntry `json:"schedules"`
 
 	// Explore remembers the last search filters so returning to the tab is quick.
 	ExploreTask    string `json:"exploreTask"`
@@ -61,7 +63,7 @@ type LANKeyInfo struct {
 }
 
 func defaultSettings() Settings {
-	return Settings{AutoStart: true, LANPort: 8081}
+	return Settings{AutoStart: true, LANPort: 8081, UseBenchmarkSelection: true}
 }
 
 type settingsStore struct {

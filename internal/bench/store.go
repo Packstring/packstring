@@ -24,6 +24,8 @@ type Record struct {
 	BuildCommit    string    `json:"buildCommit"`
 	BuildNumber    int       `json:"buildNumber"`
 	Device         string    `json:"device"`
+	Devices        string    `json:"devices,omitempty"`
+	SplitRatio     string    `json:"splitRatio,omitempty"`
 	Preset         string    `json:"preset"`
 	Settings       Settings  `json:"settings"`
 	PromptTokS     float64   `json:"ppTokS"`

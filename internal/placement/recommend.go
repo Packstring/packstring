@@ -169,7 +169,8 @@ func bestBenchmark(records []bench.Record, states []GPUState, gpus []int, cpu in
 	var best bench.Record
 	found := false
 	for _, r := range records {
-		if !sameGPU(r, states, gpus[0]) || r.Settings.CPUMoE != cpu || r.GenerationTokS <= 0 {
+		// Split runs (two GPUs at once) aren't single-GPU measurements.
+		if r.SplitRatio != "" || !sameGPU(r, states, gpus[0]) || r.Settings.CPUMoE != cpu || r.GenerationTokS <= 0 {
 			continue
 		}
 		if !found || r.GenerationTokS > best.GenerationTokS ||

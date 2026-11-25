@@ -28,12 +28,15 @@ func TestExpand(t *testing.T) {
 }
 
 func TestParse(t *testing.T) {
-	c := Parse(`C:\b\llama-server.exe --model=D:\m.gguf -dev Vulkan0,Vulkan2 -sm layer -ts 60,40 -ngl 99 --cache-type-v q8_0 -ncmoe 3`)
-	if !c.LlamaServer || c.Model != `D:\m.gguf` || !reflect.DeepEqual(c.Devices, []string{"Vulkan0", "Vulkan2"}) || c.SplitMode != "layer" || c.TensorSplit != "60,40" || c.CPUMoE != 3 {
+	c := Parse(`C:\b\llama-server.exe --model=D:\m.gguf -dev Vulkan0,Vulkan2 -sm layer -ts 60,40 -c 8192 -b 2048 -ub 512 -ngl 99 -ncmoe 3 -t 16 -np 2 --temp 0.7 --top-p=0.9 --repeat-penalty 1.1 --cache-type-v q8_0`)
+	if !c.LlamaServer || c.Model != `D:\m.gguf` || !reflect.DeepEqual(c.Devices, []string{"Vulkan0", "Vulkan2"}) || c.SplitMode != "layer" || c.TensorSplit != "60,40" {
 		t.Errorf("Parse = %+v", c)
 	}
 	if c.KVV != "q8_0" {
 		t.Errorf("Parse cache value type = %q", c.KVV)
+	}
+	if c.Ctx != 8192 || c.Batch != 2048 || c.UBatch != 512 || c.GPULayers != 99 || c.CPUMoE != 3 || c.Threads != 16 || c.Parallel != 2 || c.Temp != 0.7 || c.TopP != 0.9 || c.RepeatPenalty != 1.1 {
+		t.Errorf("Parse tuning = %+v", c)
 	}
 	if k := Parse(`C:\k\koboldcpp.exe --model x.gguf --usecuda 0`); k.LlamaServer || k.Model != "" {
 		t.Errorf("koboldcpp parsed as llama-server: %+v", k)

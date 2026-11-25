@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,12 +12,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/packstring/packstring/internal/capacity"
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/estimator"
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/lanes"
+	"github.com/packstring/packstring/internal/logstore"
 )
 
 // Profile is a named set of model IDs that Packstring can load together.
@@ -217,10 +222,53 @@ type ProfilesService struct {
 	models   *ModelsService
 	mu       sync.Mutex
 	reviewed map[string]string
+
+	scheduleMu          sync.Mutex
+	scheduleCancel      context.CancelFunc
+	scheduleWG          sync.WaitGroup
+	lastScheduleSlot    string
+	ignoredScheduleSlot string
+	scheduleStatus      ProfileScheduleStatus
 }
 
 func NewProfilesService(st *settingsStore, sup *SupervisorService, lanes *LanesService, models *ModelsService) *ProfilesService {
 	return &ProfilesService{st: st, sup: sup, lanes: lanes, models: models, reviewed: map[string]string{}}
+}
+
+// ServiceStartup starts the minute-by-minute schedule loop.
+func (s *ProfilesService) ServiceStartup(context.Context, application.ServiceOptions) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.scheduleMu.Lock()
+	s.scheduleCancel = cancel
+	s.scheduleMu.Unlock()
+	s.scheduleWG.Add(1)
+	go func() {
+		defer s.scheduleWG.Done()
+		s.checkSchedule(time.Now())
+		tick := time.NewTicker(time.Minute)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-tick.C:
+				s.checkSchedule(now)
+			}
+		}
+	}()
+	return nil
+}
+
+// ServiceShutdown stops the scheduler before the app tears down its services.
+func (s *ProfilesService) ServiceShutdown() error {
+	s.scheduleMu.Lock()
+	if s.scheduleCancel != nil {
+		s.scheduleCancel()
+		s.scheduleCancel = nil
+	}
+	s.scheduleMu.Unlock()
+	s.scheduleWG.Wait()
+	return nil
 }
 
 // List returns the saved profiles in their settings order.
@@ -275,6 +323,7 @@ func (s *ProfilesService) Delete(name string) error {
 	}
 	_, err := s.st.update(func(set *Settings) {
 		set.Profiles = slices.DeleteFunc(set.Profiles, func(p Profile) bool { return strings.EqualFold(p.Name, name) })
+		set.Schedules = slices.DeleteFunc(set.Schedules, func(e ProfileScheduleEntry) bool { return strings.EqualFold(e.ProfileName, name) })
 	})
 	if err == nil {
 		s.mu.Lock()
@@ -282,6 +331,62 @@ func (s *ProfilesService) Delete(name string) error {
 		s.mu.Unlock()
 	}
 	return err
+}
+
+// Schedules returns saved schedule entries in their settings order.
+func (s *ProfilesService) Schedules() []ProfileScheduleEntry {
+	set := s.st.get()
+	out := make([]ProfileScheduleEntry, len(set.Schedules))
+	for i, entry := range set.Schedules {
+		out[i] = entry
+		out[i].Days = append([]int(nil), entry.Days...)
+	}
+	return out
+}
+
+// SaveSchedule creates or replaces an entry. Pass -1 to append.
+func (s *ProfilesService) SaveSchedule(index int, entry ProfileScheduleEntry) error {
+	entry, err := normalizeSchedule(entry)
+	if err != nil {
+		return err
+	}
+	if _, ok := s.profile(entry.ProfileName); !ok {
+		return fmt.Errorf("profile %q was not found", entry.ProfileName)
+	}
+	_, err = s.st.update(func(set *Settings) {
+		if index >= 0 && index < len(set.Schedules) {
+			set.Schedules[index] = entry
+			return
+		}
+		set.Schedules = append(set.Schedules, entry)
+	})
+	return err
+}
+
+// DeleteSchedule removes a schedule entry; it never changes loaded models.
+func (s *ProfilesService) DeleteSchedule(index int) error {
+	// Check the index inside the update, under its lock, so a change made
+	// meanwhile can't make it out of range.
+	var notFound bool
+	_, err := s.st.update(func(set *Settings) {
+		if index < 0 || index >= len(set.Schedules) {
+			notFound = true
+			return
+		}
+		set.Schedules = slices.Delete(set.Schedules, index, index+1)
+	})
+	if notFound {
+		return errors.New("schedule entry was not found")
+	}
+	return err
+}
+
+// ScheduleStatus returns the current slot, next profile change, and last
+// scheduler result. The timestamps are RFC3339 strings for a simple TS API.
+func (s *ProfilesService) ScheduleStatus() ProfileScheduleStatus {
+	s.scheduleMu.Lock()
+	defer s.scheduleMu.Unlock()
+	return s.scheduleStatus
 }
 
 // Preview builds the live plan without changing llama-swap or settings.
@@ -302,6 +407,11 @@ func (s *ProfilesService) Preview(name string) (ProfilePreview, error) {
 // Switch performs the reviewed plan: unloads first, then requests each load.
 // Busy models are never cut off unless confirmBusy is true.
 func (s *ProfilesService) Switch(name string, confirmBusy bool) (ProfileSwitchResult, error) {
+	result, err := s.switchProfile(name, confirmBusy, true)
+	return result, err
+}
+
+func (s *ProfilesService) switchProfile(name string, confirmBusy, manual bool) (ProfileSwitchResult, error) {
 	preview, err := s.makePreview(name)
 	result := ProfileSwitchResult{Name: name, Preview: preview}
 	if err != nil {
@@ -345,7 +455,77 @@ func (s *ProfilesService) Switch(name string, confirmBusy bool) (ProfileSwitchRe
 		}
 		result.Actions = append(result.Actions, a)
 	}
+	if manual {
+		s.rememberManualSwitch()
+	}
 	return result, nil
+}
+
+func (s *ProfilesService) rememberManualSwitch() {
+	decision := evaluateProfileSchedule(s.Schedules(), time.Now())
+	if decision.Slot == "" {
+		return
+	}
+	s.scheduleMu.Lock()
+	s.ignoredScheduleSlot = decision.Slot
+	s.scheduleMu.Unlock()
+}
+
+func (s *ProfilesService) checkSchedule(now time.Time) {
+	decision := evaluateProfileSchedule(s.Schedules(), now)
+	s.scheduleMu.Lock()
+	if decision.NextChange.IsZero() {
+		s.scheduleStatus.ActiveProfile = decision.ProfileName
+		s.scheduleStatus.NextProfile = ""
+		s.scheduleStatus.NextChange = ""
+	} else {
+		s.scheduleStatus.ActiveProfile = decision.ProfileName
+		s.scheduleStatus.NextProfile = decision.NextProfile
+		s.scheduleStatus.NextChange = decision.NextChange.Format(time.RFC3339)
+	}
+	slotAlreadyHandled := decision.Slot != "" && (decision.Slot == s.lastScheduleSlot || decision.Slot == s.ignoredScheduleSlot)
+	firstCheck := s.lastScheduleSlot == "" && s.ignoredScheduleSlot == ""
+	s.scheduleMu.Unlock()
+	if decision.ProfileName == "" || slotAlreadyHandled {
+		return
+	}
+	if !decision.ProfileChanged && !firstCheck {
+		s.scheduleMu.Lock()
+		s.lastScheduleSlot = decision.Slot
+		s.scheduleMu.Unlock()
+		return
+	}
+
+	preview, err := s.Preview(decision.ProfileName)
+	if err != nil {
+		s.scheduleWaiting(decision, err.Error())
+		return
+	}
+	if safe, reason := profileSwitchSafe(preview); !safe {
+		s.scheduleWaiting(decision, reason)
+		return
+	}
+	result, err := s.switchProfile(decision.ProfileName, false, false)
+	if err != nil || result.Error != "" {
+		if err == nil {
+			err = errors.New(result.Error)
+		}
+		s.scheduleWaiting(decision, err.Error())
+		return
+	}
+	s.scheduleMu.Lock()
+	s.lastScheduleSlot = decision.Slot
+	s.ignoredScheduleSlot = ""
+	s.scheduleStatus.LastResult = fmt.Sprintf("switched to %s at %s", decision.ProfileName, decision.Start.Format("15:04"))
+	s.scheduleMu.Unlock()
+	logEvent("", logstore.Info, "Scheduled switch to %s", decision.ProfileName)
+}
+
+func (s *ProfilesService) scheduleWaiting(decision profileScheduleDecision, reason string) {
+	s.scheduleMu.Lock()
+	s.scheduleStatus.LastResult = "waiting: " + reason
+	s.scheduleMu.Unlock()
+	logEvent("", logstore.Warn, "Scheduled switch to %s waiting: %s", decision.ProfileName, reason)
 }
 
 func (s *ProfilesService) makePreview(name string) (ProfilePreview, error) {

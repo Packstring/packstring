@@ -27,6 +27,12 @@ func NewPresetsService(st *settingsStore) *PresetsService {
 // List returns built-ins followed by the user's presets.
 func (s *PresetsService) List() []presets.Preset { return s.store.List() }
 
+// ListForModel includes general presets and settings saved for this model
+// file, but doesn't leak another model's scoped settings into the picker.
+func (s *PresetsService) ListForModel(modelPath string) []presets.Preset {
+	return s.store.ListForModel(modelPath)
+}
+
 // Save creates or updates a user preset. Built-ins cannot be overwritten.
 func (s *PresetsService) Save(p presets.Preset) error { return s.store.Save(p) }
 
