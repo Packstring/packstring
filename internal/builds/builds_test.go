@@ -185,7 +185,7 @@ func TestInstallMergesTopLevelBuildAndRuntime(t *testing.T) {
 			"llama-cuda/llama-server.exe": "cuda",
 		}),
 		"cudart-llama-bin-win-cuda-12.4-x64.zip": makeZip(t, map[string]string{
-			"cudart64_12.dll": "runtime",
+			"cudart/cudart64_12.dll": "runtime",
 		}),
 	}
 	root := t.TempDir()
@@ -202,6 +202,9 @@ func TestInstallMergesTopLevelBuildAndRuntime(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(exe), "llama-cuda")); !os.IsNotExist(err) {
 		t.Error("top-level build folder was installed inside the final folder")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(exe), "cudart")); !os.IsNotExist(err) {
+		t.Error("top-level runtime folder was installed inside the final folder")
 	}
 }
 

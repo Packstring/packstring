@@ -219,6 +219,19 @@ func isLMStudioVendorPath(e string) bool {
 
 // PreviewMove builds a moved model config without writing it.
 func (m *ModelsService) PreviewMove(id string, gpuIndex int) (ConfigPreview, error) {
+	return m.previewMove(id, gpuIndex, "")
+}
+
+// PreviewMoveToBuild builds a moved model config using a specific build. The
+// caller still has to show the returned config preview before saving it.
+func (m *ModelsService) PreviewMoveToBuild(id string, gpuIndex int, buildPath string) (ConfigPreview, error) {
+	if strings.TrimSpace(buildPath) == "" {
+		return ConfigPreview{}, fmt.Errorf("build path is empty")
+	}
+	return m.previewMove(id, gpuIndex, buildPath)
+}
+
+func (m *ModelsService) previewMove(id string, gpuIndex int, requestedBuild string) (ConfigPreview, error) {
 	fail := func(f string, a ...any) (ConfigPreview, error) {
 		msg := fmt.Sprintf(f, a...)
 		logEvent(id, logstore.Warn, "Couldn't move %s to GPU %d: %s", id, gpuIndex, msg)
@@ -265,11 +278,31 @@ func (m *ModelsService) PreviewMove(id string, gpuIndex int) (ConfigPreview, err
 	// build of the target's preferred kind is installed (CUDA for NVIDIA,
 	// ROCm or Vulkan for AMD) and the current one is another kind. So a
 	// model dragged from the 7900 XTX (Vulkan) to the 4070 runs on CUDA.
-	pick := preferBuild(m.readyBackends(), target)
-	switchBuild := dev == ""
+	views := m.readyBackends()
+	var pick *BackendView
+	if requestedBuild != "" {
+		want := filepath.Clean(requestedBuild)
+		for i := range views {
+			if strings.EqualFold(filepath.Clean(views[i].Path), want) {
+				if views[i].Checked && views[i].Error == "" && slices.Contains(views[i].GPUs, target.Index) {
+					pick = &views[i]
+				}
+				break
+			}
+		}
+		if pick == nil {
+			return fail("the selected build cannot use %s", target.Name)
+		}
+	} else {
+		pick = preferBuild(views, target)
+	}
+	switchBuild := requestedBuild != "" || dev == ""
 	if pick != nil && dev != "" && pick.Framework != strings.TrimRight(dev, "0123456789") &&
 		!strings.EqualFold(filepath.Clean(pick.Path), filepath.Clean(c.Binary)) {
 		switchBuild = true
+	}
+	if requestedBuild != "" && strings.EqualFold(filepath.Clean(pick.Path), filepath.Clean(c.Binary)) && dev != "" {
+		switchBuild = false
 	}
 	if switchBuild {
 		if pick == nil {

@@ -43,6 +43,10 @@ type Settings struct {
 
 	// Inverted so an omitted value keeps the existing behaviour: load README images.
 	HideReadmeImages bool `json:"hideReadmeImages"`
+
+	// Explore remembers the last search filters so returning to the tab is quick.
+	ExploreTask    string `json:"exploreTask"`
+	ExploreMoeOnly bool   `json:"exploreMoeOnly"`
 }
 
 // LANKeyInfo is metadata only. The key is encrypted outside settings.json.
