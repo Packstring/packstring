@@ -2,6 +2,7 @@ package history
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -29,6 +30,7 @@ type Store struct {
 	day     string
 	size    int64
 	rows    int
+	counts  map[string]int // rows per file, read once per file and then kept up to date
 	now     func() time.Time
 	written int
 }
@@ -79,6 +81,7 @@ func (s *Store) Append(line Line) error {
 		return err
 	}
 	s.rows++
+	s.counts[s.path]++
 	s.written++
 	if s.rows > s.MaxRows || s.written >= 100 {
 		s.written = 0
@@ -144,7 +147,7 @@ func (s *Store) open(day string, forceNew bool) error {
 		if st != nil {
 			s.size = st.Size()
 		}
-		s.rows = countRows(s.filesLocked())
+		s.rows = s.countLocked(s.filesLocked())
 		return nil
 	}
 }
@@ -168,20 +171,49 @@ func fileKey(path string) string {
 	return day + fmt.Sprintf("%06s", part)
 }
 
-func countRows(paths []string) int {
+// countLocked returns the rows in paths. Each file is read from disk once
+// (when the store first sees it); after that Append keeps its count.
+func (s *Store) countLocked(paths []string) int {
+	if s.counts == nil {
+		s.counts = map[string]int{}
+	}
 	rows := 0
 	for _, path := range paths {
-		f, err := os.Open(path)
-		if err != nil {
-			continue
+		n, ok := s.counts[path]
+		if !ok {
+			n = countFileRows(path)
+			s.counts[path] = n
 		}
-		sc := bufio.NewScanner(f)
-		for sc.Scan() {
-			rows++
-		}
-		_ = f.Close()
+		rows += n
 	}
 	return rows
+}
+
+// countFileRows counts newline-terminated rows. (Not bufio.Scanner: a row
+// with a large request body can exceed its 64 KiB line limit.)
+func countFileRows(path string) int {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	rows := 0
+	buf := make([]byte, 64<<10)
+	for {
+		n, err := f.Read(buf)
+		rows += bytes.Count(buf[:n], []byte("\n"))
+		if err != nil {
+			return rows
+		}
+	}
+}
+
+func (s *Store) removeLocked(path string) bool {
+	if os.Remove(path) != nil {
+		return false
+	}
+	delete(s.counts, path)
+	return true
 }
 
 func (s *Store) pruneLocked() {
@@ -196,18 +228,18 @@ func (s *Store) pruneLocked() {
 			continue
 		}
 		if st.ModTime().Before(cut) {
-			_ = os.Remove(path)
+			s.removeLocked(path)
 		}
 	}
 	paths = s.filesLocked()
-	s.rows = countRows(paths)
+	s.rows = s.countLocked(paths)
 	for s.rows > s.MaxRows && len(paths) > 1 {
 		path := paths[0]
 		if path == s.path {
 			break
 		}
-		removed := countRows([]string{path})
-		if os.Remove(path) == nil {
+		removed := s.counts[path]
+		if s.removeLocked(path) {
 			s.rows -= removed
 		}
 		paths = paths[1:]
