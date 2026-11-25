@@ -36,8 +36,10 @@ func TestRoutesAndAuthorization(t *testing.T) {
 		if r.Header.Get("Authorization") != "" {
 			t.Error("authorization forwarded")
 		}
-		if got := r.Header.Get("X-Forwarded-For"); got == "" {
-			t.Error("X-Forwarded-For missing")
+		// Only the gateway's own entry: a client-sent one is dropped, since
+		// llama-swap shows it as the request's source ("xff:<ip>").
+		if got := r.Header.Get("X-Forwarded-For"); got == "" || strings.Contains(got, "10.9.9.9") || strings.Contains(got, ",") {
+			t.Errorf("X-Forwarded-For = %q, want only the connected peer", got)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}), 1024)
@@ -62,6 +64,7 @@ func TestRoutesAndAuthorization(t *testing.T) {
 			if tc.key != "" {
 				req.Header.Set("Authorization", "Bearer "+tc.key)
 			}
+			req.Header.Set("X-Forwarded-For", "10.9.9.9") // spoof attempt
 			res, err := client.Do(req)
 			if err != nil {
 				t.Fatal(err)
@@ -183,5 +186,15 @@ func TestRequestLogContainsNoCredential(t *testing.T) {
 	}
 	if strings.Contains(entry.Path, "ps-secret") {
 		t.Fatal("key entered request log")
+	}
+}
+
+func TestKeyLabelIsSafeForwardedMetadata(t *testing.T) {
+	ok, label := authorizedKey("Bearer ps-right", []string{"ps-right"}, map[string]string{"ps-right": " laptop\nname "})
+	if !ok || label != "laptopname" {
+		t.Fatalf("authorized key = %v, label = %q", ok, label)
+	}
+	if got := safeLabel(strings.Repeat("x", 129)); len(got) != 128 {
+		t.Fatalf("safe label length = %d, want 128", len(got))
 	}
 }

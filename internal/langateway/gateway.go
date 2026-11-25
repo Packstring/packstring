@@ -23,6 +23,7 @@ const DefaultMaxBodyBytes int64 = 32 << 20
 // request body.
 type RequestLog struct {
 	ClientIP string
+	KeyLabel string
 	Path     string
 	Status   int
 	Duration time.Duration
@@ -33,6 +34,7 @@ type Config struct {
 	ListenAddress string
 	Upstream      string
 	Keys          []string
+	KeyLabels     map[string]string // key material stays in memory; labels are safe metadata
 	MaxBodyBytes  int64
 	Log           func(RequestLog)
 }
@@ -43,6 +45,7 @@ type Gateway struct {
 	proxy        *httputil.ReverseProxy
 	log          func(RequestLog)
 	keys         []string
+	keyLabels    map[string]string
 	maxBodyBytes int64
 	address      string
 
@@ -87,13 +90,32 @@ func New(cfg Config) (*Gateway, error) {
 		http.Error(w, "upstream unavailable", http.StatusBadGateway)
 	}
 
-	g := &Gateway{proxy: p, log: cfg.Log, address: cfg.ListenAddress}
+	labels := make(map[string]string, len(cfg.KeyLabels))
+	for key, label := range cfg.KeyLabels {
+		labels[key] = safeLabel(label)
+	}
+	g := &Gateway{proxy: p, log: cfg.Log, address: cfg.ListenAddress, keyLabels: labels}
 	g.server = &http.Server{Handler: http.HandlerFunc(g.handler), ReadHeaderTimeout: 10 * time.Second}
 	// The limit is attached to each request by handler; retaining it here
 	// avoids putting it in a mutable handler closure.
 	g.maxBodyBytes = cfg.MaxBodyBytes
 	g.keys = keys
 	return g, nil
+}
+
+func safeLabel(label string) string {
+	label = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, label)
+	label = strings.TrimSpace(label)
+	runes := []rune(label)
+	if len(runes) > 128 {
+		runes = runes[:128]
+	}
+	return string(runes)
 }
 
 // Start binds the configured address and serves in a goroutine.
@@ -151,9 +173,10 @@ var allowedRoutes = map[string]struct{}{
 func (g *Gateway) handler(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	rec := &statusRecorder{ResponseWriter: w}
+	label := "" // the matched key's label; set only after authorization
 	defer func() {
 		if g.log != nil {
-			g.log(RequestLog{ClientIP: clientIP(r), Path: r.URL.Path, Status: rec.status, Duration: time.Since(started)})
+			g.log(RequestLog{ClientIP: clientIP(r), KeyLabel: label, Path: r.URL.Path, Status: rec.status, Duration: time.Since(started)})
 		}
 	}()
 
@@ -161,7 +184,8 @@ func (g *Gateway) handler(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(rec, r)
 		return
 	}
-	if !authorized(r.Header.Get("Authorization"), g.keys) {
+	ok, matched := authorizedKey(r.Header.Get("Authorization"), g.keys, g.keyLabels)
+	if !ok {
 		rec.Header().Set("WWW-Authenticate", `Bearer realm="Packstring LAN API"`)
 		http.Error(rec, "authorization required", http.StatusUnauthorized)
 		return
@@ -171,29 +195,47 @@ func (g *Gateway) handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(rec, r.Body, g.maxBodyBytes)
+	label = matched
 	r.Header.Del("Authorization")
 	// Forward exactly the path that was checked: an escaped form such as
 	// "/v1/chat%2Fcompletions" must not reach llama-swap as something else.
 	r.URL.RawPath = ""
-	// NewSingleHostReverseProxy appends the connected peer to X-Forwarded-For.
+	// The gateway is the edge: drop any X-Forwarded-For the client sent, so
+	// the proxy's own entry (the connected peer) is the only one. llama-swap
+	// shows it as the request's src, "xff:<ip>", which request history uses
+	// to match the request to this log entry's key label.
+	r.Header.Del("X-Forwarded-For")
 	g.proxy.ServeHTTP(rec, r)
 }
 
 func authorized(header string, keys []string) bool {
+	ok, _ := authorizedKey(header, keys, nil)
+	return ok
+}
+
+func authorizedKey(header string, keys []string, labels map[string]string) (bool, string) {
 	const prefix = "Bearer "
 	if !strings.HasPrefix(header, prefix) {
-		return false
+		return false, ""
 	}
 	// Hash both sides so ConstantTimeCompare always sees 32 bytes and the
 	// keys' lengths can't be learned from timing.
 	candidate := sha256.Sum256([]byte(header[len(prefix):]))
 	matched := 0
+	matchedKey := ""
 	for _, key := range keys {
 		// Compare every configured key so one key's position is not observable.
 		keyHash := sha256.Sum256([]byte(key))
-		matched |= subtle.ConstantTimeCompare(candidate[:], keyHash[:])
+		match := subtle.ConstantTimeCompare(candidate[:], keyHash[:])
+		matched |= match
+		if match == 1 {
+			matchedKey = key
+		}
 	}
-	return matched == 1
+	if matched != 1 {
+		return false, ""
+	}
+	return true, safeLabel(labels[matchedKey])
 }
 
 func clientIP(r *http.Request) string {
