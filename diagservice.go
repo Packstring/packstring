@@ -18,8 +18,6 @@ import (
 	"github.com/packstring/packstring/internal/diagbundle"
 )
 
-var packstringVersion = "dev"
-
 const diagnosticLogCap = 20 << 20
 
 var diagnosticLogNameRE = regexp.MustCompile(`^packstring-(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.jsonl$`)
