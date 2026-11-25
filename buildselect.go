@@ -55,7 +55,15 @@ func selectBuild(views []BackendView, records []bench.Record, modelPath string, 
 		}
 	}
 	if len(best) >= 2 {
-		sort.SliceStable(best, func(i, j int) bool { return measuredRecordBetter(best[i].record, best[j].record) })
+		// "Better" treats results within each other's stddev as equal, which
+		// isn't transitive, so it can't drive a sort: list by generation speed
+		// and pick the winner with one pass.
+		sort.SliceStable(best, func(i, j int) bool { return best[i].record.GenerationTokS > best[j].record.GenerationTokS })
+		for i := 1; i < len(best); i++ {
+			if measuredRecordBetter(best[i].record, best[0].record) {
+				best[0], best[i] = best[i], best[0]
+			}
+		}
 		parts := make([]string, 0, len(best))
 		for _, m := range best {
 			parts = append(parts, fmt.Sprintf("%s %.1f", m.framework, m.record.GenerationTokS))
@@ -129,7 +137,8 @@ func (m *ModelsService) selectBuildForGPUs(views []BackendView, modelPath string
 	records := m.benchmarkRecords(modelPath)
 	var usable []BackendView
 	for _, b := range views {
-		if !b.Checked || b.Error != "" || !slices.ContainsFunc(gpus, func(g gpu.GPU) bool { return !slices.Contains(b.GPUs, g.Index) }) {
+		if !b.Checked || b.Error != "" || slices.ContainsFunc(gpus, func(g gpu.GPU) bool { return !slices.Contains(b.GPUs, g.Index) }) {
+			// skip builds that can't use every chosen GPU
 			continue
 		}
 		usable = append(usable, b)
@@ -180,6 +189,7 @@ func cpuMoEFromArgs(args []string) int {
 		}
 		if !hasValue && i+1 < len(args) {
 			value = args[i+1]
+			i++
 		}
 		n, _ := strconv.Atoi(value)
 		return n
@@ -269,5 +279,6 @@ func sameBuild(a, b string) bool {
 func buildSelectSamePath(a, b string) bool { return normalPath(a) == normalPath(b) }
 
 func normalPath(p string) string {
-	return strings.ToLower(filepath.Clean(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")))
+	// ToSlash: filepath.Clean turns "/" back into "\" on Windows.
+	return strings.ToLower(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"))))
 }
