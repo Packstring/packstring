@@ -119,8 +119,10 @@ func (e *ExploreService) Detail(id string) (ExploreDetail, error) {
 		if !started {
 			go e.size(id, q, f)
 		}
-		if snap.Done && snap.Error == "" {
-			// Fits are judged against free VRAM now, not when sized.
+		if snap.Done {
+			// Fits are judged against free VRAM now, not when sized. When
+			// sizing failed, NeedMiB is the download size plus 1 GiB, and
+			// Error says why (the page marks it as estimated).
 			snap.Fits, snap.Overall = judge(snap.NeedMiB, gpus, free, totalPool)
 		}
 		out.Fits[q.ID] = snap
@@ -132,30 +134,31 @@ func (e *ExploreService) Detail(id string) (ExploreDetail, error) {
 	return out, nil
 }
 
+// sizeAttempts and sizeRetryWait: sizing reads each file's header from
+// Hugging Face, and with a whole repo queued some reads time out or get
+// throttled; a later try usually works. Errors that can't change (a gated
+// repo without a token, a tensor type the parser doesn't know) aren't retried.
+const sizeAttempts = 3
+
+var sizeRetryWait = 5 * time.Second
+
+func permanentSizeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "gated") || strings.Contains(s, "unsupported")
+}
+
 func (e *ExploreService) size(id string, q hf.Quant, f *QuantFit) {
-	e.sem <- struct{}{}
-	defer func() { <-e.sem }()
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
 	var est estimator.Result
 	var err error
-	e.mu.Lock()
-	gated := e.details[id].Gated
-	e.mu.Unlock()
-	switch {
-	case !gated:
-		est, err = estimator.EstimateHF(ctx, id, q.Files[0].Path, defaultCtx)
-	case !e.hub.HasToken():
-		err = errors.New("gated: add a Hugging Face token to size it exactly")
-	case len(q.Files) > 1:
-		err = errors.New("gated split model: sized from its download size")
-	default:
-		// Resolve the signed link with the token (sent only to Hugging
-		// Face), then let the parser read it without any credentials.
-		var u string
-		if u, err = e.hub.ResolveURL(ctx, id, q.Files[0]); err == nil {
-			est, err = estimator.EstimateURL(ctx, u, defaultCtx)
+	for attempt := 1; attempt <= sizeAttempts; attempt++ {
+		est, err = e.sizeOnce(id, q)
+		if err == nil || permanentSizeError(err) || attempt == sizeAttempts {
+			break
 		}
+		time.Sleep(time.Duration(attempt) * sizeRetryWait)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -171,6 +174,35 @@ func (e *ExploreService) size(id string, q hf.Quant, f *QuantFit) {
 	default:
 		f.NeedMiB = est.PerGPUMiB[0]
 	}
+}
+
+// sizeOnce makes one sizing attempt, holding one of the four sizing slots.
+func (e *ExploreService) sizeOnce(id string, q hf.Quant) (estimator.Result, error) {
+	if len(q.Files) == 0 {
+		return estimator.Result{}, errors.New("unsupported: no files in this quant") // permanent: don't retry
+	}
+	e.sem <- struct{}{}
+	defer func() { <-e.sem }()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	e.mu.Lock()
+	gated := e.details[id].Gated
+	e.mu.Unlock()
+	switch {
+	case !gated:
+		return estimator.EstimateHF(ctx, id, q.Files[0].Path, defaultCtx)
+	case !e.hub.HasToken():
+		return estimator.Result{}, errors.New("gated: add a Hugging Face token to size it exactly")
+	case len(q.Files) > 1:
+		return estimator.Result{}, errors.New("gated split model: sized from its download size")
+	}
+	// Resolve the signed link with the token (sent only to Hugging Face),
+	// then let the parser read it without any credentials.
+	u, err := e.hub.ResolveURL(ctx, id, q.Files[0])
+	if err != nil {
+		return estimator.Result{}, err
+	}
+	return estimator.EstimateURL(ctx, u, defaultCtx)
 }
 
 func judge(need int, gpus []gpu.GPU, free map[int]int, totalPool int) ([]GPUFit, string) {
