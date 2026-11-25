@@ -175,12 +175,27 @@ func (s *BenchService) SuggestCPUMoE(modelPath string, gpuIndex int) (int, error
 	if err != nil {
 		return 0, err
 	}
+	// Read the model and free VRAM once; each candidate is then just maths.
+	est, err := estimator.Estimate(estimator.Request{Model: modelPath, Ctx: defaultCtx, FlashAttn: true})
+	if err != nil {
+		return 0, fmt.Errorf("could not estimate %s: %w", filepath.Base(modelPath), err)
+	}
+	if len(est.PerGPUMiB) == 0 {
+		return 0, fmt.Errorf("could not estimate VRAM for %s", filepath.Base(modelPath))
+	}
+	free := s.models.freeMiB()
+	if _, ok := free[g.Index]; !ok {
+		return 0, fmt.Errorf("free VRAM for %s is unavailable", g.Name)
+	}
+	other := s.lanes.otherMiB(s.lanes.gpuInfo())
 	maxN := layers
 	if perLayer == 0 {
 		maxN = 0 // dense model: nothing to move
 	}
 	for n := 0; n <= maxN; n++ {
-		if s.checkFit(modelPath, g, n) == nil {
+		// Same rule as checkFit: the estimate less n layers' experts.
+		need := s.models.correctedNeed(est.PerGPUMiB[0]-n*perLayer, g)
+		if fitOn(need, g, free, other) == FitNow {
 			return n, nil
 		}
 	}
