@@ -21,6 +21,7 @@
   import type { ConfigPreview } from '../bindings/github.com/packstring/packstring/models';
   import type { BenchProgress as BenchProgressModel } from '../bindings/github.com/packstring/packstring/models';
   import type { Record as BenchRecord } from '../bindings/github.com/packstring/packstring/internal/bench/models';
+  import type { Recommendation } from '../bindings/github.com/packstring/packstring/internal/placement/models';
 
   // preselect: GPU index chosen from a lane's "+ Add model"; null = none.
   let { preselect = null, onAdded }: { preselect?: number | null; onAdded?: (id: string) => void } = $props();
@@ -63,8 +64,12 @@
   let benchProgress = $state<BenchProgressModel | null>(null);
   let benchError = $state('');
   let benchCPUMoE = $state(0); // MoE layers whose experts stay on the CPU (-ncmoe)
+  let loadCPUMoE = $state(0); // CPU expert layers for the placement form
   let benchSuggestNote = $state('');
   let suggesting = $state(false);
+  let recommendations = $state<Recommendation[]>([]);
+  let recommendationLoading = $state(false);
+  let chosenRecommendation = $state(-1);
   let movePreview = $state<ConfigPreview | null>(null);
   let moveModelID = $state('');
   let moveGPU = $state(0);
@@ -373,6 +378,32 @@
   let addPreview = $state<ConfigPreview | null>(null);
   let addPreviewLoad = false;
 
+  let recommendationRequest = 0;
+  async function loadRecommendations(path: string, applyTop: boolean) {
+    const mine = ++recommendationRequest;
+    recommendationLoading = true;
+    try {
+      const next = (await ModelsService.Recommendations(path)) ?? [];
+      if (mine !== recommendationRequest || selectedPath !== path) return;
+      recommendations = next;
+      chosenRecommendation = -1;
+      if (applyTop && next[0]) applyRecommendation(next[0], 0);
+    } catch (e) {
+      if (mine === recommendationRequest) recommendations = [];
+    } finally {
+      if (mine === recommendationRequest) recommendationLoading = false;
+    }
+  }
+
+  function applyRecommendation(r: Recommendation, index: number) {
+    selGPUs = [...(r.gpus ?? [])];
+    if (selGPUs.length === 2 && r.split?.length === 2) share = r.split[0];
+    ctx = r.context || ctx;
+    loadCPUMoE = r.cpuExpertLayers || 0;
+    backend = r.buildPath || '';
+    chosenRecommendation = index;
+  }
+
   // Choosing a model resets the form to sensible defaults (like LM Studio).
   function choose(m: LibraryModel) {
     selectedPath = m.path;
@@ -396,7 +427,11 @@
     benchProgress = null;
     benchError = '';
     benchCPUMoE = 0;
+    loadCPUMoE = 0;
     benchSuggestNote = '';
+    recommendations = [];
+    chosenRecommendation = -1;
+    loadRecommendations(m.path, preselect === null);
   }
 
   function defaultShare() {
@@ -435,6 +470,7 @@
           kv,
           flashAttn,
           extraArgs,
+          cpuExpertLayers: loadCPUMoE,
           id,
           name,
           preset: presetName,
@@ -947,6 +983,39 @@
           {/each}
         </section>
 
+        <section class="recommendation-box">
+          <div class="row between wrap">
+            <div>
+              <h3>Placement recommendation</h3>
+              <p class="muted small">Based on free VRAM, calibrated estimates, and saved benchmarks. Choosing one only fills the form.</p>
+            </div>
+            {#if recommendationLoading}<span class="muted small">Calculating…</span>{/if}
+          </div>
+          {#each recommendations as r, i (i)}
+            <button class="recommendation" class:chosen={chosenRecommendation === i} onclick={() => applyRecommendation(r, i)}>
+              <div class="row between wrap">
+                <strong>{i === 0 ? 'Recommended' : 'Alternative'} · {(r.gpus ?? []).map((g) => short(gpuBy[g])).join(' + ')}</strong>
+                <span class="confidence {r.confidence}">{r.confidence}</span>
+              </div>
+              <div class="muted small">
+                {r.context.toLocaleString()} context
+                {#if r.split?.length === 2} · split {r.split[0]}% / {r.split[1]}%{/if}
+                {#if r.cpuExpertLayers} · {r.cpuExpertLayers} CPU expert layers{/if}
+                {#if r.generationTokS} · ~{r.generationTokS.toFixed(1)} generation tok/s{/if}
+                {#if r.buildLabel} · {r.buildLabel}{/if}
+              </div>
+              {#if r.unload?.length}
+                <div class="warn small">Would displace {r.unload.join(', ')} to make room when you explicitly load it.</div>
+              {:else}
+                <div class="muted small">Keeps the currently loaded models.</div>
+              {/if}
+            </button>
+          {/each}
+          {#if !recommendationLoading && !recommendations.length}
+            <p class="muted small">No placement fits the current VRAM state. Lower the context or close another app.</p>
+          {/if}
+        </section>
+
         <div class="field">
           <span class="lbl">Load on</span>
           <div class="row wrap">
@@ -989,6 +1058,13 @@
             <span class="lbl">Context: {ctx.toLocaleString()} tokens{selected.maxCtx ? ` (max ${selected.maxCtx.toLocaleString()})` : ''}</span>
             <input type="range" min="2048" max={selected.maxCtx || 131072} step="1024" bind:value={ctx} />
           </label>
+          {#if selected.experts > 0}
+            <label class="field">
+              <span class="lbl">CPU expert layers</span>
+              <input class="num" type="number" min="0" max={selected.layers || undefined} bind:value={loadCPUMoE} />
+              <span class="muted small">keeps these MoE layers' experts in system RAM</span>
+            </label>
+          {/if}
           <label class="field">
             <span class="lbl">KV cache</span>
             <select bind:value={kv}><option>f16</option><option>q8_0</option><option>q4_0</option></select>
@@ -1261,6 +1337,15 @@
   .bench-table th, .bench-table td { text-align: left; padding: 5px 7px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: nowrap; }
   .bench-table .fastest-row { background: color-mix(in srgb, var(--ok) 8%, transparent); }
   .bench-table .fastest-cell { color: var(--ok); font-weight: 600; }
+
+  .recommendation-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 8px; background: var(--bg); }
+  .recommendation-box h3 { margin: 0; }
+  .recommendation { display: grid; gap: 3px; width: 100%; text-align: left; background: var(--panel); }
+  .recommendation.chosen { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .confidence { font-size: 11px; padding: 1px 7px; border: 1px solid currentColor; border-radius: 999px; }
+  .confidence.measured { color: var(--ok); }
+  .confidence.estimated { color: var(--accent); }
+  .confidence.untested { color: var(--muted); }
 
   .needs { display: grid; gap: 10px; }
   .need { display: grid; gap: 4px; }

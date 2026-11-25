@@ -24,6 +24,7 @@ type Cmd struct {
 	KV          string   `json:"kv"`          // -ctk / --cache-type-k
 	KVV         string   `json:"kvV"`         // -ctv / --cache-type-v
 	FlashAttn   string   `json:"flashAttn"`   // -fa / --flash-attn
+	CPUMoE      int      `json:"cpuMoe"`      // -ncmoe / --n-cpu-moe
 	MMProj      string   `json:"mmproj"`      // --mmproj / -mm
 	LlamaServer bool     `json:"llamaServer"` // binary looks like llama-server
 }
@@ -159,6 +160,8 @@ func Parse(cmd string) Cmd {
 					c.FlashAttn = c.Args[i]
 				}
 			}
+		case "-ncmoe", "--n-cpu-moe":
+			c.CPUMoE, _ = strconv.Atoi(next())
 		case "--mmproj", "-mm":
 			c.MMProj = next()
 		}
