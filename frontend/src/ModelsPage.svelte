@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Browser } from '@wailsio/runtime';
-  import { ConfigService, ModelsService, PresetsService } from '../bindings/github.com/packstring/packstring';
+  import { Browser, Events } from '@wailsio/runtime';
+  import { BenchService, ConfigService, ModelsService, PresetsService } from '../bindings/github.com/packstring/packstring';
+  import { BenchProgress } from '../bindings/events';
   import { guardSave } from './saveGuardState.svelte';
   import ConfigDiff from './ConfigDiff.svelte';
   import type {
@@ -17,6 +18,8 @@
   import type { Release } from '../bindings/github.com/packstring/packstring/internal/builds/models';
   import type { Download } from '../bindings/github.com/packstring/packstring/models';
   import type { ConfigPreview } from '../bindings/github.com/packstring/packstring/models';
+  import type { BenchProgress as BenchProgressModel } from '../bindings/github.com/packstring/packstring/models';
+  import type { Record as BenchRecord } from '../bindings/github.com/packstring/packstring/internal/bench/models';
 
   // preselect: GPU index chosen from a lane's "+ Add model"; null = none.
   let { preselect = null, onAdded }: { preselect?: number | null; onAdded?: (id: string) => void } = $props();
@@ -47,6 +50,17 @@
   let presetDialogBusy = $state(false);
   let deletePresetName = $state('');
 
+  let benchGPU = $state<number | null>(null);
+  let benchBuilds = $state<string[]>([]);
+  let benchPreset = $state('quick');
+  let benchResults = $state<BenchRecord[]>([]);
+  let benchProgress = $state<BenchProgressModel | null>(null);
+  let benchError = $state('');
+  let movePreview = $state<ConfigPreview | null>(null);
+  let moveModelID = $state('');
+  let moveGPU = $state(0);
+  let moveBusy = $state(false);
+
   async function loadLibrary() {
     try {
       lib = await ModelsService.Library();
@@ -71,6 +85,17 @@
       configured = (await ConfigService.Load()).models ?? [];
     } catch {
       // The model library remains useful when config.yaml is not ready yet.
+    }
+  }
+  async function loadBenchResults(path = selectedPath) {
+    if (!path) {
+      benchResults = [];
+      return;
+    }
+    try {
+      benchResults = (await BenchService.Results(path)) ?? [];
+    } catch (e) {
+      benchError = String(e);
     }
   }
   // One Backends() call at a time. A call made while one is running doesn't
@@ -167,11 +192,18 @@
     refreshDownloads();
     // Builds are checked in the background, downloads run in the background:
     // poll while either is in progress.
+    const off = Events.On(BenchProgress, (event) => {
+      const p = event.data as BenchProgressModel;
+      if (p.modelPath !== selectedPath) return;
+      benchProgress = p;
+      benchError = p.error || ''; // clear a failed build's error when the next one runs
+      if (p.result || p.state === 'finished' || p.state === 'failed' || p.state === 'cancelled') loadBenchResults(p.modelPath);
+    });
     const t = setInterval(() => {
       if (builds.some((b) => !b.checked)) loadBuilds();
       if (downloads.some((d) => d.state === 'running')) refreshDownloads();
     }, 700);
-    return () => clearInterval(t);
+    return () => { off(); clearInterval(t); };
   });
 
   const gpus = $derived(lib?.gpus ?? []);
@@ -202,6 +234,32 @@
   });
   const selected = $derived(lib?.models?.find((m) => m.path === selectedPath) ?? null);
   const viewedPreset = $derived(presets.find((p) => p.name === presetViewName) ?? null);
+
+  const benchGPUModel = $derived(gpuBy[benchGPU ?? -1]);
+  const benchOptions = $derived.by(() => {
+    const index = benchGPU;
+    return index === null ? [] : builds.filter((b) => b.checked && !b.error && !!b.benchPath && (b.gpus ?? []).includes(index));
+  });
+  const benchRowsFor = (gpu: number) => benchResults.filter((r) => r.gpu === gpu && r.preset === benchPreset);
+  const fastest = (rows: BenchRecord[], field: 'ppTokS' | 'tgTokS') => Math.max(...rows.map((r) => r[field]), 0);
+
+  $effect(() => {
+    const path = selectedPath;
+    if (!path) {
+      benchResults = [];
+      return;
+    }
+    loadBenchResults(path);
+  });
+  $effect(() => {
+    const options = benchOptions.map((b) => b.path);
+    if (!options.length) {
+      benchBuilds = [];
+      return;
+    }
+    const kept = benchBuilds.filter((p) => options.includes(p));
+    benchBuilds = kept.length ? kept : options;
+  });
 
   // ---- load form ----------------------------------------------------------
   let selGPUs: number[] = $state([]);
@@ -250,6 +308,10 @@
     if (selGPUs.length === 2) share = defaultShare();
     backend = '';
     presetName = 'Chat';
+    benchGPU = (m.fits ?? []).find((f) => f.status === 'fits')?.gpu ?? (m.fits ?? [])[0]?.gpu ?? gpus[0]?.index ?? null;
+    benchBuilds = [];
+    benchProgress = null;
+    benchError = '';
   }
 
   function defaultShare() {
@@ -365,6 +427,62 @@
   }
   async function addBuild() {
     if (await ModelsService.AddBackend()) await loadBuilds();
+  }
+
+  async function runBenchmark() {
+    if (!selected || benchGPU === null || !benchBuilds.length) return;
+    benchError = '';
+    benchProgress = { modelPath: selected.path, state: 'running', buildPath: '', buildLabel: '', completed: 0, total: benchBuilds.length, message: 'Starting benchmark…', error: '' };
+    try {
+      await BenchService.Run(selected.path, benchGPU, benchBuilds, benchPreset);
+    } catch (e) {
+      benchProgress = null;
+      benchError = String(e);
+    }
+  }
+
+  async function cancelBenchmark() {
+    try {
+      await BenchService.Cancel();
+    } catch (e) {
+      benchError = String(e);
+    }
+  }
+
+  const configuredFor = (r: BenchRecord) => (selected?.inConfig ?? []).find((id) => {
+    const model = configured.find((m) => m.id === id);
+    return !!model && model.cmd.toLowerCase().includes(r.buildPath.toLowerCase());
+  });
+
+  async function useBenchmarkBuild(r: BenchRecord) {
+    const id = selected?.inConfig?.[0];
+    if (!id) return;
+    benchError = '';
+    try {
+      movePreview = await ModelsService.PreviewMoveToBuild(id, r.gpu, r.buildPath);
+      moveModelID = id;
+      moveGPU = r.gpu;
+    } catch (e) {
+      benchError = String(e);
+    }
+  }
+
+  async function saveMove() {
+    const p = movePreview;
+    if (!p) return;
+    if (!(await guardSave(`Using the faster build for ${moveModelID}`))) return;
+    moveBusy = true;
+    try {
+      const r = await ModelsService.SaveMove(moveModelID, moveGPU, p);
+      movePreview = null;
+      if (!r.moved) benchError = r.error || 'The build was not selected.';
+      await loadConfigured();
+      await loadLibrary();
+    } catch (e) {
+      benchError = String(e);
+    } finally {
+      moveBusy = false;
+    }
   }
 
   async function saveAsPreset(model: ModelSummary) {
@@ -574,6 +692,77 @@
           {/if}
         {/each}
 
+        <section class="benchmark-box">
+          <div class="row between wrap">
+            <div>
+              <h3>Benchmark</h3>
+              <p class="muted small">Run the same llama-bench test on installed builds for one GPU.</p>
+            </div>
+            {#if benchProgress?.state === 'running'}
+              <button onclick={cancelBenchmark}>Cancel</button>
+            {/if}
+          </div>
+          <div class="grid2">
+            <label class="field">
+              <span class="lbl">GPU</span>
+              <select bind:value={benchGPU}>
+                {#each gpus as g (g.index)}<option value={g.index}>{g.name}</option>{/each}
+              </select>
+            </label>
+            <label class="field">
+              <span class="lbl">Preset</span>
+              <select bind:value={benchPreset}>
+                <option value="quick">Quick · pp512 / tg128</option>
+                <option value="long context">Long context · depth 8192</option>
+              </select>
+            </label>
+          </div>
+          <div class="field">
+            <span class="lbl">Builds to compare</span>
+            <div class="bench-builds">
+              {#each benchOptions as b (b.path)}
+                <label class="check"><input type="checkbox" value={b.path} bind:group={benchBuilds} /> <span>{b.label}</span></label>
+              {:else}
+                <span class="muted small">No checked build with llama-bench.exe can use {benchGPUModel?.name ?? 'this GPU'} yet.</span>
+              {/each}
+            </div>
+          </div>
+          <div class="row wrap">
+            <button class="primary" disabled={!benchBuilds.length || benchGPU === null || benchProgress?.state === 'running'} onclick={runBenchmark}>Run benchmark</button>
+            {#if benchProgress?.state === 'running'}<span class="muted small">{benchProgress.message} · {benchProgress.completed}/{benchProgress.total}</span>{/if}
+            {#if benchProgress?.state === 'finished'}<span class="ok small">Benchmark complete.</span>{/if}
+          </div>
+          {#if benchError}<p class="err small">{benchError}</p>{/if}
+          {#each gpus as g (g.index)}
+            {@const rows = benchRowsFor(g.index)}
+            {@const ppFast = fastest(rows, 'ppTokS')}
+            {@const tgFast = fastest(rows, 'tgTokS')}
+            {#if rows.length}
+              <div class="bench-results">
+                <h4>{g.name}</h4>
+                <table class="bench-table small">
+                  <thead><tr><th>Build</th><th>Prompt tok/s</th><th>Generation tok/s</th><th>When</th><th></th></tr></thead>
+                  <tbody>
+                    {#each rows as r (r.date + r.buildPath)}
+                      <tr class:fastest-row={r.tgTokS === tgFast}>
+                        <td title={r.buildPath}>{r.buildTag || r.buildFlavor || r.buildPath}</td>
+                        <td class:fastest-cell={r.ppTokS === ppFast}>{r.ppTokS.toFixed(1)} ± {r.ppStddev.toFixed(1)}</td>
+                        <td class:fastest-cell={r.tgTokS === tgFast}>{r.tgTokS.toFixed(1)} ± {r.tgStddev.toFixed(1)}</td>
+                        <td>{new Date(r.date).toLocaleString()}</td>
+                        <td>
+                          {#if r.tgTokS === tgFast && selected.inConfig?.length && !configuredFor(r)}
+                            <button class="link" onclick={() => useBenchmarkBuild(r)}>Use faster build</button>
+                          {/if}
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
+          {/each}
+        </section>
+
         <div class="field">
           <span class="lbl">Load on</span>
           <div class="row wrap">
@@ -686,6 +875,17 @@
       warnings={addPreview.warnings ?? []}
       busy={busy}
       onDecision={(save) => (save ? saveAdd() : cancelAdd())}
+    />
+  {/if}
+
+  {#if movePreview}
+    <ConfigDiff
+      original={movePreview.current}
+      modified={movePreview.text}
+      title="Review faster benchmark build"
+      warnings={movePreview.warnings ?? []}
+      busy={moveBusy}
+      onDecision={(save) => (save ? saveMove() : (movePreview = null))}
     />
   {/if}
 
@@ -851,6 +1051,16 @@
   .grid2 .wide { grid-column: 1 / -1; }
   .gpu-btn { display: inline-flex; align-items: center; gap: 6px; }
   .gpu-btn.on { border-color: var(--accent); background: var(--panel); box-shadow: inset 0 0 0 1px var(--accent); }
+
+  .benchmark-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 10px; background: var(--bg); }
+  .benchmark-box h3 { margin: 0; }
+  .bench-builds { display: grid; gap: 5px; }
+  .bench-results { overflow-x: auto; }
+  .bench-results h4 { margin: 8px 0 4px; font-size: 13px; }
+  .bench-table { border-collapse: collapse; width: 100%; }
+  .bench-table th, .bench-table td { text-align: left; padding: 5px 7px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: nowrap; }
+  .bench-table .fastest-row { background: color-mix(in srgb, var(--ok) 8%, transparent); }
+  .bench-table .fastest-cell { color: var(--ok); font-weight: 600; }
 
   .needs { display: grid; gap: 10px; }
   .need { display: grid; gap: 4px; }

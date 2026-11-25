@@ -409,7 +409,8 @@ func (m *ModelsService) SetUseLMStudio(on bool) error {
 // BackendView is a llama-server build and what it can see.
 type BackendView struct {
 	library.Backend
-	Checked      bool             `json:"checked"` // --list-devices has run
+	BenchPath    string           `json:"benchPath"` // empty when llama-bench.exe is absent
+	Checked      bool             `json:"checked"`   // --list-devices has run
 	Devices      []devices.Mapped `json:"devices"`
 	GPUs         []int            `json:"gpus"` // discrete GPUs it can use
 	Error        string           `json:"error"`
@@ -442,6 +443,9 @@ func (m *ModelsService) Backends() []BackendView {
 	out := make([]BackendView, 0, len(found))
 	for _, b := range found {
 		bv, ok := m.builds[b.Path]
+		if ok && bv.BenchPath == "" {
+			bv.BenchPath = benchPath(b.Path)
+		}
 		// Check again when what the build needs changed, e.g. AMD's HIP SDK
 		// was installed and its PATH is now added: the old "sees no GPUs"
 		// result no longer applies.
@@ -449,7 +453,7 @@ func (m *ModelsService) Backends() []BackendView {
 			ok = false
 		}
 		if !ok {
-			bv = &BackendView{Backend: b}
+			bv = &BackendView{Backend: b, BenchPath: benchPath(b.Path)}
 			m.builds[b.Path] = bv
 			todo = append(todo, bv)
 		}
