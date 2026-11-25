@@ -509,13 +509,16 @@
     if (selected.experts > 0) {
       // Too few CPU layers would just fail the fit check (or, on NVIDIA,
       // spill into shared memory); use the fewest that fit instead.
+      // Ask the service directly so the box isn't touched unless it must rise.
       const asked = cpuMoE;
-      const fewest = await suggestCPUMoE();
-      if (fewest !== null && fewest > asked) {
-        cpuMoE = fewest;
-        benchSuggestNote = `Raised from ${asked} to ${fewest} CPU layers: fewer don't fit the free VRAM.`;
-      } else {
-        benchCPUMoE = asked; // keep a higher number the user chose
+      try {
+        const fewest = await BenchService.SuggestCPUMoE(selected.path, benchGPU);
+        if (fewest >= 0 && fewest > asked) {
+          cpuMoE = benchCPUMoE = fewest;
+          benchSuggestNote = `Raised from ${asked} to ${fewest} CPU layers: fewer don't fit the free VRAM.`;
+        }
+      } catch {
+        // Run anyway; its own fit check reports the problem.
       }
     }
     benchProgress = { modelPath: selected.path, state: 'running', buildPath: '', buildLabel: '', completed: 0, total: benchBuilds.length, message: 'Starting benchmark…', error: '' };
@@ -529,14 +532,19 @@
 
   /** Fills in the fewest CPU expert layers that fit the chosen GPU and says
    * why. Returns the number, or null if it couldn't be worked out. */
+  // Only the latest request may update the panel: an earlier one finishing
+  // late (the choice changed meanwhile) must not clear "suggesting" or
+  // overwrite the newer answer.
+  let suggestRequest = 0;
   async function suggestCPUMoE(): Promise<number | null> {
     if (!selected || benchGPU === null) return null;
     const path = selected.path, gpu = benchGPU, gpuName = benchGPUModel?.name ?? 'this GPU';
+    const mine = ++suggestRequest;
     suggesting = true;
     benchSuggestNote = 'Working out how many layers fit…';
     try {
       const n = await BenchService.SuggestCPUMoE(path, gpu);
-      if (selectedPath !== path || benchGPU !== gpu) return null; // the choice changed meanwhile
+      if (mine !== suggestRequest || selectedPath !== path || benchGPU !== gpu) return null;
       if (n < 0) {
         benchSuggestNote = `Doesn't fit ${gpuName} even with every layer's experts on the CPU.`;
         return null;
@@ -547,10 +555,10 @@
         : `${n} is the fewest that fit ${gpuName}'s free VRAM now. Fewer can spill into shared memory, which is much slower; more fit but run slower too.`;
       return n;
     } catch (e) {
-      benchSuggestNote = `Couldn't work out the CPU layers: ${errText(e)}`;
+      if (mine === suggestRequest) benchSuggestNote = `Couldn't work out the CPU layers: ${errText(e)}`;
       return null;
     } finally {
-      suggesting = false;
+      if (mine === suggestRequest) suggesting = false;
     }
   }
 
@@ -561,9 +569,9 @@
   let suggestedFor = '';
   $effect(() => {
     const key = selected && selected.experts > 0 && benchGPU !== null ? `${selected.path}|${benchGPU}` : '';
-    if (!key || key === suggestedFor) return;
-    suggestedFor = key;
-    untrack(() => suggestCPUMoE());
+    if (key === suggestedFor) return;
+    suggestedFor = key; // also when empty, so returning to a MoE model suggests again
+    if (key) untrack(() => suggestCPUMoE());
   });
 
   async function cancelBenchmark() {
