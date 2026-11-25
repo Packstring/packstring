@@ -456,16 +456,8 @@ func singleTopLevelFolder(files []*zip.File) (string, error) {
 			continue
 		}
 		parts := strings.Split(name, "/")
-		if len(parts) == 1 {
-			if !f.FileInfo().IsDir() {
-				return "", nil
-			}
-			if top == "" {
-				top = parts[0]
-			} else if top != parts[0] {
-				return "", nil
-			}
-			continue
+		if len(parts) == 1 && !f.FileInfo().IsDir() {
+			return "", nil // a file at the top: nothing to strip
 		}
 		if top == "" {
 			top = parts[0]
