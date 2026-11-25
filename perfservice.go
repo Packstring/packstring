@@ -43,6 +43,10 @@ type PerfWindow struct {
 	GenerationP50TokensPerSecond     float64 `json:"generationP50TokensPerSecond"`
 	GenerationP95TokensPerSecond     float64 `json:"generationP95TokensPerSecond"`
 	PromptProcessingAverageMS        float64 `json:"promptProcessingAverageMs"`
+	// Running is how many of Requests are still generating. They count at
+	// their generation speed so far; prompt figures come only from finished
+	// requests (llama-server reports prompt time when a request ends).
+	Running int `json:"running"`
 }
 
 // PerfPoint is a request-sized point for the two sparklines.
@@ -63,7 +67,22 @@ type PerfModel struct {
 	TotalSlots     int          `json:"totalSlots"`
 	SlotsKnown     bool         `json:"slotsKnown"`
 	Series         []PerfPoint  `json:"series"`
+	Live           []PerfLive   `json:"live"` // requests generating right now
 }
+
+// PerfLive is a request still generating, from llama-server's progress line
+// (printed about every 3 seconds).
+type PerfLive struct {
+	Slot                   int     `json:"slot"`
+	Task                   int     `json:"task"`
+	Generated              int     `json:"generated"`
+	TokensPerSecond        float64 `json:"tokensPerSecond"`        // last 3 seconds
+	AverageTokensPerSecond float64 `json:"averageTokensPerSecond"` // since it started generating
+}
+
+// perfLiveMaxAge drops progress that has stopped arriving (cancelled or
+// crashed requests): lines come every ~3 s and the page polls every 2 s.
+const perfLiveMaxAge = 7 * time.Second
 
 // PerfView is returned by the Performance page's polling call.
 type PerfView struct {
@@ -124,6 +143,12 @@ func (s *PerfService) Get() PerfView {
 	for id, rows := range s.records {
 		byID[id] = append([]perf.Record(nil), rows...)
 	}
+	liveByID := map[string][]PerfLive{}
+	for id, parser := range s.parsers {
+		for _, p := range parser.Live(now, perfLiveMaxAge) {
+			liveByID[id] = append(liveByID[id], PerfLive{Slot: p.Slot, Task: p.Task, Generated: p.Generated, TokensPerSecond: p.TokensPerSecond, AverageTokensPerSecond: p.AverageTokensPerSecond})
+		}
+	}
 	s.mu.Unlock()
 	if err != nil {
 		for id := range byID {
@@ -142,9 +167,11 @@ func (s *PerfService) Get() PerfView {
 		seen[model.ID] = true
 		rows := byID[model.ID]
 		item := PerfModel{ID: model.ID, Name: model.Name, BusySlots: -1, TotalSlots: -1, Series: series(rows, now)}
+		item.Live = liveByID[model.ID]
+		sort.Slice(item.Live, func(i, j int) bool { return item.Live[i].Slot < item.Live[j].Slot })
 		item.LastRequest = lastRequest(rows)
-		item.OneMinute = window(rows, now, time.Minute)
-		item.FifteenMinutes = window(rows, now, perfWindowSize)
+		item.OneMinute = window(rows, item.Live, now, time.Minute)
+		item.FifteenMinutes = window(rows, item.Live, now, perfWindowSize)
 		out.Models = append(out.Models, item)
 	}
 	// Ask each ready model for its slots at once, so one slow model doesn't
@@ -252,7 +279,9 @@ func lastRequest(rows []perf.Record) *PerfRequest {
 	return &out
 }
 
-func window(rows []perf.Record, now time.Time, duration time.Duration) PerfWindow {
+// window summarises finished requests in the period plus the ones still
+// generating, so a long request shows up before it ends.
+func window(rows []perf.Record, live []PerfLive, now time.Time, duration time.Duration) PerfWindow {
 	cut := now.Add(-duration)
 	var prompt, generation, processing []float64
 	count := 0
@@ -271,6 +300,13 @@ func window(rows []perf.Record, now time.Time, duration time.Duration) PerfWindo
 			processing = append(processing, r.PromptMS)
 		}
 	}
+	// Live entries are at most perfLiveMaxAge old, so always inside the window.
+	for _, l := range live {
+		count++
+		if l.AverageTokensPerSecond > 0 {
+			generation = append(generation, l.AverageTokensPerSecond)
+		}
+	}
 	sort.Float64s(prompt)
 	sort.Float64s(generation)
 	sort.Float64s(processing)
@@ -279,6 +315,7 @@ func window(rows []perf.Record, now time.Time, duration time.Duration) PerfWindo
 		PromptAverageTokensPerSecond: average(prompt), PromptP50TokensPerSecond: percentile(prompt, .50), PromptP95TokensPerSecond: percentile(prompt, .95),
 		GenerationAverageTokensPerSecond: average(generation), GenerationP50TokensPerSecond: percentile(generation, .50), GenerationP95TokensPerSecond: percentile(generation, .95),
 		PromptProcessingAverageMS: average(processing),
+		Running:                   len(live),
 	}
 }
 
