@@ -13,6 +13,18 @@
 
   let query = $state('');
   let sortBy = $state('trendingScore');
+  const taskOptions = [
+    { value: '', label: 'All' },
+    { value: 'text-generation', label: 'Chat' },
+    { value: 'image-text-to-text', label: 'Vision' },
+    { value: 'feature-extraction', label: 'Embeddings' },
+    { value: 'text-ranking', label: 'Rerankers' },
+    { value: 'automatic-speech-recognition', label: 'Speech to text' },
+    { value: 'text-to-speech', label: 'Text to speech' },
+  ];
+  let task = $state('');
+  let moeOnly = $state(false);
+  let filtersReady = $state(false);
   let results = $state<Repo[]>([]);
   let searching = $state(false);
   let searchError = $state('');
@@ -37,6 +49,11 @@
   let tokenBusy = $state(false);
   let tokenError = $state('');
   ExploreService.Account().then((a) => (account = a)).catch(() => {});
+  ExploreService.SearchFilters().then((f) => {
+    task = f?.task ?? '';
+    moeOnly = f?.moeOnly ?? false;
+    filtersReady = true;
+  }).catch(() => (filtersReady = true));
 
   async function saveToken() {
     tokenBusy = true;
@@ -65,7 +82,7 @@
     searching = true;
     searchError = '';
     try {
-      results = (await ExploreService.Search(query, sortBy)) ?? [];
+      results = (await ExploreService.Search(query, sortBy, task, moeOnly)) ?? [];
     } catch (e) {
       searchError = String(e);
     } finally {
@@ -77,6 +94,9 @@
   $effect(() => {
     query;
     sortBy;
+    task;
+    moeOnly;
+    if (!filtersReady) return;
     const t = setTimeout(search, 350);
     return () => clearTimeout(t);
   });
@@ -139,6 +159,25 @@
     }
   }
 
+  async function resumeDownload(key: string) {
+    actionError = '';
+    try {
+      await ExploreService.ResumeDownload(key);
+      await refreshDownloads();
+    } catch (e) {
+      actionError = String(e);
+    }
+  }
+
+  async function pauseDownload(key: string) {
+    try {
+      await ExploreService.PauseDownload(key);
+      await refreshDownloads();
+    } catch (e) {
+      actionError = String(e);
+    }
+  }
+
   const gpuBy = $derived(Object.fromEntries((detail?.gpus ?? []).map((g) => [g.index, g])) as Record<number, GPU>);
   const short = (g: GPU | undefined) => {
     if (!g) return '?';
@@ -161,6 +200,7 @@
   }
   const params = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${Math.round(n / 1e6)}M` : '');
   const mmprojMiB = $derived(detail?.mmproj?.length ? Math.round(detail.mmproj[0].size / 1048576) : 0);
+  const moeExpertCount = $derived(Object.values(detail?.fits ?? {}).find((f) => f?.done && f.expertCount > 0)?.expertCount ?? 0);
 </script>
 
 <section class="panel">
@@ -171,12 +211,14 @@
           <div class="row between small">
             <span class="ellipsis"><strong>{d.repo}</strong> · {d.label}</span>
             <span class={d.state === 'failed' ? 'err' : d.state === 'done' ? 'ok' : 'muted'}>
-              {#if d.state === 'running'}{gb(d.done)} / {gb(d.total)} GB{:else if d.state === 'done'}Downloaded{:else}{d.state}{/if}
+              {#if d.state === 'running'}{gb(d.done)} / {gb(d.total)} GB{:else if d.state === 'done'}Downloaded{:else if d.state === 'paused'}Paused{:else}{d.state}{/if}
             </span>
           </div>
           <div class="bar"><div class="fill {d.state}" style="width:{d.total ? (d.done / d.total) * 100 : 0}%"></div></div>
           {#if d.state === 'running'}
-            <div class="row between small muted"><span class="ellipsis">{d.file}</span><button class="link" onclick={() => ExploreService.CancelDownload(d.key)}>Cancel</button></div>
+            <div class="row between small muted"><span class="ellipsis">{d.file}</span><button class="link" onclick={() => pauseDownload(d.key)}>Pause</button></div>
+          {:else if d.state === 'paused'}
+            <div class="row between small muted"><span class="ellipsis">{d.file || 'Partial files kept'}</span><button class="link" onclick={() => resumeDownload(d.key)}>Resume</button></div>
           {:else if d.state === 'done'}
             <div class="small"><button class="link" onclick={() => onOpenModels?.()}>Open in Models to load it onto a GPU</button></div>
           {:else if d.error}
@@ -217,6 +259,12 @@
   <div class="split-view">
     <div class="left">
       <input class="search" placeholder="Search Hugging Face for GGUF models" bind:value={query} />
+      <div class="row wrap filters" role="group" aria-label="Filter by task">
+        {#each taskOptions as option}
+          <button class:active={task === option.value} aria-pressed={task === option.value} onclick={() => (task = option.value)}>{option.label}</button>
+        {/each}
+        <label class="toggle"><input type="checkbox" bind:checked={moeOnly} /> MoE only</label>
+      </div>
       <div class="row between small">
         <span class="muted">{query.trim() ? 'Results' : 'Popular GGUF models'}{searching ? ' …' : ''}</span>
         <select bind:value={sortBy} aria-label="Sort by">
@@ -272,6 +320,7 @@
           {#if detail.vision}<span class="chip cap">Vision</span>{/if}
           {#if detail.tools}<span class="chip cap">Tools</span>{/if}
           {#if detail.reasoning}<span class="chip cap">Reasoning</span>{/if}
+          {#if moeExpertCount}<span class="chip cap">MoE · {moeExpertCount} experts</span>{/if}
         </div>
 
         <h4>Download options <span class="muted small">(fit at {detail.defaultCtx.toLocaleString()} tokens{sizing ? '; sizing from Hugging Face…' : ''})</span></h4>
@@ -327,8 +376,8 @@
             {#if detail.inLibrary?.[quant.id]}
               <p class="ok small">Already downloaded: {detail.inLibrary[quant.id]}. <button class="link" onclick={() => onOpenModels?.()}>Load it from Models</button></p>
             {:else}
-              <button class="primary" disabled={jobFor(quant.id)?.state === 'running' || !folder} onclick={download}>
-                {jobFor(quant.id)?.state === 'running' ? 'Downloading…' : `Download ${quant.label} · ${gb(quant.bytes + (withVision && detail.mmproj?.length ? detail.mmproj[0].size : 0))} GB`}
+              <button class="primary" disabled={jobFor(quant.id)?.state === 'running' || !folder} onclick={() => jobFor(quant.id)?.state === 'paused' ? resumeDownload(jobFor(quant.id)!.key) : download()}>
+                {jobFor(quant.id)?.state === 'running' ? 'Downloading…' : jobFor(quant.id)?.state === 'paused' ? 'Resume download' : `Download ${quant.label} · ${gb(quant.bytes + (withVision && detail.mmproj?.length ? detail.mmproj[0].size : 0))} GB`}
               </button>
             {/if}
             {#if actionError}<p class="err small">{actionError}</p>{/if}
@@ -385,6 +434,9 @@
   @media (max-width: 860px) { .split-view { grid-template-columns: 1fr; } }
   .left { display: grid; gap: 8px; align-content: start; min-width: 0; }
   .search { width: 100%; padding: 8px 10px; }
+  .filters { gap: 5px; }
+  .filters button.active { color: var(--accent); border-color: var(--accent); background: var(--panel); }
+  .toggle { display: inline-flex; align-items: center; gap: 5px; margin-left: 4px; font-size: 12px; }
   .list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden auto; max-height: max(260px, 64vh); background: var(--bg); }
   .item { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--border); border-radius: 0; padding: 10px 12px; background: none; }
   .item .row { min-width: 0; }

@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -402,9 +403,26 @@ func unzip(zipPath, dir string) error {
 		return err
 	}
 	defer r.Close()
+	top, err := singleTopLevelFolder(r.File)
+	if err != nil {
+		return err
+	}
 	base, _ := filepath.Abs(dir)
 	for _, f := range r.File {
-		name := filepath.FromSlash(f.Name)
+		name, err := safeZipPath(f.Name)
+		if err != nil {
+			return err
+		}
+		if top != "" {
+			if name == top {
+				continue
+			}
+			name = strings.TrimPrefix(name, top+"/")
+		}
+		if name == "" || name == "." {
+			continue
+		}
+		name = filepath.FromSlash(name)
 		target := filepath.Join(base, name)
 		if !strings.HasPrefix(target, base+string(filepath.Separator)) {
 			return fmt.Errorf("unsafe path in zip: %s", f.Name)
@@ -423,6 +441,43 @@ func unzip(zipPath, dir string) error {
 		}
 	}
 	return nil
+}
+
+// singleTopLevelFolder returns a zip's only top-level folder, if it has one.
+// Official builds sometimes wrap each archive in a different folder.
+func singleTopLevelFolder(files []*zip.File) (string, error) {
+	top := ""
+	for _, f := range files {
+		name, err := safeZipPath(f.Name)
+		if err != nil {
+			return "", err
+		}
+		if name == "" || name == "." {
+			continue
+		}
+		parts := strings.Split(name, "/")
+		if len(parts) == 1 && !f.FileInfo().IsDir() {
+			return "", nil // a file at the top: nothing to strip
+		}
+		if top == "" {
+			top = parts[0]
+		} else if top != parts[0] {
+			return "", nil
+		}
+	}
+	return top, nil
+}
+
+func safeZipPath(name string) (string, error) {
+	name = strings.ReplaceAll(name, `\`, "/")
+	clean := path.Clean(name)
+	if clean == "." {
+		return "", nil // "./" entry: nothing to extract; callers skip ""
+	}
+	if strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") || (len(clean) > 1 && clean[1] == ':') {
+		return "", fmt.Errorf("unsafe path in zip: %s", name)
+	}
+	return clean, nil
 }
 
 func extractFile(f *zip.File, target string) error {

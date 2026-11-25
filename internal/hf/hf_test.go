@@ -69,6 +69,76 @@ func TestDetail(t *testing.T) {
 	}
 }
 
+func TestSearchFilters(t *testing.T) {
+	tests := []struct {
+		name string
+		task string
+	}{
+		{name: "chat", task: "text-generation"},
+		{name: "vision", task: "image-text-to-text"},
+		{name: "rerankers", task: "text-ranking"},
+		{name: "speech to text", task: "automatic-speech-recognition"},
+		{name: "text to speech", task: "text-to-speech"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.URL.Query().Get("pipeline_tag"); got != tc.task {
+					t.Errorf("pipeline_tag = %q, want %q", got, tc.task)
+				}
+				if got := r.URL.Query()["filter"]; len(got) != 2 || got[0] != "gguf" || got[1] != "moe" {
+					t.Errorf("filter = %v, want [gguf moe]", got)
+				}
+				fmt.Fprint(w, `[{"id":"org/model","pipeline_tag":"`+tc.task+`"}]`)
+			}))
+			defer srv.Close()
+			c := &Client{HTTP: srv.Client(), Base: srv.URL}
+			got, err := c.Search(context.Background(), "", "downloads", 40, SearchOptions{Task: tc.task, MoeOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || got[0].ID != "org/model" {
+				t.Errorf("results = %+v", got)
+			}
+		})
+	}
+}
+
+func TestSearchEmbeddingsMergesAndDedupesTags(t *testing.T) {
+	var tags []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tag := r.URL.Query().Get("pipeline_tag")
+		tags = append(tags, tag)
+		if got := r.URL.Query()["filter"]; len(got) != 1 || got[0] != "gguf" {
+			t.Errorf("filter = %v, want [gguf]", got)
+		}
+		switch tag {
+		case "feature-extraction":
+			fmt.Fprint(w, `[{"id":"org/shared"},{"id":"org/feature"}]`)
+		case "sentence-similarity":
+			fmt.Fprint(w, `[{"id":"org/shared"},{"id":"org/similarity"}]`)
+		default:
+			t.Errorf("unexpected pipeline_tag %q", tag)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{HTTP: srv.Client(), Base: srv.URL}
+	got, err := c.Search(context.Background(), "", "trendingScore", 40, SearchOptions{Task: "feature-extraction"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(tags, ",") != "feature-extraction,sentence-similarity" {
+		t.Fatalf("pipeline tags = %v", tags)
+	}
+	var ids []string
+	for _, r := range got {
+		ids = append(ids, r.ID)
+	}
+	if strings.Join(ids, ",") != "org/shared,org/feature,org/similarity" {
+		t.Errorf("deduped ids = %v", ids)
+	}
+}
+
 // Real file list of unsloth/Inkling-2-Mini-GGUF (sizes in MiB).
 func TestSplitHelpers(t *testing.T) {
 	var qs []Quant
@@ -308,5 +378,21 @@ func TestIsMMProjInsideName(t *testing.T) {
 		if want && !skip(name) {
 			t.Errorf("skip(%s) = false for a projector", name)
 		}
+	}
+}
+
+func TestInterleave(t *testing.T) {
+	a := []Repo{{ID: "a1"}, {ID: "shared"}, {ID: "a3"}}
+	b := []Repo{{ID: "b1"}, {ID: "shared"}}
+	got := interleave([][]Repo{a, b}, 10)
+	var ids []string
+	for _, r := range got {
+		ids = append(ids, r.ID)
+	}
+	if strings.Join(ids, ",") != "a1,b1,shared,a3" {
+		t.Errorf("interleave = %v", ids)
+	}
+	if got := interleave([][]Repo{a, b}, 2); len(got) != 2 {
+		t.Errorf("limit not applied: %v", got)
 	}
 }

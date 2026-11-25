@@ -50,6 +50,24 @@ func TestDefaultSettingsLoadReadmeImages(t *testing.T) {
 	}
 }
 
+func TestExploreFiltersPersist(t *testing.T) {
+	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json"), s: defaultSettings()}
+	if _, err := st.update(func(s *Settings) {
+		s.ExploreTask = "automatic-speech-recognition"
+		s.ExploreMoeOnly = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	again := &settingsStore{path: st.path}
+	if err := again.load(); err != nil {
+		t.Fatal(err)
+	}
+	got := again.get()
+	if got.ExploreTask != "automatic-speech-recognition" || !got.ExploreMoeOnly {
+		t.Errorf("explore filters = %q, %v", got.ExploreTask, got.ExploreMoeOnly)
+	}
+}
+
 func TestListenOrDefaultKeepsLlamaSwapOnLoopback(t *testing.T) {
 	if got := listenOrDefault(Settings{Listen: "0.0.0.0:8080"}); got != "127.0.0.1:8080" {
 		t.Fatalf("wildcard listen = %q", got)

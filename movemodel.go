@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/packstring/packstring/internal/capacity"
 	"github.com/packstring/packstring/internal/calibration"
+	"github.com/packstring/packstring/internal/capacity"
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/estimator"
@@ -24,6 +24,139 @@ type MoveResult struct {
 	Moved bool     `json:"moved"`
 	Error string   `json:"error"`
 	Notes []string `json:"notes"` // what changed, e.g. the build
+}
+
+// BuildSwitchResult reports a reviewed build change for one configured model.
+type BuildSwitchResult struct {
+	Switched bool     `json:"switched"`
+	Error    string   `json:"error"`
+	Notes    []string `json:"notes"`
+}
+
+// switchModel loads the configured model and maps its one selected device to
+// a physical GPU. Switching a split or unpinned command needs a different
+// retargeting policy, so the UI leaves those commands in the Config editor.
+func (m *ModelsService) switchModel(id string) (configstore.Doc, configstore.ModelSummary, lanes.Cmd, []gpu.GPU, int, string, []BackendView, error) {
+	d, err := m.loadConfig()
+	if err != nil {
+		return configstore.Doc{}, configstore.ModelSummary{}, lanes.Cmd{}, nil, -1, "", nil, err
+	}
+	models, err := configstore.Models(d.Text)
+	if err != nil {
+		return configstore.Doc{}, configstore.ModelSummary{}, lanes.Cmd{}, nil, -1, "", nil, err
+	}
+	i := slices.IndexFunc(models, func(s configstore.ModelSummary) bool { return s.ID == id })
+	if i < 0 {
+		return configstore.Doc{}, configstore.ModelSummary{}, lanes.Cmd{}, nil, -1, "", nil, fmt.Errorf("%s isn't in config.yaml", id)
+	}
+	s := models[i]
+	c := lanes.Parse(lanes.Expand(s.Cmd, s.ID, s.Macros, configstore.GlobalMacros(d.Text)))
+	if !c.LlamaServer || len(c.Devices) != 1 {
+		return configstore.Doc{}, configstore.ModelSummary{}, lanes.Cmd{}, nil, -1, "", nil, fmt.Errorf("switching builds is available for models with one explicit --device")
+	}
+	all := m.lanes.gpuInfo()
+	// --list-devices can hang on a driver problem; don't let it block the UI.
+	listCtx, cancelList := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelList()
+	ds, err := m.lanes.devs.List(listCtx, c.Binary, library.ExpandEnv(s.Env))
+	if err != nil {
+		return configstore.Doc{}, configstore.ModelSummary{}, lanes.Cmd{}, nil, -1, "", nil, fmt.Errorf("couldn't map %s's device: %v", id, err)
+	}
+	var gpuIndex = -1
+	for _, d := range devices.Match(all, ds) {
+		if d.Name == c.Devices[0] {
+			gpuIndex = d.GPU
+			break
+		}
+	}
+	if gpuIndex < 0 {
+		return configstore.Doc{}, configstore.ModelSummary{}, lanes.Cmd{}, nil, -1, "", nil, fmt.Errorf("couldn't map %s's device to a GPU", id)
+	}
+	framework := strings.TrimRight(c.Devices[0], "0123456789")
+	views := m.readyBackends()
+	var options []BackendView
+	for _, b := range views {
+		if strings.EqualFold(filepath.Clean(b.Path), filepath.Clean(c.Binary)) || !b.Checked || b.Error != "" || !slices.Contains(b.GPUs, gpuIndex) {
+			continue
+		}
+		if framework != "" && !strings.EqualFold(b.Framework, framework) {
+			continue
+		}
+		options = append(options, b)
+	}
+	return d, s, c, all, gpuIndex, framework, options, nil
+}
+
+// CompatibleBuilds lists installed builds of the current model's backend
+// flavor that can use the same physical GPU.
+func (m *ModelsService) CompatibleBuilds(id string) ([]BackendView, error) {
+	_, _, _, _, _, _, options, err := m.switchModel(id)
+	return options, err
+}
+
+// PreviewSwitchBuild builds a config preview; it never writes config.yaml.
+func (m *ModelsService) PreviewSwitchBuild(id, buildPath string) (ConfigPreview, error) {
+	d, s, c, all, gpuIndex, framework, options, err := m.switchModel(id)
+	if err != nil {
+		return ConfigPreview{}, err
+	}
+	i := slices.IndexFunc(options, func(b BackendView) bool { return strings.EqualFold(filepath.Clean(b.Path), filepath.Clean(buildPath)) })
+	if i < 0 {
+		return ConfigPreview{}, fmt.Errorf("that build is not compatible with %s", id)
+	}
+	target := options[i]
+	dev := deviceOn(target.Devices, gpuIndex, framework)
+	if dev == "" {
+		return ConfigPreview{}, fmt.Errorf("%s has no device for the selected GPU", target.Label)
+	}
+	newCmd, err := lanes.Retarget(s.Cmd, dev, target.Path)
+	if err != nil {
+		return ConfigPreview{}, err
+	}
+	text, err := configstore.SetValue(d.Text, []string{"models", id, "cmd"}, newCmd)
+	if err != nil {
+		return ConfigPreview{}, fmt.Errorf("couldn't rewrite cmd: %v", err)
+	}
+	var env []string
+	for _, e := range s.Env {
+		if !isLMStudioVendorPath(e) {
+			env = append(env, e)
+		}
+	}
+	env = append(env, target.Env...)
+	if len(env) == 0 {
+		text, err = configstore.DeleteEntry(text, []string{"models", id, "env"})
+	} else {
+		text, err = configstore.ReplaceEntry(text, []string{"models", id, "env"}, env)
+	}
+	if err != nil {
+		return ConfigPreview{}, fmt.Errorf("couldn't update env: %v", err)
+	}
+	_ = all // the physical GPU mapping is part of switchModel's validation
+	return ConfigPreview{Current: d.Text, Text: normalizeConfigText(text), BaseHash: d.Hash, ID: id,
+		Notes: []string{fmt.Sprintf("switches %s to %s on %s", filepath.Base(c.Binary), target.Label, dev)}}, nil
+}
+
+// SaveSwitchBuild writes a previously reviewed build switch.
+func (m *ModelsService) SaveSwitchBuild(id string, p ConfigPreview) BuildSwitchResult {
+	prev := m.lanes.RunningIDs()
+	res, err := m.cfg.save(p.Text, p.BaseHash, false)
+	if err != nil {
+		return BuildSwitchResult{Error: err.Error()}
+	}
+	if res.Conflict {
+		return BuildSwitchResult{Error: "config.yaml changed on disk meanwhile; try again"}
+	}
+	if !res.Saved {
+		msg := "llama-swap rejected the change"
+		if len(res.Problems) > 0 {
+			msg += ": " + res.Problems[0].Message
+		}
+		return BuildSwitchResult{Error: msg}
+	}
+	logEvent(id, logstore.Info, "Switched %s's llama-server build: %s", id, strings.Join(p.Notes, "; "))
+	m.lanes.RestoreAfterReload(prev, "")
+	return BuildSwitchResult{Switched: true, Notes: p.Notes}
 }
 
 // readyBackends returns the builds once --list-devices has run on all of
@@ -86,6 +219,19 @@ func isLMStudioVendorPath(e string) bool {
 
 // PreviewMove builds a moved model config without writing it.
 func (m *ModelsService) PreviewMove(id string, gpuIndex int) (ConfigPreview, error) {
+	return m.previewMove(id, gpuIndex, "")
+}
+
+// PreviewMoveToBuild builds a moved model config using a specific build. The
+// caller still has to show the returned config preview before saving it.
+func (m *ModelsService) PreviewMoveToBuild(id string, gpuIndex int, buildPath string) (ConfigPreview, error) {
+	if strings.TrimSpace(buildPath) == "" {
+		return ConfigPreview{}, fmt.Errorf("build path is empty")
+	}
+	return m.previewMove(id, gpuIndex, buildPath)
+}
+
+func (m *ModelsService) previewMove(id string, gpuIndex int, requestedBuild string) (ConfigPreview, error) {
 	fail := func(f string, a ...any) (ConfigPreview, error) {
 		msg := fmt.Sprintf(f, a...)
 		logEvent(id, logstore.Warn, "Couldn't move %s to GPU %d: %s", id, gpuIndex, msg)
@@ -132,11 +278,31 @@ func (m *ModelsService) PreviewMove(id string, gpuIndex int) (ConfigPreview, err
 	// build of the target's preferred kind is installed (CUDA for NVIDIA,
 	// ROCm or Vulkan for AMD) and the current one is another kind. So a
 	// model dragged from the 7900 XTX (Vulkan) to the 4070 runs on CUDA.
-	pick := preferBuild(m.readyBackends(), target)
-	switchBuild := dev == ""
+	views := m.readyBackends()
+	var pick *BackendView
+	if requestedBuild != "" {
+		want := filepath.Clean(requestedBuild)
+		for i := range views {
+			if strings.EqualFold(filepath.Clean(views[i].Path), want) {
+				if views[i].Checked && views[i].Error == "" && slices.Contains(views[i].GPUs, target.Index) {
+					pick = &views[i]
+				}
+				break
+			}
+		}
+		if pick == nil {
+			return fail("the selected build cannot use %s", target.Name)
+		}
+	} else {
+		pick = preferBuild(views, target)
+	}
+	switchBuild := requestedBuild != "" || dev == ""
 	if pick != nil && dev != "" && pick.Framework != strings.TrimRight(dev, "0123456789") &&
 		!strings.EqualFold(filepath.Clean(pick.Path), filepath.Clean(c.Binary)) {
 		switchBuild = true
+	}
+	if requestedBuild != "" && strings.EqualFold(filepath.Clean(pick.Path), filepath.Clean(c.Binary)) && dev != "" {
+		switchBuild = false
 	}
 	if switchBuild {
 		if pick == nil {

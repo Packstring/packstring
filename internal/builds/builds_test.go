@@ -161,13 +161,31 @@ func TestInstallCUDA(t *testing.T) {
 	}
 }
 
+func TestInstallKeepsPreviousBuildOfFlavor(t *testing.T) {
+	zipBytes := makeZip(t, map[string]string{"llama-server.exe": "new"})
+	files := map[string][]byte{"build.zip": zipBytes}
+	f := Flavor{ID: "vulkan", Assets: []Asset{{Name: "build.zip", URL: "https://example/build.zip", Size: int64(len(zipBytes)), SHA256: sum(zipBytes)}}}
+	root := t.TempDir()
+	if _, err := Install(context.Background(), memoryClient(files), root, "b12627", f, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(context.Background(), memoryClient(files), root, "b12631", f, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, tag := range []string{"b12627", "b12631"} {
+		if _, err := os.Stat(filepath.Join(root, tag+"-vulkan", "llama-server.exe")); err != nil {
+			t.Errorf("%s was not kept: %v", tag, err)
+		}
+	}
+}
+
 func TestInstallMergesTopLevelBuildAndRuntime(t *testing.T) {
 	files := map[string][]byte{
 		"llama-b12627-bin-win-cuda-12.4-x64.zip": makeZip(t, map[string]string{
 			"llama-cuda/llama-server.exe": "cuda",
 		}),
 		"cudart-llama-bin-win-cuda-12.4-x64.zip": makeZip(t, map[string]string{
-			"cudart64_12.dll": "runtime",
+			"cudart/cudart64_12.dll": "runtime",
 		}),
 	}
 	root := t.TempDir()
@@ -184,6 +202,9 @@ func TestInstallMergesTopLevelBuildAndRuntime(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(exe), "llama-cuda")); !os.IsNotExist(err) {
 		t.Error("top-level build folder was installed inside the final folder")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(exe), "cudart")); !os.IsNotExist(err) {
+		t.Error("top-level runtime folder was installed inside the final folder")
 	}
 }
 

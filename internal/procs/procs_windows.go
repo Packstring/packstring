@@ -3,6 +3,10 @@
 package procs
 
 import (
+	"fmt"
+	"os/exec"
+	"strconv"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -49,4 +53,24 @@ func CommandLine(pid int) string {
 		buf = make([]byte, n)
 	}
 	return ""
+}
+
+// KillTree uses Windows' process-tree termination so helper processes do not
+// survive when a benchmark is cancelled.
+func KillTree(pid int) error {
+	if pid <= 0 {
+		return nil
+	}
+	kill := exec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F")
+	HideWindow(kill)
+	if err := kill.Run(); err != nil {
+		return fmt.Errorf("taskkill: %w", err)
+	}
+	return nil
+}
+
+// HideWindow stops a console program (llama-bench, taskkill) from flashing a
+// console window when the GUI starts it.
+func HideWindow(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 }

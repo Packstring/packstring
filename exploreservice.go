@@ -49,21 +49,46 @@ func NewExploreService(m *ModelsService, st *settingsStore) *ExploreService {
 	return e
 }
 
+// ExploreFilters are the filters used by Explore's Hugging Face search.
+type ExploreFilters struct {
+	Task    string `json:"task"`
+	MoeOnly bool   `json:"moeOnly"`
+}
+
+// SearchFilters returns the filters last used in Explore.
+func (e *ExploreService) SearchFilters() ExploreFilters {
+	if e.st == nil {
+		return ExploreFilters{}
+	}
+	set := e.st.get()
+	return ExploreFilters{Task: set.ExploreTask, MoeOnly: set.ExploreMoeOnly}
+}
+
 // Search lists GGUF repos on Hugging Face. sortBy: trendingScore (default),
 // downloads, likes, lastModified.
-func (e *ExploreService) Search(query, sortBy string) ([]hf.Repo, error) {
+func (e *ExploreService) Search(query, sortBy, task string, moeOnly bool) ([]hf.Repo, error) {
+	// Only write settings.json when the filters changed, not on every search.
+	if e.st != nil {
+		if set := e.st.get(); set.ExploreTask != task || set.ExploreMoeOnly != moeOnly {
+			_, _ = e.st.update(func(set *Settings) {
+				set.ExploreTask = task
+				set.ExploreMoeOnly = moeOnly
+			})
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return e.hub.Search(ctx, query, sortBy, 40)
+	return e.hub.Search(ctx, query, sortBy, 40, hf.SearchOptions{Task: task, MoeOnly: moeOnly})
 }
 
 // QuantFit is the estimate for one quant, filled in in the background.
 type QuantFit struct {
-	Done    bool     `json:"done"`
-	NeedMiB int      `json:"needMiB"` // one GPU at the default context
-	Fits    []GPUFit `json:"fits"`
-	Overall string   `json:"overall"`
-	Error   string   `json:"error"`
+	Done        bool     `json:"done"`
+	NeedMiB     int      `json:"needMiB"`     // one GPU at the default context
+	ExpertCount int      `json:"expertCount"` // number of experts in a sized GGUF
+	Fits        []GPUFit `json:"fits"`
+	Overall     string   `json:"overall"`
+	Error       string   `json:"error"`
 }
 
 // ExploreDetail is the details panel.
@@ -163,6 +188,9 @@ func (e *ExploreService) size(id string, q hf.Quant, f *QuantFit) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	f.Done = true
+	if err == nil {
+		f.ExpertCount = est.ExpertCount
+	}
 	switch {
 	case err != nil:
 		f.Error = err.Error()
@@ -289,10 +317,13 @@ type ModelDownload struct {
 	Done   int64  `json:"done"`
 	Total  int64  `json:"total"`
 	File   string `json:"file"`  // file being fetched
-	State  string `json:"state"` // running | done | failed | cancelled
+	State  string `json:"state"` // running | done | failed | paused
 	Error  string `json:"error"`
 	Path   string `json:"path"` // the model's .gguf when done
 	cancel context.CancelFunc
+	ctx    context.Context
+	files  []hf.File
+	dests  []string
 }
 
 var modelClient = &http.Client{} // no overall timeout: files can be tens of GB
@@ -341,7 +372,7 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 	}
 	key := id + "|" + q.ID
 	ctx, cancel := context.WithCancel(context.Background())
-	job := &ModelDownload{Key: key, Repo: id, Quant: q.ID, Label: q.Label, Folder: folder, State: "running", cancel: cancel}
+	job := &ModelDownload{Key: key, Repo: id, Quant: q.ID, Label: q.Label, Folder: folder, State: "running", cancel: cancel, ctx: ctx, files: files, dests: dests}
 	for _, f := range files {
 		job.Total += f.Size
 	}
@@ -354,24 +385,39 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 	e.jobs[key] = job
 	e.mu.Unlock()
 
+	e.runDownload(job, ctx, cancel)
+	return nil
+}
+
+func (e *ExploreService) runDownload(job *ModelDownload, ctx context.Context, cancel context.CancelFunc) {
 	go func() {
 		defer cancel()
 		var before int64
-		for i, f := range files {
-			dest := dests[i]
+		for i, f := range job.files {
+			dest := job.dests[i]
 			e.mu.Lock()
 			job.File = filepath.Base(dest)
 			e.mu.Unlock()
-			u := e.hub.FileURL(id, f)
+			u := e.hub.FileURL(job.Repo, f)
 			err := hf.Fetch(ctx, modelClient, u, dest, f.Size, f.SHA256, e.hub.AuthHeader(u), func(n int64) {
 				e.mu.Lock()
-				job.Done = before + n
+				if job.ctx == ctx {
+					job.Done = before + n
+				}
 				e.mu.Unlock()
 			})
 			if err != nil {
 				e.mu.Lock()
+				if job.ctx != ctx {
+					e.mu.Unlock()
+					return
+				}
 				if ctx.Err() != nil {
-					job.State, job.Error = "cancelled", "cancelled; downloading again resumes where it stopped"
+					// PauseDownload changes the state before cancelling. Keep
+					// that state so the UI can offer Resume instead of Retry.
+					if job.State != "paused" {
+						job.State, job.Error = "paused", "paused; resume continues where it stopped"
+					}
 				} else {
 					job.State, job.Error = "failed", err.Error()
 				}
@@ -381,11 +427,14 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 			before += f.Size
 		}
 		e.mu.Lock()
+		if job.ctx != ctx {
+			e.mu.Unlock()
+			return
+		}
 		job.State, job.Done, job.File = "done", job.Total, ""
-		job.Path = dests[0]
+		job.Path = job.dests[0]
 		e.mu.Unlock()
 	}()
-	return nil
 }
 
 // rememberFolder adds a folder (the default %USERPROFILE%\models) to the
@@ -415,14 +464,50 @@ func (e *ExploreService) Downloads() []ModelDownload {
 	return out
 }
 
-// CancelDownload stops a download; its partial file stays so a later
-// download resumes.
-func (e *ExploreService) CancelDownload(key string) {
+// PauseDownload stops a download; its partial file stays so ResumeDownload
+// can continue it with Hugging Face's Range support.
+func (e *ExploreService) PauseDownload(key string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if j, ok := e.jobs[key]; ok && j.cancel != nil && j.State == "running" {
-		j.cancel()
+		pauseModelDownload(j)
 	}
+}
+
+// CancelDownload is kept for older generated clients; pausing is the safe
+// cancellation behavior because it keeps the partial file.
+func (e *ExploreService) CancelDownload(key string) { e.PauseDownload(key) }
+
+// ResumeDownload restarts a paused or failed download from its .part files.
+func (e *ExploreService) ResumeDownload(key string) error {
+	e.mu.Lock()
+	j, ok := e.jobs[key]
+	if !ok {
+		e.mu.Unlock()
+		return errors.New("unknown download")
+	}
+	if j.State == "running" {
+		e.mu.Unlock()
+		return nil
+	}
+	if len(j.files) == 0 || len(j.files) != len(j.dests) {
+		e.mu.Unlock()
+		return errors.New("download cannot be resumed")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	resumeModelDownload(j, ctx, cancel)
+	e.mu.Unlock()
+	e.runDownload(j, ctx, cancel)
+	return nil
+}
+
+func pauseModelDownload(j *ModelDownload) {
+	j.State, j.Error = "paused", "paused; resume continues where it stopped"
+	j.cancel()
+}
+
+func resumeModelDownload(j *ModelDownload, ctx context.Context, cancel context.CancelFunc) {
+	j.State, j.Error, j.cancel, j.ctx = "running", "", cancel, ctx
 }
 
 // Readme returns the model's README (Markdown, front matter removed), or

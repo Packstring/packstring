@@ -41,6 +41,7 @@ func main() {
 	presetsSvc := NewPresetsService(settings)
 	modelsSvc := NewModelsService(settings, sup, cfgSvc, lanesSvc, presetsSvc)
 	profilesSvc := NewProfilesService(settings, sup, lanesSvc, modelsSvc)
+	benchSvc := NewBenchService(modelsSvc, lanesSvc)
 	logSvc.settings = settings
 	logSvc.gpus = gpus
 	logSvc.models = modelsSvc
@@ -58,6 +59,7 @@ func main() {
 			application.NewService(perfSvc),
 			application.NewService(modelsSvc),
 			application.NewService(profilesSvc),
+			application.NewService(benchSvc),
 			application.NewService(presetsSvc),
 			application.NewService(NewExploreService(modelsSvc, settings)),
 			application.NewService(uiSvc),

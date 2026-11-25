@@ -32,6 +32,7 @@ type Settings struct {
 	ModelDirs    []string `json:"modelDirs"`
 	Backends     []string `json:"backends"`
 	SkipLMStudio bool     `json:"skipLMStudio"`
+	PinnedModels []string `json:"pinnedModels"` // model IDs that should keep their current build
 
 	// Zoom is the text/UI size, 1 = 100 %. 0 means 100 %.
 	Zoom float64 `json:"zoom"`
@@ -46,6 +47,10 @@ type Settings struct {
 	// Profiles are Packstring's named sets of models to load together. They do
 	// not replace llama-swap groups, which control what stays resident there.
 	Profiles []Profile `json:"profiles"`
+
+	// Explore remembers the last search filters so returning to the tab is quick.
+	ExploreTask    string `json:"exploreTask"`
+	ExploreMoeOnly bool   `json:"exploreMoeOnly"`
 }
 
 // LANKeyInfo is metadata only. The key is encrypted outside settings.json.
