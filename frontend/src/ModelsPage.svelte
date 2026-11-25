@@ -183,8 +183,9 @@
   };
   const gib = (mib: number) => (mib / 1024).toFixed(1);
 
-  const fitRank: Record<string, number> = { fits: 0, 'fits-when-free': 1, 'other-apps': 2, split: 3, 'too-big': 4 };
+  const fitRank: Record<string, number> = { loaded: -1, fits: 0, 'fits-when-free': 1, 'other-apps': 2, split: 3, 'too-big': 4 };
   const fitText: Record<string, string> = {
+    loaded: 'Loaded',
     fits: 'Fits',
     'fits-when-free': 'Fits when free',
     'other-apps': 'Close other apps',
@@ -196,7 +197,7 @@
     const q = query.trim().toLowerCase();
     return (lib?.models ?? [])
       .filter((m) => !q || `${m.name} ${m.folder} ${m.arch} ${m.quant}`.toLowerCase().includes(q))
-      .filter((m) => !fitsOnly || m.overall === 'fits' || m.overall === 'fits-when-free')
+      .filter((m) => !fitsOnly || m.overall === 'loaded' || m.overall === 'fits' || m.overall === 'fits-when-free')
       .sort((a, b) => fitRank[a.overall] - fitRank[b.overall] || a.name.localeCompare(b.name));
   });
   const selected = $derived(lib?.models?.find((m) => m.path === selectedPath) ?? null);
@@ -831,13 +832,13 @@
   .tag.on { color: var(--ok); border-color: var(--ok); }
 
   .fit { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
-  .fit.fits { color: var(--ok); }
+  .fit.fits, .fit.loaded { color: var(--ok); }
   .fit.fits-when-free { color: var(--warn); }
   .fit.split { color: var(--accent); }
   .fit.too-big { color: var(--err); }
   .dot { display: inline-flex; align-items: center; gap: 4px; }
   .dot::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-  .dot.fits::before { background: var(--ok); }
+  .dot.fits::before, .dot.loaded::before { background: var(--ok); }
   .dot.fits-when-free::before { background: var(--warn); }
   .dot.too-big::before { background: var(--err); }
   .hidden { margin: 0 12px 12px; padding-left: 16px; color: var(--muted); display: grid; gap: 2px; }
