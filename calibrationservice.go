@@ -277,6 +277,10 @@ func (s *LanesService) calibrateWhenReady(id string, readyAt time.Time) {
 			removed := c.CPUMoE * perLayer
 			if len(split) > 1 && i < len(split) {
 				removed = removed * split[i] / max(sum(split), 1)
+			} else if len(est.PerGPUMiB) > 1 {
+				// No explicit split: share the CPU layers' saving across the GPUs
+				// rather than taking all of it off each one.
+				removed /= len(est.PerGPUMiB)
 			}
 			est.PerGPUMiB[i] = max(est.PerGPUMiB[i]-removed, 0)
 		}

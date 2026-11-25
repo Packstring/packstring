@@ -232,8 +232,8 @@ func preferBuildFor(views []BackendView, gpus []gpu.GPU) *BackendView {
 		}
 	}
 	framework := map[string]string{"nvidia": "CUDA", "amd": "ROCm"}[want]
-	if !allSame {
-		framework = "Vulkan"
+	if framework == "" || !allSame {
+		framework = "Vulkan" // mixed vendors, or one without its own backend here (e.g. Intel)
 	}
 	for _, b := range usable {
 		if b.Framework == framework {

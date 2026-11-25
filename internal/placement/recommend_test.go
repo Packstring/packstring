@@ -95,3 +95,18 @@ func TestRecommendDenseModelFitsBothGPUs(t *testing.T) {
 		t.Fatalf("single-GPU recommendations = %v", seen)
 	}
 }
+
+// Unloading a model split across both GPUs frees its VRAM on each of them.
+func TestUnloadCountsEveryRowOfASplitModel(t *testing.T) {
+	in := Input{
+		GPUs: []GPUState{{Index: 0, TotalMiB: 24_516, FreeMiB: 1_000}, {Index: 1, TotalMiB: 16_061, FreeMiB: 16_000}},
+		Loaded: []LoadedModel{
+			{ID: "big-split", GPU: 0, SizeMiB: 9_000},
+			{ID: "big-split", GPU: 1, SizeMiB: 7_000},
+		},
+	}
+	unload, freed, ok := unloadFor(in, []int{0}, []int{6_000})
+	if !ok || len(unload) != 1 || unload[0] != "big-split" || freed != 16_000 {
+		t.Fatalf("unloadFor = %v, %d MiB, %v; want big-split freeing 16000 MiB", unload, freed, ok)
+	}
+}

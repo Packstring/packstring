@@ -970,6 +970,8 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 			removed := r.CPUExpertLayers * perLayer
 			if len(pl.TensorSplit) > 1 && i < len(pl.TensorSplit) {
 				removed = removed * pl.TensorSplit[i] / max(sum(pl.TensorSplit), 1)
+			} else if len(est.PerGPUMiB) > 1 {
+				removed /= len(est.PerGPUMiB) // no explicit split: share it across the GPUs
 			}
 			est.PerGPUMiB[i] = max(est.PerGPUMiB[i]-removed, 0)
 		}

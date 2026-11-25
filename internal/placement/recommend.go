@@ -115,6 +115,8 @@ func candidatesFor(in Input, contexts, gpus, split []int) []Recommendation {
 				removed := cpu * in.ExpertMiB
 				if len(split) > 1 && i < len(split) {
 					removed = removed * split[i] / max(sumInts(split), 1)
+				} else if len(needs) > 1 {
+					removed /= len(needs) // no explicit split: share it across the GPUs
 				}
 				needs[i] = max(needs[i]-removed, 0)
 			}
@@ -203,14 +205,14 @@ func unloadFor(in Input, gpus []int, needs []int) ([]string, int, bool) {
 	var unload []string
 	totalFreed := 0
 	for hasDeficit(deficit) {
-		bestID, bestBenefit, bestFreed := "", 0, 0
+		bestID, bestBenefit := "", 0
 		for _, model := range in.Loaded {
 			if selected[model.ID] || model.ID == "" || model.SizeMiB <= 0 {
 				continue
 			}
 			benefit := min(model.SizeMiB, deficit[model.GPU])
 			if benefit > bestBenefit || (benefit == bestBenefit && benefit > 0 && model.ID < bestID) {
-				bestID, bestBenefit, bestFreed = model.ID, benefit, model.SizeMiB
+				bestID, bestBenefit = model.ID, benefit
 			}
 		}
 		if bestBenefit == 0 {
@@ -218,11 +220,12 @@ func unloadFor(in Input, gpus []int, needs []int) ([]string, int, bool) {
 		}
 		selected[bestID] = true
 		unload = append(unload, bestID)
-		totalFreed += bestFreed
+		// A split model has a row per GPU and unloads from all of them.
 		for _, model := range in.Loaded {
 			if model.ID != bestID {
 				continue
 			}
+			totalFreed += model.SizeMiB
 			available[model.GPU] += model.SizeMiB
 			deficit[model.GPU] = max(deficit[model.GPU]-model.SizeMiB, 0)
 		}
