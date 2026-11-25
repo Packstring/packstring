@@ -363,20 +363,83 @@ func (c *Client) Detail(ctx context.Context, id string) (Detail, error) {
 		d.Quants = append(d.Quants, *q)
 	}
 	d.Quants, d.Helpers = splitHelpers(d.Quants)
+	labelVariants(d.Quants)
 	sort.Slice(d.Quants, func(i, j int) bool { return d.Quants[i].Bytes < d.Quants[j].Bytes })
 	// Prefer F16 for the projector (good quality, half the size of F32).
 	sort.SliceStable(d.MMProj, func(i, j int) bool { return mmprojRank(d.MMProj[i].Path) < mmprojRank(d.MMProj[j].Path) })
 	return d, nil
 }
 
+// quantSpan finds the last quantisation in a file name, widened to whole
+// "-"/"."-separated parts, so a maker's prefix stays with it: "PTQ1_0" in
+// "Ternary-Bonsai-2.5-27B-PTQ1_0-mtp", not just "TQ1_0".
+func quantSpan(name string) (start, end int, ok bool) {
+	loc := quantRE.FindAllStringIndex(name, -1)
+	if len(loc) == 0 {
+		return 0, 0, false
+	}
+	start, end = loc[len(loc)-1][0], loc[len(loc)-1][1]
+	for start > 0 && name[start-1] != '-' && name[start-1] != '.' {
+		start--
+	}
+	for end < len(name) && name[end] != '-' && name[end] != '.' {
+		end++
+	}
+	return start, end, true
+}
+
 // modelBase is a quant's file name without its quantisation:
 // "Inkling-2-Mini-UD-Q4_K_M" -> "inkling-2-mini".
 func modelBase(id string) string {
 	name := path.Base(id)
-	if loc := quantRE.FindAllStringIndex(name, -1); len(loc) > 0 {
-		name = name[:loc[len(loc)-1][0]]
+	if start, _, ok := quantSpan(name); ok {
+		name = name[:start]
 	}
 	return strings.ToLower(strings.TrimRight(name, "-_."))
+}
+
+// labelVariants tells apart quants that share a label: a repo may hold the
+// same quantisation of several variants ("…-MAX-IQ4_XS", "…-MAX-MTP-IQ4_XS",
+// "…-MAX-LOW-MTP-IQ4_XS"). Name parts common to the group are dropped and
+// the rest is added: "IQ4_XS", "IQ4_XS · MTP", "IQ4_XS · LOW MTP".
+func labelVariants(qs []Quant) {
+	groups := map[string][]int{}
+	for i, q := range qs {
+		groups[q.Label] = append(groups[q.Label], i)
+	}
+	for _, idx := range groups {
+		if len(idx) < 2 {
+			continue
+		}
+		parts := make([][]string, len(idx))
+		count := map[string]int{}
+		for k, i := range idx {
+			name := path.Base(qs[i].ID)
+			if start, end, ok := quantSpan(name); ok {
+				name = name[:start] + name[end:]
+			}
+			seen := map[string]bool{}
+			for _, p := range strings.FieldsFunc(name, func(r rune) bool { return r == '-' || r == '.' || r == '_' }) {
+				lp := strings.ToLower(p)
+				parts[k] = append(parts[k], p)
+				if !seen[lp] {
+					seen[lp] = true
+					count[lp]++
+				}
+			}
+		}
+		for k, i := range idx {
+			var extra []string
+			for _, p := range parts[k] {
+				if count[strings.ToLower(p)] < len(idx) {
+					extra = append(extra, p)
+				}
+			}
+			if len(extra) > 0 {
+				qs[i].Label += " · " + strings.Join(extra, " ")
+			}
+		}
+	}
 }
 
 // splitHelpers keeps the repo's main model: the base name most files
@@ -428,11 +491,11 @@ func mmprojRank(p string) int {
 // quantLabel picks the quantisation name out of a file name
 // ("Qwen3.8-27B-UD-Q4_K_XL" -> "UD-Q4_K_XL").
 func quantLabel(name string) string {
-	ms := quantRE.FindAllString(name, -1)
-	if len(ms) == 0 {
+	start, end, ok := quantSpan(name)
+	if !ok {
 		return name
 	}
-	return strings.ToUpper(ms[len(ms)-1])
+	return strings.ToUpper(name[start:end])
 }
 
 var idRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$`)

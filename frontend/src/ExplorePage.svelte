@@ -305,7 +305,7 @@
               <span class="small tags">
                 {#if detail.recommended === q.id}<span class="tag rec">Recommended</span>{/if}
                 {#if detail.inLibrary?.[q.id]}<span class="tag on">In library</span>{:else if job?.state === 'running'}<span class="tag">{Math.round((job.done / job.total) * 100)}%</span>{/if}
-                {#if f?.done}<span class="fit {f.overall}" title="needs ~{gib(f.needMiB)} GiB{f.error ? ' (estimated from file size: ' + f.error + ')' : ''}">{fitText[f.overall]}</span>{/if}
+                {#if f?.done}<span class="fit {f.overall}" title="needs ~{gib(f.needMiB)} GiB{f.error ? ' (estimated from file size; exact sizing failed: ' + f.error + ')' : ''}">{f.error ? '≈ ' : ''}{fitText[f.overall]}</span>{/if}
               </span>
             </button>
           {:else}

@@ -227,3 +227,66 @@ func TestLocalPath(t *testing.T) {
 		}
 	}
 }
+
+// Real file lists (2026-11-25) that Explore got wrong: prism-ml's ternary
+// quants carry a "P" prefix, and DavidAU's repo holds the same quants for
+// several variants.
+func TestQuantNamesFromRealRepos(t *testing.T) {
+	for in, want := range map[string]string{
+		"Ternary-Bonsai-2.5-27B-PTQ1_0":    "PTQ1_0",
+		"Ternary-Bonsai-2.5-27B-PQ2_0-mtp": "PQ2_0",
+		"Ternary-Bonsai-2.5-27B-Q2_0":      "Q2_0",
+		"Inkling-2-Mini-UD-Q4_K_XL":        "UD-Q4_K_XL",
+	} {
+		if got := quantLabel(in); got != want {
+			t.Errorf("quantLabel(%s) = %s, want %s", in, got, want)
+		}
+	}
+
+	// All six ternary files are one model: none may be hidden as a helper.
+	var bonsai []Quant
+	for _, id := range []string{
+		"Ternary-Bonsai-2.5-27B-PQ2_0-mtp", "Ternary-Bonsai-2.5-27B-PQ2_0",
+		"Ternary-Bonsai-2.5-27B-PTQ1_0-mtp", "Ternary-Bonsai-2.5-27B-PTQ1_0",
+		"Ternary-Bonsai-2.5-27B-Q2_0-mtp", "Ternary-Bonsai-2.5-27B-Q2_0",
+	} {
+		bonsai = append(bonsai, Quant{ID: id, Label: quantLabel(id)})
+	}
+	main, helpers := splitHelpers(bonsai)
+	if len(main) != 6 || len(helpers) != 0 {
+		t.Fatalf("main=%d helpers=%v", len(main), helpers)
+	}
+	labelVariants(main)
+	got := map[string]bool{}
+	for _, q := range main {
+		got[q.Label] = true
+	}
+	for _, want := range []string{"PQ2_0", "PQ2_0 · mtp", "PTQ1_0", "PTQ1_0 · mtp", "Q2_0", "Q2_0 · mtp"} {
+		if !got[want] {
+			t.Errorf("missing label %q in %v", want, got)
+		}
+	}
+
+	qwen := []Quant{}
+	for _, id := range []string{
+		"Qwen3.8-27B-TBrill-TurboFCFusion-735-882-Here-Uncen-NEO-CODER-MAX-MTP-IQ4_XS",
+		"Qwen3.8-27B-TurboFCFusion-735-882-Here-Uncen-NEO-CODER-MAX-IQ4_XS",
+		"Qwen3.8-27B-TurboFCFusion-735-882-Here-Uncen-NEO-CODER-MAX-LOW-MTP-IQ4_XS",
+		"Qwen3.8-27B-TurboFCFusion-735-882-Here-Uncen-NEO-CODER-MAX-MTP-IQ4_XS",
+		"Qwen3.8-27B-TurboFCFusion-735-882-Here-Uncen-NEO-CODER-MAX-Q8_0",
+	} {
+		qwen = append(qwen, Quant{ID: id, Label: quantLabel(id)})
+	}
+	labelVariants(qwen)
+	var labels []string
+	for _, q := range qwen {
+		labels = append(labels, q.Label)
+	}
+	wantQwen := []string{"IQ4_XS · TBrill MTP", "IQ4_XS", "IQ4_XS · LOW MTP", "IQ4_XS · MTP", "Q8_0"}
+	for i := range wantQwen {
+		if labels[i] != wantQwen[i] {
+			t.Errorf("labels = %q, want %q", labels, wantQwen)
+			break
+		}
+	}
+}
