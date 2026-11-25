@@ -6,6 +6,7 @@
   import { BenchProgress } from '../bindings/events';
   import { guardSave } from './saveGuardState.svelte';
   import ConfigDiff from './ConfigDiff.svelte';
+  import TuneSettings from './TuneSettings.svelte';
   import type {
     BackendView,
     LibraryModel,
@@ -51,10 +52,12 @@
   let presetDialogSource = $state('');
   let presetDialogName = $state('');
   let presetDialogDescription = $state('');
+  let presetDialogModelPath = $state('');
   let presetDialogOptions = $state<Preset['options']>([]);
   let presetDialogError = $state('');
   let presetDialogBusy = $state(false);
   let deletePresetName = $state('');
+  let tuningModelID = $state<string | null>(null);
 
   let benchGPU = $state<number | null>(null);
   let benchBuilds = $state<string[]>([]);
@@ -633,8 +636,10 @@
   async function saveAsPreset(model: ModelSummary) {
     try {
       const p = await PresetsService.FromCommand(model.cmd);
+      const tuned = await ModelsService.Tune(model.id);
       presetDialog = 'save';
       presetDialogSource = '';
+      presetDialogModelPath = tuned.modelPath;
       presetDialogName = `${model.name || model.id} settings`;
       presetDialogDescription = `Settings from ${model.id}`;
       presetDialogOptions = p.options ?? [];
@@ -647,6 +652,7 @@
   function copyPreset(p: Preset) {
     presetDialog = 'copy';
     presetDialogSource = p.name;
+    presetDialogModelPath = p.modelPath ?? '';
     presetDialogName = `${p.name} copy`;
     presetDialogDescription = p.description;
     presetDialogOptions = p.options ?? [];
@@ -656,6 +662,7 @@
   function renamePreset(p: Preset) {
     presetDialog = 'rename';
     presetDialogSource = p.name;
+    presetDialogModelPath = p.modelPath ?? '';
     presetDialogName = p.name;
     presetDialogDescription = p.description;
     presetDialogOptions = p.options ?? [];
@@ -674,7 +681,7 @@
       if (presetDialog === 'rename') {
         await PresetsService.Rename(presetDialogSource, name);
       } else {
-        await PresetsService.Save({ name, description: presetDialogDescription.trim(), options: presetDialogOptions, builtIn: false });
+        await PresetsService.Save({ name, description: presetDialogDescription.trim(), modelPath: presetDialogModelPath, options: presetDialogOptions, builtIn: false });
       }
       presetDialog = null;
       await loadPresets();
@@ -771,6 +778,7 @@
             <div class="row between wrap configured-row">
               <span><strong>{model.id}</strong>{#if model.name} <span class="muted small">{model.name}</span>{/if}</span>
               <div class="row wrap">
+                <button class="link" onclick={() => (tuningModelID = model.id)}>Tune settings</button>
                 <button class="link" onclick={() => saveAsPreset(model)}>Save as preset…</button>
                 <label class="small"><input type="checkbox" checked={buildPins[model.id] ?? false} onchange={(e) => setBuildPin(model.id, (e.currentTarget as HTMLInputElement).checked)} /> Keep this build</label>
               </div>
@@ -791,6 +799,10 @@
       {/if}
     {/if}
   </section>
+
+  {#if tuningModelID}
+    <TuneSettings modelID={tuningModelID} onClose={() => (tuningModelID = null)} onSaved={loadConfigured} />
+  {/if}
 
   <div class="dirs small">
     {#each lib?.dirs ?? [] as d (d.path)}

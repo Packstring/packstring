@@ -8,6 +8,7 @@
   import type { ConfigPreview } from '../bindings/github.com/packstring/packstring/models';
   import { guardSave } from './saveGuardState.svelte';
   import ConfigDiff from './ConfigDiff.svelte';
+  import TuneSettings from './TuneSettings.svelte';
 
   let {
     onOpenConfig,
@@ -69,6 +70,7 @@
   let moveNote = $state('');
   let savingPreview = $state(false);
   let pendingPreview = $state<{ kind: 'move' | 'remove'; id: string; gpu: number | null; preview: ConfigPreview } | null>(null);
+  let tuningModelID = $state<string | null>(null);
 
   // ---- workload profiles --------------------------------------------------
   let profiles = $state<Profile[]>([]);
@@ -591,6 +593,7 @@
         {/if}
       {/if}
       {#if movable(m)}
+        <button onclick={() => (tuningModelID = m.id)}>Tune settings</button>
         <select
           class="move"
           aria-label="Move {m.id} to another GPU"
@@ -742,6 +745,10 @@
     {/if}
   {/if}
 </section>
+
+{#if tuningModelID}
+  <TuneSettings modelID={tuningModelID} onClose={() => (tuningModelID = null)} onSaved={refresh} />
+{/if}
 
 <style>
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: grid; gap: 12px; }

@@ -3,12 +3,12 @@
 package presets
 
 import (
-	"slices"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +26,7 @@ type Option struct {
 type Preset struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
+	ModelPath   string   `json:"modelPath,omitempty"` // empty means usable for every model
 	Options     []Option `json:"options"`
 	BuiltIn     bool     `json:"builtIn"`
 }
@@ -41,17 +42,23 @@ type optionSpec struct {
 	value     bool
 }
 
-// These are the settings Packstring can safely overlay. Device, split,
-// model, port and GPU-layer flags deliberately do not appear here: placement
-// owns them and a preset must not move a model to another GPU.
+// These are the settings Packstring can safely overlay. Device, split, model
+// and port deliberately do not appear here: placement owns them. GPU layers
+// are tuneable runtime settings, so they are safe when the preset is scoped to
+// a model (and remain useful in the general preset picker too).
 var optionSpecs = []optionSpec{
 	// Aliases are exactly those llama-server's --help lists (see
 	// TestSpecsMatchRealHelp). Guessing is dangerous: -t is --threads and -l is
 	// --logit-bias, not --temp and --repeat-last-n.
 	{canonical: "--ctx-size", aliases: []string{"-c"}, value: true},
+	{canonical: "--batch-size", aliases: []string{"-b"}, value: true},
+	{canonical: "--ubatch-size", aliases: []string{"-ub"}, value: true},
 	{canonical: "--cache-type-k", aliases: []string{"-ctk"}, value: true},
 	{canonical: "--cache-type-v", aliases: []string{"-ctv"}, value: true},
 	{canonical: "--flash-attn", aliases: []string{"-fa"}, value: true},
+	{canonical: "--gpu-layers", aliases: []string{"-ngl", "--n-gpu-layers"}, value: true},
+	{canonical: "--n-cpu-moe", aliases: []string{"-ncmoe"}, value: true},
+	{canonical: "--threads", aliases: []string{"-t"}, value: true},
 	{canonical: "--temp", aliases: []string{"--temperature"}, value: true},
 	{canonical: "--top-k", value: true},
 	{canonical: "--top-p", value: true},
@@ -130,6 +137,13 @@ func clonePresets(in []Preset) []Preset {
 		out[i].Options = append([]Option(nil), p.Options...)
 	}
 	return out
+}
+
+func sameModelPath(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
+	return strings.EqualFold(strings.ReplaceAll(a, "\\", "/"), strings.ReplaceAll(b, "\\", "/"))
 }
 
 // Normalize validates options and stores their long flag names.
@@ -375,6 +389,15 @@ func (s *Store) List() []Preset {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append(BuiltIns(), clonePresets(s.users)...)
+}
+
+// ListForModel keeps the built-in and general presets visible while adding
+// only saved settings that belong to this model file.
+func (s *Store) ListForModel(modelPath string) []Preset {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all := append(BuiltIns(), clonePresets(s.users)...)
+	return slices.DeleteFunc(all, func(p Preset) bool { return p.ModelPath != "" && !sameModelPath(p.ModelPath, modelPath) })
 }
 
 func (s *Store) Save(p Preset) error {
