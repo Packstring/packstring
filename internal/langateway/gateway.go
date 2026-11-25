@@ -4,6 +4,7 @@ package langateway
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -183,11 +184,14 @@ func authorized(header string, keys []string) bool {
 	if !strings.HasPrefix(header, prefix) {
 		return false
 	}
-	candidate := []byte(header[len(prefix):])
+	// Hash both sides so ConstantTimeCompare always sees 32 bytes and the
+	// keys' lengths can't be learned from timing.
+	candidate := sha256.Sum256([]byte(header[len(prefix):]))
 	matched := 0
 	for _, key := range keys {
 		// Compare every configured key so one key's position is not observable.
-		matched |= subtle.ConstantTimeCompare(candidate, []byte(key))
+		keyHash := sha256.Sum256([]byte(key))
+		matched |= subtle.ConstantTimeCompare(candidate[:], keyHash[:])
 	}
 	return matched == 1
 }

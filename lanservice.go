@@ -257,6 +257,9 @@ func (s *LANService) Interfaces() ([]LANInterface, error) {
 	}
 	var out []LANInterface
 	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 {
+			continue // a disconnected adapter would never get traffic
+		}
 		addrs, err := iface.Addrs()
 		if err != nil {
 			continue

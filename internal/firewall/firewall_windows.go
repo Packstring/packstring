@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -65,7 +66,13 @@ func shellElevated(args []string) error {
 		nShow:        swHide,
 	}
 	info.cbSize = uint32(unsafe.Sizeof(info))
-	if r, _, e := procShellExecuteExW.Call(uintptr(unsafe.Pointer(&info))); r == 0 {
+	r, _, e := procShellExecuteExW.Call(uintptr(unsafe.Pointer(&info)))
+	// info and the strings it points to must outlive the call.
+	runtime.KeepAlive(&info)
+	runtime.KeepAlive(verb)
+	runtime.KeepAlive(file)
+	runtime.KeepAlive(params)
+	if r == 0 {
 		if errno, ok := e.(syscall.Errno); ok && errno == errorCancelled {
 			return ErrCancelled
 		}
