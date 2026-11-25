@@ -1,0 +1,317 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/packstring/packstring/internal/perf"
+	"github.com/packstring/packstring/internal/supervisor"
+)
+
+const (
+	perfWindowSize = 15 * time.Minute
+	perfMaxRecords = 500
+)
+
+// PerfRequest is one completed request, with rates calculated from the
+// llama-server timing lines.
+type PerfRequest struct {
+	Slot                      int       `json:"slot"`
+	Task                      int       `json:"task"`
+	PromptTokens              int       `json:"promptTokens"`
+	PromptMS                  float64   `json:"promptMs"`
+	PromptTokensPerSecond     float64   `json:"promptTokensPerSecond"`
+	GeneratedTokens           int       `json:"generatedTokens"`
+	GenerationMS              float64   `json:"generationMs"`
+	GenerationTokensPerSecond float64   `json:"generationTokensPerSecond"`
+	TimeToFirstTokenMS        float64   `json:"timeToFirstTokenMs"`
+	ArrivedAt                 time.Time `json:"arrivedAt"`
+}
+
+// PerfWindow contains request rates for a fixed recent period.
+type PerfWindow struct {
+	Requests                         int     `json:"requests"`
+	RequestsPerMinute                float64 `json:"requestsPerMinute"`
+	PromptAverageTokensPerSecond     float64 `json:"promptAverageTokensPerSecond"`
+	PromptP50TokensPerSecond         float64 `json:"promptP50TokensPerSecond"`
+	PromptP95TokensPerSecond         float64 `json:"promptP95TokensPerSecond"`
+	GenerationAverageTokensPerSecond float64 `json:"generationAverageTokensPerSecond"`
+	GenerationP50TokensPerSecond     float64 `json:"generationP50TokensPerSecond"`
+	GenerationP95TokensPerSecond     float64 `json:"generationP95TokensPerSecond"`
+	TimeToFirstTokenAverageMS        float64 `json:"timeToFirstTokenAverageMs"`
+}
+
+// PerfPoint is a request-sized point for the two sparklines.
+type PerfPoint struct {
+	At                        time.Time `json:"at"`
+	PromptTokensPerSecond     float64   `json:"promptTokensPerSecond"`
+	GenerationTokensPerSecond float64   `json:"generationTokensPerSecond"`
+}
+
+// PerfModel is the live and recent view for one running model.
+type PerfModel struct {
+	ID             string       `json:"id"`
+	Name           string       `json:"name"`
+	LastRequest    *PerfRequest `json:"lastRequest"`
+	OneMinute      PerfWindow   `json:"oneMinute"`
+	FifteenMinutes PerfWindow   `json:"fifteenMinutes"`
+	BusySlots      int          `json:"busySlots"`
+	TotalSlots     int          `json:"totalSlots"`
+	SlotsKnown     bool         `json:"slotsKnown"`
+	Series         []PerfPoint  `json:"series"`
+}
+
+// PerfView is returned by the Performance page's polling call.
+type PerfView struct {
+	Models []PerfModel `json:"models"`
+	Error  string      `json:"error"`
+}
+
+type PerfService struct {
+	sup *SupervisorService
+
+	mu      sync.Mutex
+	records map[string][]perf.Record
+	parsers map[string]*perf.Parser
+	now     func() time.Time
+}
+
+func NewPerfService(sup *SupervisorService) *PerfService {
+	return &PerfService{sup: sup, records: map[string][]perf.Record{}, parsers: map[string]*perf.Parser{}, now: time.Now}
+}
+
+// acceptLogLine consumes the existing model log stream. llama-swap's own
+// activity API could replace this log parsing in the future.
+func (s *PerfService) acceptLogLine(model, line string, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	parser := s.parsers[model]
+	if parser == nil {
+		parser = perf.NewParser()
+		s.parsers[model] = parser
+	}
+	record, ok := parser.Add(model, line, at)
+	if !ok {
+		return
+	}
+	s.records[model] = append(s.records[model], record)
+	s.trimLocked(model)
+}
+
+func (s *PerfService) trimLocked(model string) {
+	rows := s.records[model]
+	cut := s.now().Add(-perfWindowSize)
+	rows = slicesDeleteBefore(rows, cut)
+	if over := len(rows) - perfMaxRecords; over > 0 {
+		clear(rows[:over]) // don't keep dropped records' strings alive
+		rows = rows[over:]
+	}
+	s.records[model] = rows
+}
+
+// Get returns recent timings and current slot occupancy. Waiting requests are
+// not exposed by llama-server, so this view intentionally does not invent a
+// queue length.
+func (s *PerfService) Get() PerfView {
+	now := s.now()
+	models, err := s.running()
+	s.mu.Lock()
+	byID := make(map[string][]perf.Record, len(s.records))
+	for id, rows := range s.records {
+		byID[id] = append([]perf.Record(nil), rows...)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		for id := range byID {
+			models = append(models, runningPerfModel{ID: id, Name: id})
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	seen := map[string]bool{}
+	out := PerfView{}
+	var wg sync.WaitGroup
+	for _, model := range models {
+		if seen[model.ID] {
+			continue
+		}
+		seen[model.ID] = true
+		rows := byID[model.ID]
+		item := PerfModel{ID: model.ID, Name: model.Name, BusySlots: -1, TotalSlots: -1, Series: series(rows, now)}
+		item.LastRequest = lastRequest(rows)
+		item.OneMinute = window(rows, now, time.Minute)
+		item.FifteenMinutes = window(rows, now, perfWindowSize)
+		out.Models = append(out.Models, item)
+	}
+	// Ask each ready model for its slots at once, so one slow model doesn't
+	// add its wait to everyone else's. Each goroutine writes only its own item.
+	for i := range out.Models {
+		proxy, state := "", ""
+		for _, model := range models {
+			if model.ID == out.Models[i].ID {
+				proxy, state = model.Proxy, model.State
+				break
+			}
+		}
+		if proxy == "" || state != "ready" {
+			continue
+		}
+		wg.Add(1)
+		go func(item *PerfModel, proxy string) {
+			defer wg.Done()
+			item.BusySlots, item.TotalSlots, item.SlotsKnown = slotsInfo(ctx, proxy)
+		}(&out.Models[i], proxy)
+	}
+	wg.Wait()
+	if err != nil {
+		out.Error = err.Error()
+	}
+	sort.Slice(out.Models, func(i, j int) bool { return out.Models[i].ID < out.Models[j].ID })
+	return out
+}
+
+type runningPerfModel struct {
+	ID    string `json:"model"`
+	Name  string `json:"name"`
+	State string `json:"state"`
+	Proxy string `json:"proxy"`
+}
+
+func (s *PerfService) running() ([]runningPerfModel, error) {
+	info := s.sup.Info()
+	if info.State != supervisor.Running {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.URL+"/running", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, &httpError{status: resp.Status}
+	}
+	var body struct {
+		Running []runningPerfModel `json:"running"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	return body.Running, nil
+}
+
+type httpError struct{ status string }
+
+func (e *httpError) Error() string { return "llama-swap /running: " + e.status }
+
+func slicesDeleteBefore(rows []perf.Record, cut time.Time) []perf.Record {
+	first := 0
+	for first < len(rows) && rows[first].ArrivedAt.Before(cut) {
+		first++
+	}
+	clear(rows[:first]) // don't keep dropped records' strings alive
+	return rows[first:]
+}
+
+func rate(tokens int, milliseconds float64) float64 {
+	if tokens <= 0 || milliseconds <= 0 {
+		return 0
+	}
+	return float64(tokens) * 1000 / milliseconds
+}
+
+func requestView(r perf.Record) PerfRequest {
+	return PerfRequest{
+		Slot: r.Slot, Task: r.Task, PromptTokens: r.PromptTokens, PromptMS: r.PromptMS,
+		PromptTokensPerSecond: rate(r.PromptTokens, r.PromptMS), GeneratedTokens: r.GeneratedTokens,
+		GenerationMS: r.GenerationMS, GenerationTokensPerSecond: rate(r.GeneratedTokens, r.GenerationMS),
+		TimeToFirstTokenMS: r.PromptMS, ArrivedAt: r.ArrivedAt,
+	}
+}
+
+func lastRequest(rows []perf.Record) *PerfRequest {
+	if len(rows) == 0 {
+		return nil
+	}
+	last := rows[0]
+	for _, r := range rows[1:] {
+		if r.ArrivedAt.After(last.ArrivedAt) {
+			last = r
+		}
+	}
+	out := requestView(last)
+	return &out
+}
+
+func window(rows []perf.Record, now time.Time, duration time.Duration) PerfWindow {
+	cut := now.Add(-duration)
+	var prompt, generation, ttft []float64
+	count := 0
+	for _, r := range rows {
+		if r.ArrivedAt.Before(cut) || r.ArrivedAt.After(now) {
+			continue
+		}
+		count++
+		if v := rate(r.PromptTokens, r.PromptMS); v > 0 {
+			prompt = append(prompt, v)
+		}
+		if v := rate(r.GeneratedTokens, r.GenerationMS); v > 0 {
+			generation = append(generation, v)
+		}
+		if r.PromptMS > 0 {
+			ttft = append(ttft, r.PromptMS)
+		}
+	}
+	sort.Float64s(prompt)
+	sort.Float64s(generation)
+	sort.Float64s(ttft)
+	return PerfWindow{
+		Requests: count, RequestsPerMinute: float64(count) / duration.Minutes(),
+		PromptAverageTokensPerSecond: average(prompt), PromptP50TokensPerSecond: percentile(prompt, .50), PromptP95TokensPerSecond: percentile(prompt, .95),
+		GenerationAverageTokensPerSecond: average(generation), GenerationP50TokensPerSecond: percentile(generation, .50), GenerationP95TokensPerSecond: percentile(generation, .95),
+		TimeToFirstTokenAverageMS: average(ttft),
+	}
+}
+
+func average(values []float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	var total float64
+	for _, v := range values {
+		total += v
+	}
+	return total / float64(len(values))
+}
+
+func percentile(values []float64, p float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	index := int(float64(len(values))*p+.999999) - 1
+	if index < 0 {
+		index = 0
+	}
+	return values[index]
+}
+
+func series(rows []perf.Record, now time.Time) []PerfPoint {
+	cut := now.Add(-perfWindowSize)
+	out := make([]PerfPoint, 0, len(rows))
+	for _, r := range rows {
+		if r.ArrivedAt.Before(cut) || r.ArrivedAt.After(now) {
+			continue
+		}
+		out = append(out, PerfPoint{At: r.ArrivedAt, PromptTokensPerSecond: rate(r.PromptTokens, r.PromptMS), GenerationTokensPerSecond: rate(r.GeneratedTokens, r.GenerationMS)})
+	}
+	return out
+}
