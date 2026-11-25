@@ -61,7 +61,10 @@
   function choosePreset() {
     const p = view?.presets?.find((x) => x.name === selectedPreset);
     if (!p) return;
-    const next = { ...settings };
+    // Start from the model's current command, not earlier edits or the last
+    // preset, so switching presets is clean; settings the preset doesn't
+    // mention keep the model's own values instead of being removed.
+    const next = { ...(view?.settings ?? settings) };
     for (const option of p.options ?? []) {
       const key = presetFields[option.flag];
       if (key && option.hasValue) next[key] = option.value ?? '';
@@ -76,7 +79,7 @@
       ['gpuLayers', '--gpu-layers'], ['cpuMoe', '--n-cpu-moe'], ['threads', '--threads'],
       ['parallel', '--parallel'], ['temp', '--temp'], ['topP', '--top-p'], ['repeatPenalty', '--repeat-penalty'],
     ];
-    return flags.filter(([key]) => settings[key] !== '').map(([key, flag]) => ({ flag, value: settings[key], hasValue: true }));
+    return flags.filter(([key]) => settings[key]).map(([key, flag]) => ({ flag, value: settings[key], hasValue: true }));
   }
 
   async function savePreset() {

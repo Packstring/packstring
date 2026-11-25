@@ -101,4 +101,9 @@ func TestRewriteAddsMissingSettingsAndHandlesEquals(t *testing.T) {
 	if err != nil || got != "llama-server --ctx-size=8192 --model m.gguf" {
 		t.Errorf("equals rewrite = %q (%v)", got, err)
 	}
+	// A setting cleared in the dialog is removed, with its value.
+	got, err = Rewrite("llama-server --ctx-size=4096 --model m.gguf -fa on -ngl 999", Tuning{GPULayers: "999"})
+	if err != nil || got != "llama-server --model m.gguf -ngl 999" {
+		t.Errorf("clear rewrite = %q (%v)", got, err)
+	}
 }

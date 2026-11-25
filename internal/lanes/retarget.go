@@ -205,10 +205,25 @@ func Rewrite(raw string, s Tuning) (string, error) {
 			canonical = short
 		}
 		value, ok := wanted[canonical]
-		if !ok || value == "" {
+		if !ok {
 			continue
 		}
 		found[canonical] = true
+		if value == "" {
+			// Cleared in the Tune dialog: drop the flag (and its value) so
+			// llama-server's default applies. The dialog sends every field,
+			// starting from the command's own values, so empty means removed.
+			start, end := sp[i].start, sp[i].end
+			if !eq && i+1 < len(sp) && valueToken(i+1) {
+				end = sp[i+1].end
+				i++
+			}
+			for start > 0 && (raw[start-1] == ' ' || raw[start-1] == '\t') {
+				start--
+			}
+			edits = append(edits, edit{start, end, ""})
+			continue
+		}
 		if eq {
 			edits = append(edits, edit{sp[i].start, sp[i].end, flag + "=" + quoteLikeValue(value, oldValue)})
 			continue
