@@ -31,6 +31,7 @@ func main() {
 	logSvc := NewLogService(oplog, sup)
 	gpus := &GPUService{}
 	lanesSvc := NewLanesService(sup, gpus)
+	lanesSvc.settings = settings
 	perfSvc := NewPerfService(sup)
 	logSvc.onModelLine = func(model, line string, at time.Time) {
 		lanesSvc.acceptLogLine(model, line, at)

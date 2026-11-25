@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -29,11 +30,11 @@ type Settings struct {
 	// Model library: folders scanned for .gguf files and the user's own
 	// llama-server builds. LM Studio's download folder and builds are added
 	// automatically while LM Studio is installed, unless SkipLMStudio.
-	ModelDirs    []string `json:"modelDirs"`
-	Backends     []string `json:"backends"`
-	SkipLMStudio bool     `json:"skipLMStudio"`
-	PinnedModels []string `json:"pinnedModels"` // model IDs that should keep their current build
-	UseBenchmarkSelection bool `json:"useBenchmarkSelection"` // choose builds from comparable benchmark results
+	ModelDirs             []string `json:"modelDirs"`
+	Backends              []string `json:"backends"`
+	SkipLMStudio          bool     `json:"skipLMStudio"`
+	PinnedModels          []string `json:"pinnedModels"`          // model IDs that should keep their current build
+	UseBenchmarkSelection bool     `json:"useBenchmarkSelection"` // choose builds from comparable benchmark results
 
 	// Zoom is the text/UI size, 1 = 100 %. 0 means 100 %.
 	Zoom float64 `json:"zoom"`
@@ -49,6 +50,10 @@ type Settings struct {
 	// not replace llama-swap groups, which control what stays resident there.
 	Profiles  []Profile              `json:"profiles"`
 	Schedules []ProfileScheduleEntry `json:"schedules"`
+
+	// DeviceIdentities remembers what each explicit model device meant when it
+	// was placed. The nested keys are model ID, then llama.cpp device name.
+	DeviceIdentities map[string]map[string]gpu.Identity `json:"deviceIdentities,omitempty"`
 
 	// Explore remembers the last search filters so returning to the tab is quick.
 	ExploreTask    string `json:"exploreTask"`

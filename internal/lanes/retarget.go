@@ -159,6 +159,55 @@ func Retarget(raw, dev, newBinary string) (string, error) {
 	return out, nil
 }
 
+// RewriteDevices changes only the explicit --device value. Unlike Retarget it
+// preserves split flags, because a reorder fix must not change placement size.
+func RewriteDevices(raw string, devices []string) (string, error) {
+	sp := spans(raw)
+	if len(sp) == 0 {
+		return "", errors.New("empty cmd")
+	}
+	value := strings.Join(devices, ",")
+	type edit struct {
+		start, end int
+		text       string
+	}
+	var edits []edit
+	found := false
+	for i := 1; i < len(sp); i++ {
+		tok := raw[sp[i].start:sp[i].end]
+		flag, _, hasEq := strings.Cut(tok, "=")
+		if flag != "--device" && flag != "-dev" {
+			continue
+		}
+		found = true
+		if hasEq {
+			if strings.Contains(tok, "${") {
+				return "", ErrMacroDevice
+			}
+			edits = append(edits, edit{sp[i].start, sp[i].end, flag + "=" + value})
+			continue
+		}
+		if i+1 >= len(sp) {
+			return "", errors.New("--device has no value")
+		}
+		old := raw[sp[i+1].start:sp[i+1].end]
+		if strings.Contains(old, "${") {
+			return "", ErrMacroDevice
+		}
+		edits = append(edits, edit{sp[i+1].start, sp[i+1].end, quoteLikeValue(value, old)})
+		i++
+	}
+	if !found {
+		return "", errors.New("--device is not present")
+	}
+	sort.SliceStable(edits, func(a, b int) bool { return edits[a].start > edits[b].start })
+	out := raw
+	for _, e := range edits {
+		out = out[:e.start] + e.text + out[e.end:]
+	}
+	return out, nil
+}
+
 // Rewrite replaces tuneable llama-server options in a raw command. It edits
 // only the flag/value spans, so comments, line breaks and unrelated arguments
 // remain in place. Empty settings mean that the option was not supplied.

@@ -69,7 +69,7 @@
   let moving = $state<string | null>(null);
   let moveNote = $state('');
   let savingPreview = $state(false);
-  let pendingPreview = $state<{ kind: 'move' | 'remove'; id: string; gpu: number | null; preview: ConfigPreview } | null>(null);
+  let pendingPreview = $state<{ kind: 'move' | 'remove' | 'fix'; id: string; gpu: number | null; preview: ConfigPreview } | null>(null);
   let tuningModelID = $state<string | null>(null);
 
   // ---- workload profiles --------------------------------------------------
@@ -283,6 +283,18 @@
     }
   }
 
+  async function fixDevice(m: Model) {
+    moving = m.id;
+    actionError = '';
+    try {
+      const preview = await ModelsService.PreviewFixDevice(m.id);
+      pendingPreview = { kind: 'fix', id: m.id, gpu: null, preview };
+    } catch (e) {
+      actionError = `${m.id}: ${e}`;
+      moving = null;
+    }
+  }
+
   // ---- removing a model from config.yaml ----------------------------------
   let confirmRemove = $state<string | null>(null);
   let removing = $state<string | null>(null);
@@ -306,11 +318,15 @@
     if (!pending) return;
     savingPreview = true;
     try {
-      const what = pending.kind === 'move' ? `Moving ${pending.id}` : `Removing ${pending.id}`;
+      const what = pending.kind === 'move' ? `Moving ${pending.id}` : pending.kind === 'fix' ? `Fixing GPU device names for ${pending.id}` : `Removing ${pending.id}`;
       if (!(await guardSave(what))) return;
       if (pending.kind === 'move') {
         const r = await ModelsService.SaveMove(pending.id, pending.gpu!, pending.preview);
         if (r.moved) moveNote = `${pending.id} → ${gpuByIndex[pending.gpu!]?.name}: ${(r.notes ?? []).join('; ')}`;
+        else actionError = `${pending.id}: ${r.error}`;
+      } else if (pending.kind === 'fix') {
+        const r = await ModelsService.SaveFixDevice(pending.id, pending.preview);
+        if (r.moved) moveNote = `${pending.id}: ${(r.notes ?? []).join('; ')}`;
         else actionError = `${pending.id}: ${r.error}`;
       } else {
         const r = await ModelsService.SaveRemove(pending.id, pending.preview);
@@ -566,6 +582,12 @@
       </div>
     {/if}
     {#each m.notes ?? [] as n}<p class="note">{n}</p>{/each}
+    {#each m.deviceWarnings ?? [] as warning}
+      <div class="device-warning" role="alert">
+        <p>{warning.message}</p>
+        <button class="primary" disabled={moving !== null} onclick={() => fixDevice(m)}>Fix</button>
+      </div>
+    {/each}
     {#if diagOf(m.id)}
       {@const d = diagOf(m.id)!}
       <div class="diag" role="alert">
@@ -646,7 +668,7 @@
     <ConfigDiff
       original={pendingPreview.preview.current}
       modified={pendingPreview.preview.text}
-      title={pendingPreview.kind === 'move' ? 'Review moved model' : 'Review removed model'}
+      title={pendingPreview.kind === 'move' ? 'Review moved model' : pendingPreview.kind === 'fix' ? 'Review GPU device fix' : 'Review removed model'}
       notes={pendingPreview.preview.notes ?? []}
       warnings={pendingPreview.preview.warnings ?? []}
       busy={savingPreview}
@@ -806,6 +828,8 @@
   .card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .meta { display: flex; flex-wrap: wrap; gap: 4px 10px; }
   .note { font-size: 12px; color: var(--warn); }
+  .device-warning { border: 1px solid var(--warn); border-radius: 6px; padding: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--warn); font-size: 12px; }
+  .device-warning p { margin: 0; overflow-wrap: anywhere; }
   .state { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
   .state.ready { color: var(--ok); border-color: var(--ok); }
   .state.starting, .state.stopping { color: var(--warn); border-color: var(--warn); }

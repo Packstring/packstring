@@ -14,20 +14,30 @@ import (
 
 // Model is one model as the lanes view shows it.
 type Model struct {
-	ID                 string    `json:"id"`
-	Name               string    `json:"name"`
-	Cmd                Cmd       `json:"cmd"`
-	Backend            string    `json:"backend"` // e.g. "Vulkan", "CUDA"; "" if unknown
-	GPUs               []int     `json:"gpus"`    // gpu.GPU.Index per device, in --device order, unique
-	State              string    `json:"state"`   // llama-swap state: "" (stopped), starting, ready, stopping...
-	FileMiB            int       `json:"fileMiB"` // .gguf size on disk (all shards); 0 if unknown
-	Notes              []string  `json:"notes"`   // why it's unpinned, or mapping doubts
-	Line               int       `json:"line"`
-	LoadStage          string    `json:"loadStage"`
-	LoadStageStartedAt time.Time `json:"loadStageStartedAt"`
-	LoadStartedAt      time.Time `json:"loadStartedAt"`
-	EstimatedMiB       int       `json:"estimatedMiB"`
-	MeasuredMiB        int       `json:"measuredMiB"`
+	ID                 string          `json:"id"`
+	Name               string          `json:"name"`
+	Cmd                Cmd             `json:"cmd"`
+	Backend            string          `json:"backend"` // e.g. "Vulkan", "CUDA"; "" if unknown
+	GPUs               []int           `json:"gpus"`    // gpu.GPU.Index per device, in --device order, unique
+	State              string          `json:"state"`   // llama-swap state: "" (stopped), starting, ready, stopping...
+	FileMiB            int             `json:"fileMiB"` // .gguf size on disk (all shards); 0 if unknown
+	Notes              []string        `json:"notes"`   // why it's unpinned, or mapping doubts
+	DeviceWarnings     []DeviceWarning `json:"deviceWarnings"`
+	Line               int             `json:"line"`
+	LoadStage          string          `json:"loadStage"`
+	LoadStageStartedAt time.Time       `json:"loadStageStartedAt"`
+	LoadStartedAt      time.Time       `json:"loadStartedAt"`
+	EstimatedMiB       int             `json:"estimatedMiB"`
+	MeasuredMiB        int             `json:"measuredMiB"`
+}
+
+// DeviceWarning is shown when a remembered --device name now selects another
+// physical GPU. Fixing it is deliberately a separate config preview action.
+type DeviceWarning struct {
+	Device       string `json:"device"`
+	CurrentName  string `json:"currentName"`
+	ExpectedName string `json:"expectedName"`
+	Message      string `json:"message"`
 }
 
 // Lane is one GPU and the models pinned to it.
@@ -61,8 +71,9 @@ type Input struct {
 	DeviceErrors map[string]string
 	Running      map[string]string // model id -> llama-swap state
 	FileMiB      func(path string) int
-	Others       map[int][]Other // gpu index -> other apps' VRAM (see Others)
-	Pools        map[string]int   // pool name -> MiB; missing pools use the default
+	Others       map[int][]Other                    // gpu index -> other apps' VRAM (see Others)
+	Pools        map[string]int                     // pool name -> MiB; missing pools use the default
+	Remembered   map[string]map[string]gpu.Identity // model ID -> device -> adapter
 }
 
 // Build sorts the models into lanes.
@@ -115,6 +126,13 @@ func Build(in Input) View {
 			m.Notes = append(m.Notes, "couldn't list devices: "+in.DeviceErrors[cmd.Binary])
 		default:
 			resolve(&m, in.Devices[cmd.Binary])
+		}
+		for _, mismatch := range devices.Compare(in.GPUs, in.Devices[cmd.Binary], in.Remembered[s.ID]) {
+			m.DeviceWarnings = append(m.DeviceWarnings, DeviceWarning{
+				Device: mismatch.Device, CurrentName: mismatch.Current.Name,
+				ExpectedName: mismatch.Expected.Name,
+				Message:      mismatch.Device + " is now the " + mismatch.Current.Name + "; this model was placed on the " + mismatch.Expected.Name,
+			})
 		}
 
 		switch {

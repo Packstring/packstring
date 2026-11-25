@@ -107,3 +107,15 @@ func TestRewriteAddsMissingSettingsAndHandlesEquals(t *testing.T) {
 		t.Errorf("clear rewrite = %q (%v)", got, err)
 	}
 }
+
+func TestRewriteDevicesPreservesSplitFlags(t *testing.T) {
+	raw := "llama-server --model m.gguf --device Vulkan2,Vulkan0 -sm layer -ts 60,40"
+	got, err := RewriteDevices(raw, []string{"Vulkan1", "Vulkan0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "llama-server --model m.gguf --device Vulkan1,Vulkan0 -sm layer -ts 60,40"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

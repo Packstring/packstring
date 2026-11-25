@@ -43,6 +43,50 @@ type Mapped struct {
 	Sure bool `json:"sure"`
 }
 
+// Mismatch is a saved placement whose device name now resolves to another
+// physical adapter.
+type Mismatch struct {
+	Device   string
+	Current  gpu.GPU
+	Expected gpu.Identity
+}
+
+// Compare checks saved device identities against the current --list-devices
+// mapping. It is pure so reorder regressions can be tested with captured lists.
+func Compare(gpus []gpu.GPU, mapped []Mapped, remembered map[string]gpu.Identity) []Mismatch {
+	byIndex := make(map[int]gpu.GPU, len(gpus))
+	for _, g := range gpus {
+		byIndex[g.Index] = g
+	}
+	var out []Mismatch
+	for _, d := range mapped {
+		expected, ok := remembered[d.Name]
+		if !ok || d.GPU < 0 {
+			continue
+		}
+		current, ok := byIndex[d.GPU]
+		if !ok || gpu.SameIdentity(gpu.IdentityOf(current), expected) {
+			continue
+		}
+		out = append(out, Mismatch{Device: d.Name, Current: current, Expected: expected})
+	}
+	return out
+}
+
+// DeviceForIdentity returns the current llama.cpp name for a saved adapter.
+func DeviceForIdentity(gpus []gpu.GPU, mapped []Mapped, expected gpu.Identity) (string, bool) {
+	byIndex := make(map[int]gpu.GPU, len(gpus))
+	for _, g := range gpus {
+		byIndex[g.Index] = g
+	}
+	for _, d := range mapped {
+		if g, ok := byIndex[d.GPU]; ok && gpu.SameIdentity(gpu.IdentityOf(g), expected) {
+			return d.Name, true
+		}
+	}
+	return "", false
+}
+
 // "  Vulkan0: AMD Radeon RX 7900 XTX (24560 MiB, 23748 MiB free)"
 var lineRE = regexp.MustCompile(`^\s+([A-Za-z][A-Za-z_-]*?)(\d+):\s+(.*?)\s+\((\d+) MiB, (\d+) MiB free\)\s*$`)
 
@@ -184,17 +228,40 @@ type cacheEntry struct {
 	size int64
 	ds   []Device
 	err  error
+	at   time.Time // when the binary was asked
 }
 
-// List returns the devices binary reports, from cache when possible.
+// List returns the devices binary reports, from cache when possible (until
+// the binary changes).
 func (c *Cache) List(ctx context.Context, binary string, env []string) ([]Device, error) {
+	return c.list(ctx, binary, env, -1)
+}
+
+// ListFresh is List, but asks the binary again once the cached answer is
+// older than maxAge: Windows can reorder adapters while the app runs (#99).
+// --list-devices takes 0.3-0.9 s per build (ROCm the slowest), so the lanes
+// view, refreshed every 2 s, uses a maxAge of a minute rather than asking
+// every time.
+func (c *Cache) ListFresh(ctx context.Context, binary string, env []string, maxAge time.Duration) ([]Device, error) {
+	return c.list(ctx, binary, env, maxAge)
+}
+
+// Refresh always asks the binary again, for user actions (Fix, a new
+// placement) that must see the current order.
+func (c *Cache) Refresh(ctx context.Context, binary string, env []string) ([]Device, error) {
+	return c.list(ctx, binary, env, 0)
+}
+
+// list: maxAge < 0 never expires, 0 always asks.
+func (c *Cache) list(ctx context.Context, binary string, env []string, maxAge time.Duration) ([]Device, error) {
 	st, err := os.Stat(binary)
 	if err != nil {
 		return nil, err
 	}
 	key := binary + "\x00" + strings.Join(env, "\x00")
 	c.mu.Lock()
-	if e, ok := c.entries[key]; ok && e.mod.Equal(st.ModTime()) && e.size == st.Size() {
+	if e, ok := c.entries[key]; ok && e.mod.Equal(st.ModTime()) && e.size == st.Size() &&
+		(maxAge < 0 || (maxAge > 0 && time.Since(e.at) < maxAge)) {
 		c.mu.Unlock()
 		return e.ds, e.err
 	}
@@ -205,7 +272,7 @@ func (c *Cache) List(ctx context.Context, binary string, env []string) ([]Device
 	if c.entries == nil {
 		c.entries = map[string]cacheEntry{}
 	}
-	c.entries[key] = cacheEntry{st.ModTime(), st.Size(), ds, err}
+	c.entries[key] = cacheEntry{st.ModTime(), st.Size(), ds, err, time.Now()}
 	c.mu.Unlock()
 	return ds, err
 }

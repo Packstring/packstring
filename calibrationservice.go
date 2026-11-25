@@ -41,6 +41,37 @@ func calibrationKey(m configstore.ModelSummary, global map[string]string) (calib
 		Split: split, Ctx: c.Ctx, KVK: kvk, KVV: kvv, FlashAttn: c.FlashAttn != "off", CPUMoE: c.CPUMoE}, true
 }
 
+func (s *LanesService) stableCalibrationKey(m configstore.ModelSummary, global map[string]string) (calibration.Key, bool) {
+	key, ok := calibrationKey(m, global)
+	if !ok {
+		return key, false
+	}
+	gpus := s.gpuInfo()
+	ds, err := s.devs.List(context.Background(), key.Build, library.ExpandEnv(m.Env))
+	if err != nil {
+		return key, true
+	}
+	byIndex := map[int]gpu.GPU{}
+	for _, g := range gpus {
+		byIndex[g.Index] = g
+	}
+	ids := make([]gpu.Identity, len(key.Devices))
+	for i, name := range key.Devices {
+		for _, d := range devices.Match(gpus, ds) {
+			if d.Name == name {
+				if g, found := byIndex[d.GPU]; found {
+					ids[i] = gpu.IdentityOf(g)
+				}
+			}
+		}
+		if ids[i].Name == "" {
+			return key, true
+		}
+	}
+	key.DeviceIdentities = ids
+	return key, true
+}
+
 func effectiveKV(k, v string) (string, string) {
 	if k == "" {
 		k = "f16"
@@ -77,7 +108,7 @@ func (s *LanesService) addCalibration(v *lanes.View, models []configstore.ModelS
 	records := s.cal.Records()
 	byID := map[string]calibration.Key{}
 	for _, m := range models {
-		if key, ok := calibrationKey(m, global); ok {
+		if key, ok := s.stableCalibrationKey(m, global); ok {
 			byID[m.ID] = key
 		}
 	}
@@ -161,7 +192,7 @@ func (s *LanesService) calibrateWhenReady(id string, readyAt time.Time) {
 		s.calibrationSkip(id, "model is no longer in config.yaml")
 		return
 	}
-	key, ok := calibrationKey(target, global)
+	key, ok := s.stableCalibrationKey(target, global)
 	if !ok {
 		s.calibrationSkip(id, "command is not a fully specified llama-server placement")
 		return
@@ -192,7 +223,7 @@ func (s *LanesService) calibrateWhenReady(id string, readyAt time.Time) {
 		if running[m.ID] != "ready" {
 			continue
 		}
-		mc, ok := calibrationKey(m, global)
+		mc, ok := s.stableCalibrationKey(m, global)
 		if !ok {
 			continue
 		}
@@ -229,6 +260,18 @@ func (s *LanesService) calibrateWhenReady(id string, readyAt time.Time) {
 		return
 	}
 	mapped := devices.Match(gpus, ds)
+	if len(key.DeviceIdentities) == 0 {
+		key.DeviceIdentities = make([]gpu.Identity, len(key.Devices))
+		for i, name := range key.Devices {
+			for _, d := range mapped {
+				if d.Name == name {
+					if g, found := gpuByIndex(gpus, d.GPU); found {
+						key.DeviceIdentities[i] = gpu.IdentityOf(g)
+					}
+				}
+			}
+		}
+	}
 	byDevice := map[string]devices.Mapped{}
 	for _, d := range mapped {
 		byDevice[d.Name] = d
@@ -292,7 +335,7 @@ func (s *LanesService) calibrateWhenReady(id string, readyAt time.Time) {
 		s.calibrationSkip(id, "model stopped before the sample could be saved")
 		return
 	}
-	rec := calibration.Record{Model: key.Model, Build: key.Build, Version: library.VersionOf(key.Build), Backend: key.Backend, Devices: key.Devices,
+	rec := calibration.Record{Model: key.Model, Build: key.Build, Version: library.VersionOf(key.Build), Backend: key.Backend, Devices: key.Devices, DeviceIdentities: key.DeviceIdentities,
 		Split: key.Split, Ctx: key.Ctx, KVK: key.KVK, KVV: key.KVV, FlashAttn: key.FlashAttn, CPUMoE: key.CPUMoE,
 		EstimatedMiB: est.PerGPUMiB, MeasuredMiB: measured, At: time.Now().UTC()}
 	if err := s.cal.Record(rec); err != nil {

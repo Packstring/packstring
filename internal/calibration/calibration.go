@@ -14,44 +14,48 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/packstring/packstring/internal/gpu"
 )
 
 const MaxRecords = 200
 
 // Record is one unambiguous llama-server load measurement.
 type Record struct {
-	Model        string    `json:"model"`
-	Build        string    `json:"build"`
-	Version      string    `json:"version,omitempty"`
-	Backend      string    `json:"backend"`
-	Devices      []string  `json:"devices"`
-	Split        []int     `json:"split,omitempty"`
-	Ctx          int       `json:"ctx"`
-	KVK          string    `json:"kvK"`
-	KVV          string    `json:"kvV"`
-	FlashAttn    bool      `json:"flashAttn"`
-	CPUMoE       int       `json:"cpuMoe,omitempty"`
-	EstimatedMiB []int     `json:"estimatedMiB"`
-	MeasuredMiB  []int     `json:"measuredMiB"`
-	At           time.Time `json:"at"`
+	Model            string         `json:"model"`
+	Build            string         `json:"build"`
+	Version          string         `json:"version,omitempty"`
+	Backend          string         `json:"backend"`
+	Devices          []string       `json:"devices"`
+	DeviceIdentities []gpu.Identity `json:"deviceIdentities,omitempty"`
+	Split            []int          `json:"split,omitempty"`
+	Ctx              int            `json:"ctx"`
+	KVK              string         `json:"kvK"`
+	KVV              string         `json:"kvV"`
+	FlashAttn        bool           `json:"flashAttn"`
+	CPUMoE           int            `json:"cpuMoe,omitempty"`
+	EstimatedMiB     []int          `json:"estimatedMiB"`
+	MeasuredMiB      []int          `json:"measuredMiB"`
+	At               time.Time      `json:"at"`
 }
 
 // Key identifies the command-line settings that affect an estimate.
 type Key struct {
-	Model     string
-	Build     string
-	Backend   string
-	Devices   []string
-	Split     []int
-	Ctx       int
-	KVK       string
-	KVV       string
-	FlashAttn bool
-	CPUMoE    int
+	Model            string
+	Build            string
+	Backend          string
+	Devices          []string
+	DeviceIdentities []gpu.Identity
+	Split            []int
+	Ctx              int
+	KVK              string
+	KVV              string
+	FlashAttn        bool
+	CPUMoE           int
 }
 
 func (r Record) Key() Key {
-	return Key{Model: r.Model, Build: r.Build, Backend: r.Backend, Devices: r.Devices,
+	return Key{Model: r.Model, Build: r.Build, Backend: r.Backend, Devices: r.Devices, DeviceIdentities: r.DeviceIdentities,
 		Split: r.Split, Ctx: r.Ctx, KVK: r.KVK, KVV: r.KVV, FlashAttn: r.FlashAttn, CPUMoE: r.CPUMoE}
 }
 
@@ -61,7 +65,7 @@ func Match(records []Record, key Key) (Record, bool) {
 	found := false
 	for _, r := range records {
 		if r.Model != key.Model || r.Build != key.Build || !strings.EqualFold(r.Backend, key.Backend) ||
-			!slices.Equal(r.Devices, key.Devices) || !slices.Equal(r.Split, key.Split) || r.Ctx != key.Ctx ||
+			!slices.Equal(r.Devices, key.Devices) || !sameIdentities(r.DeviceIdentities, key.DeviceIdentities) || !slices.Equal(r.Split, key.Split) || r.Ctx != key.Ctx ||
 			r.KVK != key.KVK || r.KVV != key.KVV || r.FlashAttn != key.FlashAttn || r.CPUMoE != key.CPUMoE {
 			continue
 		}
@@ -70,6 +74,23 @@ func Match(records []Record, key Key) (Record, bool) {
 		}
 	}
 	return out, found
+}
+
+func sameIdentities(a, b []gpu.Identity) bool {
+	if len(a) == 0 || len(b) == 0 {
+		// Legacy records remain readable, but are only reusable when the caller
+		// has no stable identity to compare.
+		return len(a) == 0 && len(b) == 0
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !gpu.SameIdentity(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // Prune returns records in time order, keeping the most recent samples.

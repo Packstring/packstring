@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+
+	"github.com/packstring/packstring/internal/gpu"
 )
 
 // Concurrent changes to different settings must all survive. With the old
@@ -64,6 +66,23 @@ func TestBenchmarkSelectionSettingPersists(t *testing.T) {
 	}
 	if again.get().UseBenchmarkSelection {
 		t.Fatal("disabled benchmark selection was not persisted")
+	}
+}
+
+func TestDeviceIdentitiesPersistByModelAndDeviceName(t *testing.T) {
+	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json"), s: defaultSettings()}
+	want := gpu.Identity{Name: "NVIDIA GeForce RTX 4070 Ti SUPER", UUID: "GPU-4070"}
+	if _, err := st.update(func(s *Settings) {
+		s.DeviceIdentities = map[string]map[string]gpu.Identity{"chat": {"Vulkan2": want}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	again := &settingsStore{path: st.path}
+	if err := again.load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := again.get().DeviceIdentities["chat"]["Vulkan2"]; got != want {
+		t.Fatalf("identity = %+v, want %+v", got, want)
 	}
 }
 
