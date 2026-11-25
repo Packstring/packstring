@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { GPUService, LanesService, ModelsService, ProfilesService } from '../bindings/github.com/packstring/packstring';
   import type { LanesView } from '../bindings/github.com/packstring/packstring/models';
-  import type { Profile, ProfilePreview, ProfileSwitchResult } from '../bindings/github.com/packstring/packstring/models';
+  import type { Profile, ProfilePreview, ProfileScheduleEntry, ProfileScheduleStatus, ProfileSwitchResult } from '../bindings/github.com/packstring/packstring/models';
   import type { Model } from '../bindings/github.com/packstring/packstring/internal/lanes/models';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import type { ConfigPreview } from '../bindings/github.com/packstring/packstring/models';
@@ -39,9 +39,11 @@
     refresh();
     refreshProfiles();
     const refreshTimer = setInterval(refresh, 2000);
+    const scheduleTimer = setInterval(refreshProfiles, 10000);
     const clockTimer = setInterval(() => (now = Date.now()), 1000);
     return () => {
       clearInterval(refreshTimer);
+      clearInterval(scheduleTimer);
       clearInterval(clockTimer);
     };
   });
@@ -78,14 +80,89 @@
   let editingProfile = $state<Record<string, string[]>>({});
   let pendingProfile = $state<ProfilePreview | null>(null);
   let confirmBusy = $state(false);
+  let schedules = $state<ProfileScheduleEntry[]>([]);
+  let scheduleStatus = $state<ProfileScheduleStatus>({ activeProfile: '', nextProfile: '', nextChange: '', lastResult: '' });
+  let scheduleProfile = $state('');
+  let scheduleTime = $state('07:00');
+  let scheduleDays = $state<number[]>([1, 2, 3, 4, 5]);
+  let scheduleEnabled = $state(true);
+  let editingSchedule = $state(-1);
+
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
   async function refreshProfiles() {
     try {
-      profiles = (await ProfilesService.List()) ?? [];
+      const [saved, savedSchedules, status] = await Promise.all([ProfilesService.List(), ProfilesService.Schedules(), ProfilesService.ScheduleStatus()]);
+      profiles = saved ?? [];
+      schedules = savedSchedules ?? [];
+      scheduleStatus = status ?? { activeProfile: '', nextProfile: '', nextChange: '', lastResult: '' };
+      if (profiles.length && !profiles.some((p) => p.name === scheduleProfile)) scheduleProfile = profiles[0].name;
       profileError = '';
     } catch (e) {
       profileError = String(e);
     }
+  }
+
+  function toggleScheduleDay(day: number, checked: boolean) {
+    const days = scheduleDays.filter((x) => x !== day);
+    if (checked) days.push(day);
+    scheduleDays = days.sort((a, b) => a - b);
+  }
+
+  function editSchedule(index: number) {
+    const entry = schedules[index];
+    if (!entry) return;
+    scheduleProfile = entry.profileName;
+    scheduleTime = entry.startTime;
+    scheduleDays = [...(entry.days ?? [])];
+    scheduleEnabled = entry.enabled;
+    editingSchedule = index;
+  }
+
+  function cancelScheduleEdit() {
+    editingSchedule = -1;
+    scheduleDays = [1, 2, 3, 4, 5];
+    scheduleEnabled = true;
+  }
+
+  async function saveSchedule() {
+    if (!scheduleProfile || scheduleDays.length === 0) {
+      profileError = 'Choose a profile and at least one weekday.';
+      return;
+    }
+    profileBusy = true;
+    profileError = '';
+    try {
+      await ProfilesService.SaveSchedule(editingSchedule, { profileName: scheduleProfile, days: scheduleDays, startTime: scheduleTime, enabled: scheduleEnabled });
+      profileMessage = editingSchedule < 0 ? 'Schedule added.' : 'Schedule updated.';
+      cancelScheduleEdit();
+      await refreshProfiles();
+    } catch (e) {
+      profileError = String(e);
+    } finally {
+      profileBusy = false;
+    }
+  }
+
+  async function deleteSchedule(index: number) {
+    profileBusy = true;
+    profileError = '';
+    try {
+      await ProfilesService.DeleteSchedule(index);
+      if (editingSchedule === index) cancelScheduleEdit();
+      else if (editingSchedule > index) editingSchedule -= 1;
+      profileMessage = 'Schedule removed.';
+      await refreshProfiles();
+    } catch (e) {
+      profileError = String(e);
+    } finally {
+      profileBusy = false;
+    }
+  }
+
+  function scheduleTimeLabel(value: string) {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
   }
 
   async function createProfile() {
@@ -333,6 +410,46 @@
     <input bind:value={profileNote} placeholder="Optional note" aria-label="Profile note" />
     <button class="primary" disabled={profileBusy} onclick={createProfile}>Create from loaded</button>
   </div>
+  {#if profiles.length}
+    <div class="schedule-box">
+      <div class="row between">
+        <div>
+          <h3>Schedule</h3>
+          <p class="muted small">A profile stays active until the next scheduled time, including overnight.</p>
+        </div>
+        {#if scheduleStatus.nextChange}
+          <span class="muted small">Next: {scheduleStatus.nextProfile} at {scheduleTimeLabel(scheduleStatus.nextChange)}</span>
+        {/if}
+      </div>
+      {#if scheduleStatus.lastResult}<p class="ok small">{scheduleStatus.lastResult}</p>{/if}
+      <div class="schedule-editor">
+        <select bind:value={scheduleProfile} aria-label="Scheduled profile">
+          {#each profiles as p (p.name)}<option value={p.name}>{p.name}</option>{/each}
+        </select>
+        <input type="time" bind:value={scheduleTime} aria-label="Schedule start time" />
+        <div class="schedule-days" aria-label="Schedule weekdays">
+          {#each dayNames as day, i}
+            <label class="small"><input type="checkbox" checked={scheduleDays.includes(i)} onchange={(e) => toggleScheduleDay(i, e.currentTarget.checked)} /> {day}</label>
+          {/each}
+        </div>
+        <label class="small"><input type="checkbox" bind:checked={scheduleEnabled} /> Enabled</label>
+        <button class="primary" disabled={profileBusy} onclick={saveSchedule}>{editingSchedule < 0 ? 'Add schedule' : 'Save schedule'}</button>
+        {#if editingSchedule >= 0}<button disabled={profileBusy} onclick={cancelScheduleEdit}>Cancel edit</button>{/if}
+      </div>
+      {#if schedules.length}
+        <div class="schedules">
+          {#each schedules as entry, i (i)}
+            <div class="schedule-row">
+              <span class:muted={!entry.enabled}><strong>{entry.profileName}</strong> · {(entry.days ?? []).map((d) => dayNames[d]).join(', ')} · {entry.startTime}{entry.enabled ? '' : ' · disabled'}</span>
+              <div class="row"><button disabled={profileBusy} onclick={() => editSchedule(i)}>Edit</button><button class="remove" disabled={profileBusy} onclick={() => deleteSchedule(i)}>Remove</button></div>
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <p class="muted small">No schedule entries yet.</p>
+      {/if}
+    </div>
+  {/if}
   {#if profiles.length}
     <div class="profiles">
       {#each profiles as p (p.name)}
@@ -709,6 +826,14 @@
   .profile-models { display: grid; gap: 4px; max-height: 150px; overflow: auto; }
   .profile-models label { overflow-wrap: anywhere; }
   .save-profile { justify-self: start; }
+  .schedule-box { border-top: 1px solid var(--border); padding-top: 12px; display: grid; gap: 8px; }
+  .schedule-editor { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .schedule-editor select, .schedule-editor input[type="time"] { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+  .schedule-days { display: flex; gap: 6px; flex-wrap: wrap; }
+  .schedule-days label { white-space: nowrap; }
+  .schedules { display: grid; gap: 5px; }
+  .schedule-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+  .schedule-row > span { min-width: 0; overflow-wrap: anywhere; }
   .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 70; padding: 16px; }
   .dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; max-width: 680px; width: 100%; display: grid; gap: 12px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.25); }
   .dialog h2 { margin: 0; font-size: 16px; }

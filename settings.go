@@ -46,7 +46,8 @@ type Settings struct {
 
 	// Profiles are Packstring's named sets of models to load together. They do
 	// not replace llama-swap groups, which control what stays resident there.
-	Profiles []Profile `json:"profiles"`
+	Profiles  []Profile              `json:"profiles"`
+	Schedules []ProfileScheduleEntry `json:"schedules"`
 
 	// Explore remembers the last search filters so returning to the tab is quick.
 	ExploreTask    string `json:"exploreTask"`
