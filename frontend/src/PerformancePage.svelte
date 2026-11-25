@@ -91,6 +91,24 @@
           {/if}
         </div>
 
+        {#if model.live?.length}
+          {#each model.live as now (now.slot + ':' + now.task)}
+            <div class="now">
+              <span class="dot" aria-hidden="true"></span>
+              <strong>Generating{model.totalSlots > 1 ? ` (slot ${now.slot})` : ''}</strong>
+              <span><b>{number(now.tokensPerSecond)}</b> tok/s now</span>
+              <span class="muted">{number(now.averageTokensPerSecond)} avg</span>
+              <span class="muted">{now.generated.toLocaleString()} tokens so far</span>
+            </div>
+          {/each}
+        {:else if model.slotsKnown && model.busySlots > 0}
+          <div class="now">
+            <span class="dot" aria-hidden="true"></span>
+            <strong>Working</strong>
+            <span class="muted">reading the prompt or just started; speed shows after a few seconds of generating</span>
+          </div>
+        {/if}
+
         {#if model.lastRequest}
           <div class="last">
             <strong>Last request</strong>
@@ -173,6 +191,11 @@
   .tag { color: var(--accent); border: 1px solid currentColor; border-radius: 999px; padding: 2px 8px; font-size: 11px; white-space: nowrap; }
   .last { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; }
   .last strong { width: 100%; }
+  .now { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 7px; font-variant-numeric: tabular-nums; }
+  .now b { font-size: 16px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); align-self: center; animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.3; } }
+  @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
   .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .chart { border: 1px solid var(--border); border-radius: 7px; padding: 8px; }
   svg { display: block; width: 100%; height: 42px; margin-top: 5px; }

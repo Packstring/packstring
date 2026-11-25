@@ -55,3 +55,42 @@ func TestParserJoinsRequest(t *testing.T) {
 		t.Fatalf("joined record = %+v, %v", got, ok)
 	}
 }
+
+func TestParseProgress(t *testing.T) {
+	at := time.Date(2026, 11, 25, 8, 38, 41, 0, time.UTC)
+	// Real line from this machine's log (Inkling-2-Mini on ROCm, 2026-11-25).
+	line := "4.18.552.207 I slot print_timing: id  0 | task 571 | n_gen =   2653, tg =  44.00 t/s, tg_3s =  44.11 t/s"
+	got, ok := ParseProgress(line, "m", at)
+	if !ok || got.Slot != 0 || got.Task != 571 || got.Generated != 2653 || got.AverageTokensPerSecond != 44.00 || got.TokensPerSecond != 44.11 || !got.SeenAt.Equal(at) {
+		t.Fatalf("ParseProgress = %+v, %v", got, ok)
+	}
+	if _, ok := ParseLine(line, "m", at); ok {
+		t.Fatal("a progress line parsed as a completed timing line")
+	}
+	if _, ok := ParseProgress("0.06.597.249 I slot print_timing: id 0 | task 0 | eval time = 156.43 ms / 20 tokens", "m", at); ok {
+		t.Fatal("a completed timing line parsed as progress")
+	}
+}
+
+func TestParserLive(t *testing.T) {
+	at := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
+	p := NewParser()
+	p.Add("m", "slot print_timing: id 0 | task 9 | n_gen = 100, tg = 40.00 t/s, tg_3s = 41.00 t/s", at)
+	p.Add("m", "slot print_timing: id 0 | task 9 | n_gen = 230, tg = 42.00 t/s, tg_3s = 43.50 t/s", at.Add(3*time.Second))
+	live := p.Live(at.Add(4*time.Second), 6*time.Second)
+	if len(live) != 1 || live[0].Generated != 230 || live[0].TokensPerSecond != 43.5 {
+		t.Fatalf("live = %+v", live)
+	}
+	// Silent for too long (cancelled or crashed): ages out.
+	if live := p.Live(at.Add(10*time.Second), 6*time.Second); len(live) != 0 {
+		t.Fatalf("stale progress kept: %+v", live)
+	}
+	// Finishing removes it at once.
+	p.Add("m", "slot print_timing: id 0 | task 10 | n_gen = 5, tg = 40.00 t/s, tg_3s = 40.00 t/s", at)
+	if _, ok := p.Add("m", "slot print_timing: id 0 | task 10 | eval time = 125.00 ms / 5 tokens", at.Add(time.Second)); !ok {
+		t.Fatal("final line didn't complete the request")
+	}
+	if live := p.Live(at.Add(time.Second), 6*time.Second); len(live) != 0 {
+		t.Fatalf("finished request still live: %+v", live)
+	}
+}

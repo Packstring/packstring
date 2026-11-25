@@ -63,7 +63,22 @@ type PerfModel struct {
 	TotalSlots     int          `json:"totalSlots"`
 	SlotsKnown     bool         `json:"slotsKnown"`
 	Series         []PerfPoint  `json:"series"`
+	Live           []PerfLive   `json:"live"` // requests generating right now
 }
+
+// PerfLive is a request still generating, from llama-server's progress line
+// (printed about every 3 seconds).
+type PerfLive struct {
+	Slot                   int     `json:"slot"`
+	Task                   int     `json:"task"`
+	Generated              int     `json:"generated"`
+	TokensPerSecond        float64 `json:"tokensPerSecond"`        // last 3 seconds
+	AverageTokensPerSecond float64 `json:"averageTokensPerSecond"` // since it started generating
+}
+
+// perfLiveMaxAge drops progress that has stopped arriving (cancelled or
+// crashed requests): lines come every ~3 s and the page polls every 2 s.
+const perfLiveMaxAge = 7 * time.Second
 
 // PerfView is returned by the Performance page's polling call.
 type PerfView struct {
@@ -124,6 +139,12 @@ func (s *PerfService) Get() PerfView {
 	for id, rows := range s.records {
 		byID[id] = append([]perf.Record(nil), rows...)
 	}
+	liveByID := map[string][]PerfLive{}
+	for id, parser := range s.parsers {
+		for _, p := range parser.Live(now, perfLiveMaxAge) {
+			liveByID[id] = append(liveByID[id], PerfLive{Slot: p.Slot, Task: p.Task, Generated: p.Generated, TokensPerSecond: p.TokensPerSecond, AverageTokensPerSecond: p.AverageTokensPerSecond})
+		}
+	}
 	s.mu.Unlock()
 	if err != nil {
 		for id := range byID {
@@ -142,6 +163,8 @@ func (s *PerfService) Get() PerfView {
 		seen[model.ID] = true
 		rows := byID[model.ID]
 		item := PerfModel{ID: model.ID, Name: model.Name, BusySlots: -1, TotalSlots: -1, Series: series(rows, now)}
+		item.Live = liveByID[model.ID]
+		sort.Slice(item.Live, func(i, j int) bool { return item.Live[i].Slot < item.Live[j].Slot })
 		item.LastRequest = lastRequest(rows)
 		item.OneMinute = window(rows, now, time.Minute)
 		item.FifteenMinutes = window(rows, now, perfWindowSize)
