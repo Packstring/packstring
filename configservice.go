@@ -32,6 +32,7 @@ type SaveResult struct {
 	Saved    bool                  `json:"saved"`
 	Conflict bool                  `json:"conflict"` // file changed on disk since load; nothing written
 	Problems []configstore.Problem `json:"problems"` // blocking problems (nothing written) or warnings
+	BackupID string                `json:"backupId"` // automatic backup made by this save
 	View     ConfigView            `json:"view"`
 }
 
@@ -49,6 +50,10 @@ type ConfigService struct {
 	// editor, a queued "save when idle") can't both pass the check and have
 	// the second silently overwrite the first. The loser gets a conflict.
 	saveMu sync.Mutex
+
+	rejectMu     sync.Mutex
+	rejectCancel context.CancelFunc
+	rejectCtx    context.Context
 }
 
 func NewConfigService(sup *SupervisorService) *ConfigService { return &ConfigService{sup: sup} }
@@ -70,10 +75,17 @@ func (c *ConfigService) ServiceStartup(context.Context, application.ServiceOptio
 // ServiceShutdown stops the watcher.
 func (c *ConfigService) ServiceShutdown() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.cancel != nil {
 		c.cancel()
 	}
+	c.mu.Unlock()
+	c.rejectMu.Lock()
+	if c.rejectCancel != nil {
+		c.rejectCancel()
+		c.rejectCancel = nil
+		c.rejectCtx = nil
+	}
+	c.rejectMu.Unlock()
 	return nil
 }
 
@@ -262,7 +274,7 @@ func (c *ConfigService) Restore(id, baseHash string) (SaveResult, error) {
 }
 
 // save writes text without restoring models afterwards (callers that do
-// their own restore, like ModelsService.Add, use this).
+// their own restore, like the model save methods, use this).
 func (c *ConfigService) save(text, baseHash string, force bool) (SaveResult, error) {
 	c.saveMu.Lock()
 	defer c.saveMu.Unlock()
@@ -294,7 +306,12 @@ func (c *ConfigService) save(text, baseHash string, force bool) (SaveResult, err
 	if force {
 		baseHash = ""
 	}
-	d, err := st.Save(text, baseHash)
+	logSeq := int64(0)
+	savedAt := time.Now()
+	if oplog != nil {
+		logSeq = oplog.LastSeq()
+	}
+	d, backupID, err := st.SaveWithBackup(text, baseHash)
 	if errors.Is(err, configstore.ErrConflict) {
 		return SaveResult{Conflict: true, Problems: probs}, nil
 	}
@@ -302,7 +319,59 @@ func (c *ConfigService) save(text, baseHash string, force bool) (SaveResult, err
 		return SaveResult{}, err
 	}
 	// llama-swap runs with -watch-config, so it reloads on its own.
-	return SaveResult{Saved: true, Problems: probs, View: view(d)}, nil
+	res := SaveResult{Saved: true, Problems: probs, BackupID: backupID, View: view(d)}
+	if backupID != "" {
+		c.watchForConfigRejection(backupID, d.Hash, logSeq, savedAt)
+	}
+	return res, nil
+}
+
+// watchForConfigRejection watches the proxy stream briefly after a save.
+// llama-swap reports a rejected hot reload there, while supervisor status and
+// model diagnostics cannot distinguish it from an ordinary stop or crash.
+func (c *ConfigService) watchForConfigRejection(backupID, currentHash string, seq int64, savedAt time.Time) {
+	if oplog == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.rejectMu.Lock()
+	if c.rejectCancel != nil {
+		c.rejectCancel()
+	}
+	c.rejectCancel = cancel
+	c.rejectCtx = ctx
+	c.rejectMu.Unlock()
+	go func() {
+		ticker := time.NewTicker(configRejectionPoll)
+		defer ticker.Stop()
+		defer func() {
+			c.rejectMu.Lock()
+			if c.rejectCtx == ctx {
+				c.rejectCancel = nil
+				c.rejectCtx = nil
+			}
+			c.rejectMu.Unlock()
+		}()
+		for {
+			now := time.Now()
+			entries := oplog.Since(seq, logstore.Filter{Sources: []string{logstore.Proxy}})
+			if message, ok := detectConfigRejection(entries, savedAt, now); ok {
+				emitConfigRejected(ConfigRejection{BackupID: backupID, CurrentHash: currentHash, Error: message})
+				return
+			}
+			if configAccepted(entries, savedAt) {
+				return // llama-swap took the new config
+			}
+			if now.Sub(savedAt) >= configRejectionWindow {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 }
 
 // SchemaJSON returns the vendored llama-swap schema for the editor.

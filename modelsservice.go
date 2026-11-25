@@ -740,28 +740,40 @@ type AddResult struct {
 	Loading  bool                  `json:"loading"`
 }
 
-// Add writes the placement to config.yaml (llama-swap reloads it) and,
-// with load, starts the model once llama-swap has picked it up.
-func (m *ModelsService) Add(r PlaceRequest, load bool) AddResult {
+// PreviewAdd builds the config text without writing it.
+func (m *ModelsService) PreviewAdd(r PlaceRequest) (ConfigPreview, error) {
 	p := m.Plan(r)
 	if !p.CanAdd {
 		for _, is := range p.Issues {
 			if is.Level == "error" {
-				return AddResult{Error: is.Message}
+				return ConfigPreview{}, errors.New(is.Message)
 			}
 		}
-		return AddResult{Error: "can't add this placement"}
+		return ConfigPreview{}, errors.New("can't add this placement")
 	}
 	d, err := m.loadConfig()
 	if err != nil {
-		return AddResult{Error: err.Error()}
+		return ConfigPreview{}, err
 	}
-	text, err := configstore.AddModel(d.Text, p.newModel, p.pools)
+	preview, err := previewAddText(d.Text, d.Hash, p.newModel, p.pools)
 	if err != nil {
-		return AddResult{Error: err.Error()}
+		return ConfigPreview{}, err
 	}
+	var warnings []string
+	for _, issue := range p.Issues {
+		if issue.Level != "error" {
+			warnings = append(warnings, issue.Message)
+		}
+	}
+	preview.Warnings = warnings
+	return preview, nil
+}
+
+// SaveAdd writes a previously reviewed placement and, with load, starts the
+// model once llama-swap has picked it up.
+func (m *ModelsService) SaveAdd(p ConfigPreview, load bool) AddResult {
 	prev := m.lanes.RunningIDs()
-	res, err := m.cfg.save(text, d.Hash, false)
+	res, err := m.cfg.save(p.Text, p.BaseHash, false)
 	switch {
 	case err != nil:
 		return AddResult{Error: err.Error()}
@@ -771,7 +783,7 @@ func (m *ModelsService) Add(r PlaceRequest, load bool) AddResult {
 		return AddResult{Error: "llama-swap rejected the change", Problems: res.Problems}
 	}
 	out := AddResult{Saved: true, ID: p.ID, Problems: res.Problems}
-	logEvent(p.ID, logstore.Info, "Added %s to config.yaml: %s", p.ID, p.Cmd)
+	logEvent(p.ID, logstore.Info, "Added %s to config.yaml", p.ID)
 	// llama-swap reloads config.yaml and stops every model while doing so;
 	// bring back what was running, plus the new model if asked.
 	also := ""
