@@ -55,7 +55,7 @@
   <div class="row between">
     <div>
       <h2>Performance</h2>
-      <p class="muted small">Recent completed requests from llama-server timing lines. Refreshes every 2 seconds.</p>
+      <p class="muted small">Requests running now and finished in the last 15 minutes, from llama-server's timing lines. Refreshes every 2 seconds.</p>
     </div>
     <span class="muted small">15 minute window</span>
   </div>
@@ -112,19 +112,23 @@
             <span>{number(model.lastRequest.generationTokensPerSecond)} generation tok/s</span>
             <span>{milliseconds(model.lastRequest.promptProcessingMs)} prompt processing</span>
           </div>
-          <div class="charts">
-            <div class="chart">
-              <div class="row between small"><span>Generation speed</span><strong>{number(model.lastRequest.generationTokensPerSecond)} tok/s</strong></div>
-              <SpeedChart points={generationPoints(model)} {nowMs} label="Generation speed" />
-            </div>
-            <div class="chart">
-              <div class="row between small"><span>Prompt speed</span><strong>{number(model.lastRequest.promptTokensPerSecond)} tok/s</strong></div>
-              <SpeedChart points={promptPoints(model)} {nowMs} label="Prompt speed" />
-            </div>
-          </div>
+        {:else if model.live?.length}
+          <p class="muted empty-request">The first request is still running. Its full figures appear when it finishes.</p>
         {:else}
           <p class="muted empty-request">No completed requests yet. Numbers appear after the first request.</p>
         {/if}
+
+        <!-- Always shown, so the axes are there before the first request ends. -->
+        <div class="charts">
+          <div class="chart">
+            <div class="row between small"><span>Generation speed</span><strong>{number(model.lastRequest?.generationTokensPerSecond ?? 0)} tok/s</strong></div>
+            <SpeedChart points={generationPoints(model)} {nowMs} label="Generation speed" />
+          </div>
+          <div class="chart">
+            <div class="row between small"><span>Prompt speed</span><strong>{number(model.lastRequest?.promptTokensPerSecond ?? 0)} tok/s</strong></div>
+            <SpeedChart points={promptPoints(model)} {nowMs} label="Prompt speed" />
+          </div>
+        </div>
 
         <div class="windows">
           {#each [{ label: 'Last minute', value: model.oneMinute }, { label: 'Last 15 minutes', value: model.fifteenMinutes }] as period}
