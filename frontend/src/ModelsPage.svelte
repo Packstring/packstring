@@ -675,10 +675,16 @@
   async function useBenchmarkSplit(r: BenchRecord) {
     const id = selected?.inConfig?.[0];
     const split = splitNumbers(r.splitRatio || '');
-    if (!id || !split || !splitPlan?.gpus?.length) return;
+    // Without a split plan (One GPU mode), use the two discrete GPUs, so a
+    // saved split result can be applied from either mode.
+    const gpuIndexes = splitPlan?.gpus?.length ? splitPlan.gpus : gpus.filter((g) => !g.integrated).map((g) => g.index);
+    if (!id || !split || gpuIndexes.length !== 2) {
+      if (id && split) benchError = 'Applying a split needs exactly two GPUs.';
+      return;
+    }
     benchError = '';
     try {
-      splitPreview = await ModelsService.PreviewSplit(id, splitPlan.gpus, split, r.buildPath);
+      splitPreview = await ModelsService.PreviewSplit(id, gpuIndexes, split, r.buildPath);
       splitModelID = id;
     } catch (e) {
       benchError = errText(e);

@@ -237,6 +237,9 @@ func (m *ModelsService) PreviewSplit(id string, gpuIndexes, split []int, buildPa
 	if len(gpuIndexes) != 2 || len(split) != 2 || split[0] <= 0 || split[1] <= 0 || split[0]+split[1] != 100 {
 		return ConfigPreview{}, fmt.Errorf("split needs two GPUs and percentages adding up to 100")
 	}
+	if gpuIndexes[0] == gpuIndexes[1] {
+		return ConfigPreview{}, fmt.Errorf("split needs two different GPUs")
+	}
 	if strings.TrimSpace(buildPath) == "" {
 		return ConfigPreview{}, fmt.Errorf("build path is empty")
 	}
@@ -329,8 +332,11 @@ func (m *ModelsService) PreviewSplit(id string, gpuIndexes, split []int, buildPa
 		ctx = defaultCtx
 	}
 	est, err := estimator.Estimate(estimator.Request{Model: c.Model, MMProj: c.MMProj, Ctx: ctx, KVTypeK: c.KV, KVTypeV: c.KVV, FlashAttn: c.FlashAttn != "off", Split: split})
-	if err != nil || len(est.PerGPUMiB) != len(selected) {
-		return ConfigPreview{}, fmt.Errorf("couldn't size %s for the split: %v", id, err)
+	if err != nil {
+		return ConfigPreview{}, fmt.Errorf("couldn't size %s for the split: %w", id, err)
+	}
+	if len(est.PerGPUMiB) != len(selected) {
+		return ConfigPreview{}, fmt.Errorf("couldn't size %s for the split: expected %d GPU estimates, got %d", id, len(selected), len(est.PerGPUMiB))
 	}
 	correction := m.lanes.correction("Vulkan")
 	pools := map[string]int{}

@@ -71,13 +71,13 @@ type BenchSplitCandidate struct {
 
 // BenchSplitPlan describes the safe ratios for one Vulkan build.
 type BenchSplitPlan struct {
-	GPUs        []int                 `json:"gpus"`
-	GPUNames    []string              `json:"gpuNames"`
-	Devices     []string              `json:"devices"`
-	BuildPath   string                `json:"buildPath"`
-	BuildLabel  string                `json:"buildLabel"`
-	Correction  string                `json:"correction"`
-	Candidates  []BenchSplitCandidate `json:"candidates"`
+	GPUs       []int                 `json:"gpus"`
+	GPUNames   []string              `json:"gpuNames"`
+	Devices    []string              `json:"devices"`
+	BuildPath  string                `json:"buildPath"`
+	BuildLabel string                `json:"buildLabel"`
+	Correction string                `json:"correction"`
+	Candidates []BenchSplitCandidate `json:"candidates"`
 }
 
 func NewBenchService(models *ModelsService, lanes *LanesService) *BenchService {
@@ -205,11 +205,14 @@ func (s *BenchService) SplitPlan(modelPath, buildPath string) (BenchSplitPlan, e
 			plan.Candidates = append(plan.Candidates, candidate)
 			continue
 		}
+		if len(est.PerGPUMiB) != len(gs) {
+			// A missing estimate must not read as "needs 0 MiB" and pass the fit.
+			candidate.Reason = fmt.Sprintf("could not estimate VRAM for both GPUs (got %d estimates)", len(est.PerGPUMiB))
+			plan.Candidates = append(plan.Candidates, candidate)
+			continue
+		}
 		for i, g := range gs {
-			need := 0
-			if i < len(est.PerGPUMiB) {
-				need = calibration.ApplyMiB(est.PerGPUMiB[i], correction)
-			}
+			need := calibration.ApplyMiB(est.PerGPUMiB[i], correction)
 			freeMiB, ok := free[g.Index]
 			if !ok {
 				candidate.Reason = fmt.Sprintf("free VRAM for %s is unavailable", g.Name)
@@ -305,13 +308,7 @@ func (s *BenchService) splitTarget(buildPath string) (benchTarget, []gpu.GPU, []
 	}
 	devices := make([]string, 0, len(gs))
 	for _, g := range gs {
-		name := ""
-		for _, d := range view.Devices {
-			if d.GPU == g.Index {
-				name = d.Name
-				break
-			}
-		}
+		name := deviceOn(view.Devices, g.Index, "Vulkan")
 		if name == "" {
 			return benchTarget{}, nil, nil, fmt.Errorf("%s cannot use %s", view.Label, g.Name)
 		}
