@@ -11,6 +11,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/packstring/packstring/internal/configstore"
+	"github.com/packstring/packstring/internal/logstore"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -33,6 +34,7 @@ type SupervisorInfo struct {
 // SupervisorService runs llama-swap and exposes control to the UI and tray.
 type SupervisorService struct {
 	settings *settingsStore
+	lan      *LANService
 	onChange func(SupervisorInfo) // tray updates; set by main
 	saving   sync.Mutex           // one SaveSettings at a time
 
@@ -206,6 +208,9 @@ func (s *SupervisorService) GetSettings() Settings { return s.settings.get() }
 // have changed since. Calls are serialised, so two saves can't interleave
 // their stop, write and restart.
 func (s *SupervisorService) SaveSettings(set Settings) error {
+	if set.Listen != "" && listenOrDefault(set) != set.Listen {
+		return fmt.Errorf("llama-swap's listen address must be on this PC (127.0.0.1:port or localhost:port), not %q; use Share on my network for other devices", set.Listen)
+	}
 	s.saving.Lock()
 	defer s.saving.Unlock()
 	st := s.info().State
@@ -225,6 +230,13 @@ func (s *SupervisorService) SaveSettings(set Settings) error {
 	s.rebuild() // even if saving failed: the old supervisor is closed
 	if err != nil {
 		return err
+	}
+	// The LAN gateway forwards to llama-swap's address, which may have
+	// changed. Its own settings are saved by LANService.SaveSharing.
+	if s.lan != nil {
+		if err := s.lan.Apply(); err != nil {
+			logEvent("", logstore.Warn, "LAN sharing is not running: %v", err)
+		}
 	}
 	if wasRunning {
 		return s.Start()

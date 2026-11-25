@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -17,6 +18,13 @@ type Settings struct {
 	ConfigPath    string `json:"configPath"`    // empty = %APPDATA%\Packstring\config.yaml
 	Listen        string `json:"listen"`        // empty = 127.0.0.1:8080
 	AutoStart     bool   `json:"autoStart"`     // start llama-swap when the app opens
+
+	// LAN sharing keeps llama-swap loopback-only and exposes a small, keyed
+	// gateway on the selected address.
+	LANShare   bool         `json:"lanShare"`
+	LANAddress string       `json:"lanAddress"`
+	LANPort    int          `json:"lanPort"`
+	LANKeys    []LANKeyInfo `json:"lanKeys"`
 
 	// Model library: folders scanned for .gguf files and the user's own
 	// llama-server builds. LM Studio's download folder and builds are added
@@ -36,8 +44,15 @@ type Settings struct {
 	HideReadmeImages bool `json:"hideReadmeImages"`
 }
 
+// LANKeyInfo is metadata only. The key is encrypted outside settings.json.
+type LANKeyInfo struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Last4 string `json:"last4"`
+}
+
 func defaultSettings() Settings {
-	return Settings{AutoStart: true}
+	return Settings{AutoStart: true, LANPort: 8081}
 }
 
 type settingsStore struct {
@@ -150,5 +165,17 @@ func listenOrDefault(s Settings) string {
 	if s.Listen == "" {
 		return supervisor.DefaultListen
 	}
+	host, _, err := net.SplitHostPort(s.Listen)
+	if err != nil || !isLoopbackHost(host) {
+		return supervisor.DefaultListen
+	}
 	return s.Listen
+}
+
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

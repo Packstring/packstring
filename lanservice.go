@@ -1,0 +1,392 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"github.com/packstring/packstring/internal/firewall"
+	"github.com/packstring/packstring/internal/langateway"
+	"github.com/packstring/packstring/internal/logstore"
+	"github.com/packstring/packstring/internal/secret"
+)
+
+const lanKeysPurpose = "Packstring LAN API keys v1"
+
+type LANInterface struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+type LANKeyCreated struct {
+	Info LANKeyInfo `json:"info"`
+	Key  string     `json:"key"`
+}
+
+type LANStatus struct {
+	Running bool   `json:"running"`
+	URL     string `json:"url"`
+	Error   string `json:"error"`
+}
+
+type LANService struct {
+	settings *settingsStore
+	sup      *SupervisorService
+
+	mu      sync.Mutex
+	gateway *langateway.Gateway
+	keys    map[string]string
+	loadErr error
+	lastErr error // why the last start failed, if it did
+}
+
+func lanKeysFile() secret.File {
+	dir, err := appDataDir()
+	if err != nil {
+		dir = "."
+	}
+	return secret.File{Path: filepath.Join(dir, "lan-api-keys.bin"), Purpose: lanKeysPurpose}
+}
+
+func NewLANService(settings *settingsStore, sup *SupervisorService) *LANService {
+	keys, err := loadLANKeys()
+	if keys == nil {
+		keys = map[string]string{}
+	}
+	return &LANService{settings: settings, sup: sup, keys: keys, loadErr: err}
+}
+
+func loadLANKeys() (map[string]string, error) {
+	text, err := lanKeysFile().Load()
+	if errors.Is(err, secret.ErrNotSet) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	keys := map[string]string{}
+	if err := json.Unmarshal([]byte(text), &keys); err != nil {
+		return nil, fmt.Errorf("read LAN API keys: %w", err)
+	}
+	return keys, nil
+}
+
+func saveLANKeys(keys map[string]string) error {
+	b, err := json.Marshal(keys)
+	if err != nil {
+		return err
+	}
+	return lanKeysFile().Save(string(b))
+}
+
+// ServiceStartup starts the gateway only when sharing was explicitly enabled.
+func (s *LANService) ServiceStartup(context.Context, application.ServiceOptions) error {
+	if err := s.Apply(); err != nil {
+		logEvent("", logstore.Warn, "LAN sharing is not running: %v", err)
+	}
+	return nil
+}
+
+func (s *LANService) ServiceShutdown() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closeLocked()
+}
+
+func (s *LANService) closeLocked() error {
+	if s.gateway == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err := s.gateway.Close(ctx)
+	cancel()
+	s.gateway = nil
+	if err == nil {
+		logEvent("", logstore.Info, "LAN API gateway stopped")
+	}
+	return err
+}
+
+// Apply replaces the gateway configuration from the current settings.
+func (s *LANService) Apply() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.applyLocked()
+}
+
+// SaveSharing saves the LAN settings and restarts only the gateway;
+// llama-swap and its loaded models are left alone.
+func (s *LANService) SaveSharing(share bool, address string, port int) error {
+	if port == 0 {
+		port = 8081
+	}
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("invalid LAN port %d", port)
+	}
+	if share {
+		if err := validLANAddress(address); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.settings.update(func(cur *Settings) {
+		cur.LANShare, cur.LANAddress, cur.LANPort = share, address, port
+	}); err != nil {
+		return err
+	}
+	return s.applyLocked()
+}
+
+// applyLocked records why the gateway isn't running, for Status.
+func (s *LANService) applyLocked() error {
+	err := s.startLocked()
+	s.lastErr = err
+	return err
+}
+
+func (s *LANService) startLocked() error {
+	set := s.settings.get()
+	if err := s.closeLocked(); err != nil {
+		return err
+	}
+	if !set.LANShare {
+		return nil
+	}
+	if s.loadErr != nil {
+		return fmt.Errorf("read encrypted LAN API keys: %w", s.loadErr)
+	}
+	if len(s.keys) == 0 {
+		return errors.New("LAN sharing needs at least one API key")
+	}
+	if err := validLANAddress(set.LANAddress); err != nil {
+		return err
+	}
+	port := set.LANPort
+	if port == 0 {
+		port = 8081
+	}
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("invalid LAN port %d", port)
+	}
+	keys := make([]string, 0, len(s.keys))
+	for _, key := range s.keys {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	address := net.JoinHostPort(set.LANAddress, fmt.Sprintf("%d", port))
+	g, err := langateway.New(langateway.Config{
+		ListenAddress: address,
+		Upstream:      s.sup.info().URL,
+		Keys:          keys,
+		Log: func(entry langateway.RequestLog) {
+			logEvent("", logstore.Info, "LAN request %s %s %d in %s", entry.ClientIP, entry.Path, entry.Status, entry.Duration.Round(time.Millisecond))
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if err := g.Start(); err != nil {
+		return fmt.Errorf("start LAN gateway: %w", err)
+	}
+	s.gateway = g
+	logEvent("", logstore.Info, "LAN API gateway listening on %s", address)
+	return nil
+}
+
+func validLANAddress(address string) error {
+	if address == "" {
+		return errors.New("choose a network interface before enabling LAN sharing")
+	}
+	ip := net.ParseIP(address)
+	if ip == nil || ip.To4() == nil {
+		return fmt.Errorf("LAN address must be an IPv4 address: %q", address)
+	}
+	return nil
+}
+
+// Status is intentionally small; the actual key material never crosses into
+// the frontend.
+func (s *LANService) Status() LANStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	set := s.settings.get()
+	status := LANStatus{URL: clientLANURL(set)}
+	if s.loadErr != nil {
+		status.Error = "encrypted LAN API keys could not be read"
+	}
+	if s.gateway != nil {
+		status.Running = true
+	} else if set.LANShare && status.Error == "" {
+		status.Error = "LAN sharing is not running"
+		if s.lastErr != nil {
+			status.Error += ": " + s.lastErr.Error()
+		}
+	}
+	return status
+}
+
+func clientLANURL(set Settings) string {
+	port := set.LANPort
+	if port == 0 {
+		port = 8081
+	}
+	if set.LANAddress == "" {
+		return ""
+	}
+	return "http://" + net.JoinHostPort(set.LANAddress, fmt.Sprintf("%d", port)) + "/v1"
+}
+
+// Interfaces lists usable IPv4 addresses and adds an explicit all-interface
+// choice only after the safer per-interface choices.
+func (s *LANService) Interfaces() ([]LANInterface, error) {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var out []LANInterface
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 {
+			continue // a disconnected adapter would never get traffic
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ip, _, err := net.ParseCIDR(addr.String())
+			if err != nil || ip.To4() == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+				continue
+			}
+			out = append(out, LANInterface{Name: iface.Name, Address: ip.To4().String()})
+		}
+	}
+	out = append(out, LANInterface{Name: "All interfaces (explicit)", Address: "0.0.0.0"})
+	return out, nil
+}
+
+func (s *LANService) ListKeys() []LANKeyInfo {
+	set := s.settings.get()
+	return append([]LANKeyInfo(nil), set.LANKeys...)
+}
+
+func (s *LANService) GenerateKey(label string) (LANKeyCreated, error) {
+	label = strings.TrimSpace(label)
+	if label == "" {
+		label = "Unnamed key"
+	}
+	secretBytes := make([]byte, 32)
+	idBytes := make([]byte, 12)
+	if _, err := rand.Read(secretBytes); err != nil {
+		return LANKeyCreated{}, err
+	}
+	if _, err := rand.Read(idBytes); err != nil {
+		return LANKeyCreated{}, err
+	}
+	key := "ps-" + base64.RawURLEncoding.EncodeToString(secretBytes)
+	info := LANKeyInfo{ID: base64.RawURLEncoding.EncodeToString(idBytes), Label: label, Last4: key[len(key)-4:]}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return LANKeyCreated{}, s.loadErr
+	}
+	old := cloneKeys(s.keys)
+	s.keys[info.ID] = key
+	if err := saveLANKeys(s.keys); err != nil {
+		s.keys = old
+		return LANKeyCreated{}, err
+	}
+	if _, err := s.settings.update(func(set *Settings) { set.LANKeys = append(set.LANKeys, info) }); err != nil {
+		s.keys = old
+		_ = saveLANKeys(old)
+		return LANKeyCreated{}, err
+	}
+	if s.settings.get().LANShare {
+		if err := s.applyLocked(); err != nil {
+			logEvent("", logstore.Warn, "LAN API key saved, but the gateway is not running: %v", err)
+		}
+	}
+	return LANKeyCreated{Info: info, Key: key}, nil
+}
+
+func (s *LANService) RevokeKey(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.keys[id]; !ok {
+		return errors.New("LAN API key not found")
+	}
+	old := cloneKeys(s.keys)
+	delete(s.keys, id)
+	if err := saveLANKeys(s.keys); err != nil {
+		s.keys = old
+		return err
+	}
+	set, err := s.settings.update(func(set *Settings) {
+		filtered := make([]LANKeyInfo, 0, len(set.LANKeys))
+		for _, info := range set.LANKeys {
+			if info.ID != id {
+				filtered = append(filtered, info)
+			}
+		}
+		set.LANKeys = filtered
+	})
+	if err != nil {
+		s.keys = old
+		_ = saveLANKeys(old)
+		return err
+	}
+	if set.LANShare {
+		return s.applyLocked()
+	}
+	return nil
+}
+
+func cloneKeys(keys map[string]string) map[string]string {
+	copy := make(map[string]string, len(keys))
+	for id, key := range keys {
+		copy[id] = key
+	}
+	return copy
+}
+
+func (s *LANService) FirewallStatus() (bool, error) {
+	return firewall.Exists()
+}
+
+func (s *LANService) AddFirewallRule() error {
+	port := s.settings.get().LANPort
+	if port == 0 {
+		port = 8081
+	}
+	// netsh allows several rules with one name, so an existing rule is moved
+	// to the current port rather than duplicated.
+	op, verb := firewall.Add, "added"
+	if exists, err := firewall.Exists(); err == nil && exists {
+		op, verb = firewall.SetPort, "updated"
+	}
+	if err := op(port); err != nil {
+		return err
+	}
+	logEvent("", logstore.Info, "Firewall rule %q %s: TCP %d, private networks, local subnet only", firewall.RuleName, verb, port)
+	return nil
+}
+
+func (s *LANService) RemoveFirewallRule() error {
+	if err := firewall.Remove(); err != nil {
+		return err
+	}
+	logEvent("", logstore.Info, "Firewall rule %q removed", firewall.RuleName)
+	return nil
+}

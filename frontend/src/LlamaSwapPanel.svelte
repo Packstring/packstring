@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Events } from '@wailsio/runtime';
-  import { ExploreService, SupervisorService, UIService } from '../bindings/github.com/packstring/packstring';
-  import type { Settings, SupervisorInfo } from '../bindings/github.com/packstring/packstring/models';
+  import { ExploreService, LANService, SupervisorService, UIService } from '../bindings/github.com/packstring/packstring';
+  import type { LANInterface, LANKeyInfo, LANStatus, Settings, SupervisorInfo } from '../bindings/github.com/packstring/packstring/models';
   import { SupervisorStatus } from '../bindings/events';
 
   let info = $state<SupervisorInfo | null>(null);
@@ -12,6 +12,12 @@
   let showLogs = $state(false);
   let showSettings = $state(false);
   let settings = $state<Settings | null>(null);
+  let lanInterfaces = $state<LANInterface[]>([]);
+  let lanKeys = $state<LANKeyInfo[]>([]);
+  let lanStatus = $state<LANStatus | null>(null);
+  let firewallRule = $state<boolean | null>(null);
+  let lanError = $state('');
+  let generatedKey = $state('');
   let version = $state('dev');
 
   const swState = $derived(info?.state ?? 'stopped');
@@ -24,7 +30,10 @@
 
   onMount(() => {
     SupervisorService.Info().then((i) => (info = i));
-    SupervisorService.GetSettings().then((s) => (settings = s));
+    SupervisorService.GetSettings().then((s) => {
+      settings = s;
+      refreshLAN();
+    });
     UIService.Version().then((v) => (version = v));
     const off = Events.On(SupervisorStatus, (e) => (info = e.data));
     const t = setInterval(() => showLogs && refreshLogs(), 1500);
@@ -33,6 +42,20 @@
       clearInterval(t);
     };
   });
+
+  async function refreshLAN() {
+    try {
+      const [interfaces, keys, status] = await Promise.all([LANService.Interfaces(), LANService.ListKeys(), LANService.Status()]);
+      lanInterfaces = interfaces ?? [];
+      lanKeys = keys ?? [];
+      lanStatus = status;
+      if (settings) settings.lanKeys = lanKeys;
+      firewallRule = await LANService.FirewallStatus().catch(() => null);
+      lanError = '';
+    } catch (e) {
+      lanError = String(e);
+    }
+  }
 
   async function run(fn: () => Promise<unknown>) {
     busy = true;
@@ -50,7 +73,77 @@
   async function save() {
     if (!settings) return;
     await run(() => SupervisorService.SaveSettings(settings!));
-    if (!actionError) showSettings = false;
+    if (!actionError) {
+      await refreshLAN();
+      generatedKey = '';
+      showSettings = false;
+    }
+  }
+
+  let newKeyLabel = $state('');
+  let confirmRevoke = $state('');
+  let lanBusy = $state(false);
+
+  async function saveSharing() {
+    if (!settings) return;
+    lanBusy = true;
+    lanError = '';
+    try {
+      await LANService.SaveSharing(settings.lanShare, settings.lanAddress, Number(settings.lanPort) || 8081);
+    } catch (e) {
+      lanError = String(e);
+    } finally {
+      lanBusy = false;
+      await refreshLAN();
+    }
+  }
+
+  async function generateKey() {
+    lanError = '';
+    try {
+      const created = await LANService.GenerateKey(newKeyLabel);
+      newKeyLabel = '';
+      generatedKey = created.key;
+      lanKeys = [...lanKeys, created.info];
+      if (settings) settings.lanKeys = lanKeys;
+      await refreshLAN();
+    } catch (e) {
+      lanError = String(e);
+    }
+  }
+
+  async function revokeKey(key: LANKeyInfo) {
+    confirmRevoke = '';
+    lanError = '';
+    try {
+      await LANService.RevokeKey(key.id);
+      lanKeys = lanKeys.filter((item) => item.id !== key.id);
+      if (settings) settings.lanKeys = lanKeys;
+      await refreshLAN();
+    } catch (e) {
+      lanError = String(e);
+    }
+  }
+
+  // Both wait for the administrator prompt and netsh to finish.
+  async function firewallAction(fn: () => Promise<void>) {
+    lanBusy = true;
+    lanError = '';
+    try {
+      await fn();
+    } catch (e) {
+      lanError = String(e);
+    } finally {
+      firewallRule = await LANService.FirewallStatus().catch(() => null);
+      lanBusy = false;
+    }
+  }
+  const addFirewallRule = () => firewallAction(() => LANService.AddFirewallRule());
+  const removeFirewallRule = () => firewallAction(() => LANService.RemoveFirewallRule());
+
+  function toggleSettings() {
+    showSettings = !showSettings;
+    if (!showSettings) generatedKey = '';
   }
 
   async function openReleases() {
@@ -87,7 +180,7 @@
     <button class="link" onclick={() => { showLogs = !showLogs; if (showLogs) refreshLogs(); }}>
       {showLogs ? 'Hide' : 'Show'} logs
     </button>
-    <button class="link" onclick={() => (showSettings = !showSettings)}>
+    <button class="link" onclick={toggleSettings}>
       {showSettings ? 'Hide' : 'Show'} settings
     </button>
   </div>
@@ -103,12 +196,76 @@
         <input bind:value={settings.configPath} placeholder="default" />
       </label>
       <label>
-        Listen address
+        Local listen address (loopback only)
         <input bind:value={settings.listen} placeholder="127.0.0.1:8080" />
       </label>
       <label class="check"><input type="checkbox" bind:checked={settings.autoStart} /> Start llama-swap when Packstring opens</label>
       <div><button disabled={busy} onclick={save}>Save</button></div>
       <div class="about"><strong>About</strong> Packstring {version} · <button class="link" onclick={openReleases}>GitHub releases</button></div>
+    </div>
+
+    <div class="lan-section">
+      <div class="row between">
+        <div>
+          <h3>Share on my network</h3>
+          <p class="muted small">Lets OpenCode, Open WebUI, and other home or office devices use the chat API with a key.</p>
+        </div>
+        <label class="check"><input type="checkbox" bind:checked={settings.lanShare} /> Enable LAN sharing</label>
+      </div>
+      <div class="grid">
+        <label>
+          Network interface
+          <select bind:value={settings.lanAddress}>
+            <option value="">Choose an interface</option>
+            {#each lanInterfaces as iface}
+              <option value={iface.address}>{iface.name} · {iface.address}</option>
+            {/each}
+          </select>
+        </label>
+        <label>
+          Port
+          <input type="number" min="1" max="65535" bind:value={settings.lanPort} />
+        </label>
+      </div>
+      <div><button disabled={lanBusy} onclick={saveSharing}>Save sharing</button> <span class="muted small">Restarts only the network gateway; loaded models stay loaded.</span></div>
+      {#if lanStatus?.running}<p class="small ok">Sharing is on.</p>{/if}
+
+      <div class="lan-warning"><strong>Home or office network only.</strong> Never expose this port to the internet or use port forwarding.</div>
+
+      <div class="key-heading row between">
+        <h4>Client keys</h4>
+        <span class="row">
+          <input bind:value={newKeyLabel} placeholder="Label, e.g. laptop" aria-label="Key label" />
+          <button disabled={lanBusy} onclick={generateKey}>Generate key</button>
+        </span>
+      </div>
+      {#if generatedKey}
+        <div class="generated-key">
+          <strong>Copy this key now. It will not be shown again.</strong>
+          <code>{generatedKey}</code>
+        </div>
+      {/if}
+      {#if lanKeys.length === 0}
+        <p class="muted small">No keys yet. LAN sharing will not start until you generate one.</p>
+      {:else}
+        <div class="key-list">
+          {#each lanKeys as key (key.id)}
+            <div class="key-row"><span><strong>{key.label}</strong> <span class="muted">· ends …{key.last4}</span></span>{#if confirmRevoke === key.id}<span class="row">Revoke? Apps using it lose access. <button class="danger" onclick={() => revokeKey(key)}>Revoke</button> <button onclick={() => (confirmRevoke = '')}>Cancel</button></span>{:else}<button class="danger" onclick={() => (confirmRevoke = key.id)}>Revoke</button>{/if}</div>
+          {/each}
+        </div>
+      {/if}
+
+      {#if settings.lanAddress}
+        <p class="small">Client URL: <code>{lanStatus?.url || `http://${settings.lanAddress}:${settings.lanPort || 8081}/v1`}</code></p>
+      {/if}
+      <div class="firewall row">
+        <span class="small">Firewall rule: {firewallRule === true ? 'present' : firewallRule === false ? 'not found' : 'unavailable'}</span>
+        <button disabled={lanBusy} onclick={addFirewallRule}>{firewallRule ? `Set rule to port ${settings.lanPort || 8081}` : 'Add a firewall rule'}</button>
+        <button disabled={lanBusy || firewallRule !== true} onclick={removeFirewallRule}>Remove rule</button>
+        <span class="muted small">Windows asks for administrator permission.</span>
+      </div>
+      {#if lanStatus?.error}<p class="err">{lanStatus.error}</p>{/if}
+      {#if lanError}<p class="err">{lanError}</p>{/if}
     </div>
   {/if}
 
@@ -142,4 +299,16 @@
   label.check { display: flex; gap: 8px; align-items: center; color: var(--text); }
   input:not([type='checkbox']) { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
   .logs { max-height: 280px; overflow: auto; background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin: 0; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+  .lan-section { display: grid; gap: 12px; border-top: 1px solid var(--border); padding-top: 14px; }
+  .lan-section h3, .lan-section h4 { margin: 0; }
+  .lan-section p { margin: 2px 0 0; }
+  select { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+  .lan-warning { border: 1px solid var(--warn); color: var(--warn); border-radius: 6px; padding: 8px 10px; font-size: 12px; }
+  .generated-key { display: grid; gap: 5px; border: 1px solid var(--ok); border-radius: 6px; padding: 9px; }
+  .generated-key code { user-select: all; overflow-wrap: anywhere; }
+  .key-list { display: grid; gap: 6px; }
+  .key-row { display: flex; justify-content: space-between; gap: 12px; align-items: center; border-bottom: 1px solid var(--border); padding: 5px 0; }
+  .danger { color: var(--err); }
+  .ok { color: var(--ok); }
+  .firewall { gap: 10px; }
 </style>

@@ -1,0 +1,187 @@
+package langateway
+
+import (
+	"bufio"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func startGateway(t *testing.T, upstream http.Handler, max int64) (*Gateway, *httptest.Server) {
+	t.Helper()
+	server := httptest.NewServer(upstream)
+	g, err := New(Config{
+		ListenAddress: "127.0.0.1:0",
+		Upstream:      server.URL,
+		Keys:          []string{"ps-right"},
+		MaxBodyBytes:  max,
+	})
+	if err != nil {
+		server.Close()
+		t.Fatal(err)
+	}
+	if err := g.Start(); err != nil {
+		server.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.Close(context.Background()); server.Close() })
+	return g, server
+}
+
+func TestRoutesAndAuthorization(t *testing.T) {
+	g, _ := startGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("authorization forwarded")
+		}
+		if got := r.Header.Get("X-Forwarded-For"); got == "" {
+			t.Error("X-Forwarded-For missing")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}), 1024)
+	client := &http.Client{}
+	for _, tc := range []struct {
+		name, method, path, key string
+		want                    int
+	}{
+		{"blocked management", http.MethodGet, "/running", "ps-right", http.StatusNotFound},
+		{"blocked web UI", http.MethodGet, "/ui", "ps-right", http.StatusNotFound},
+		{"missing key", http.MethodPost, "/v1/completions", "", http.StatusUnauthorized},
+		{"wrong key", http.MethodPost, "/v1/completions", "ps-wrong", http.StatusUnauthorized},
+		{"wrong method", http.MethodGet, "/v1/completions", "ps-right", http.StatusNotFound},
+		{"allowed", http.MethodPost, "/v1/completions/", "ps-right", http.StatusNoContent},
+		{"models", http.MethodGet, "/v1/models", "ps-right", http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(tc.method, "http://"+g.Addr()+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.key != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.key)
+			}
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != tc.want {
+				t.Fatalf("status %d, want %d", res.StatusCode, tc.want)
+			}
+		})
+	}
+}
+
+func TestStreamingChunksPassThrough(t *testing.T) {
+	g, _ := startGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			t.Fatal("upstream has no flusher")
+		}
+		w.Write([]byte("data: one\n\n"))
+		flusher.Flush()
+		time.Sleep(150 * time.Millisecond)
+		w.Write([]byte("data: two\n\n"))
+		flusher.Flush()
+	}), 1024)
+	req, _ := http.NewRequest(http.MethodPost, "http://"+g.Addr()+"/v1/chat/completions", strings.NewReader("{}"))
+	req.Header.Set("Authorization", "Bearer ps-right")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	reader := bufio.NewReader(res.Body)
+	first, err := reader.ReadString('\n')
+	if err != nil || first != "data: one\n" {
+		t.Fatalf("first chunk %q, %v", first, err)
+	}
+	start := time.Now()
+	second, err := reader.ReadString('\n')
+	if err != nil || second != "\n" {
+		t.Fatalf("first event terminator %q, %v", second, err)
+	}
+	if time.Since(start) > 100*time.Millisecond {
+		t.Fatal("first SSE event was buffered")
+	}
+}
+
+func TestUpstreamDownReturns502(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	g, err := New(Config{ListenAddress: "127.0.0.1:0", Upstream: upstream.URL, Keys: []string{"ps-right"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream.Close()
+	if err := g.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close(context.Background())
+	req, _ := http.NewRequest(http.MethodGet, "http://"+g.Addr()+"/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer ps-right")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status %d, want 502", res.StatusCode)
+	}
+}
+
+func TestBodyLimit(t *testing.T) {
+	called := false
+	g, _ := startGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	}), 4)
+	req, _ := http.NewRequest(http.MethodPost, "http://"+g.Addr()+"/v1/embeddings", strings.NewReader("12345"))
+	req.Header.Set("Authorization", "Bearer ps-right")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status %d, want 413", res.StatusCode)
+	}
+	if called {
+		t.Fatal("upstream received over-limit body")
+	}
+}
+
+func TestNewRejectsInvalidUpstream(t *testing.T) {
+	if _, err := New(Config{ListenAddress: "127.0.0.1:0", Upstream: "not a URL"}); err == nil {
+		t.Fatal("invalid upstream accepted")
+	}
+}
+
+func TestRequestLogContainsNoCredential(t *testing.T) {
+	var entry RequestLog
+	g, err := New(Config{
+		ListenAddress: "127.0.0.1:0",
+		Upstream:      "http://127.0.0.1:1",
+		Keys:          []string{"ps-secret"},
+		Log:           func(got RequestLog) { entry = got },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "http://lan/v1/models", nil)
+	req.RemoteAddr = "192.168.1.22:1234"
+	req.Header.Set("Authorization", "Bearer wrong")
+	rec := httptest.NewRecorder()
+	g.handler(rec, req)
+	if rec.Code != http.StatusUnauthorized || entry.Status != http.StatusUnauthorized {
+		t.Fatalf("status = %d, log = %#v", rec.Code, entry)
+	}
+	if entry.ClientIP != "192.168.1.22" || entry.Path != "/v1/models" {
+		t.Fatalf("log = %#v", entry)
+	}
+	if strings.Contains(entry.Path, "ps-secret") {
+		t.Fatal("key entered request log")
+	}
+}

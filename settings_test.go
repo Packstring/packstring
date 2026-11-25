@@ -48,3 +48,15 @@ func TestDefaultSettingsLoadReadmeImages(t *testing.T) {
 		t.Fatal("default settings should load README images")
 	}
 }
+
+func TestListenOrDefaultKeepsLlamaSwapOnLoopback(t *testing.T) {
+	if got := listenOrDefault(Settings{Listen: "0.0.0.0:8080"}); got != "127.0.0.1:8080" {
+		t.Fatalf("wildcard listen = %q", got)
+	}
+	if got := listenOrDefault(Settings{Listen: "192.168.1.10:8080"}); got != "127.0.0.1:8080" {
+		t.Fatalf("LAN listen = %q", got)
+	}
+	if got := listenOrDefault(Settings{Listen: "127.0.0.1:9090"}); got != "127.0.0.1:9090" {
+		t.Fatalf("custom loopback listen = %q", got)
+	}
+}
