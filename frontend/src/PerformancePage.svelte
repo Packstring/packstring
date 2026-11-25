@@ -115,7 +115,7 @@
             <strong>Last request</strong>
             <span>{number(model.lastRequest.promptTokensPerSecond)} prompt tok/s</span>
             <span>{number(model.lastRequest.generationTokensPerSecond)} generation tok/s</span>
-            <span>{milliseconds(model.lastRequest.timeToFirstTokenMs)} to first token</span>
+            <span>{milliseconds(model.lastRequest.promptProcessingMs)} prompt processing</span>
           </div>
           <div class="charts">
             <div class="chart">
@@ -144,7 +144,7 @@
                 <span><small>Prompt p50 / p95</small>{number(period.value.promptP50TokensPerSecond)} / {number(period.value.promptP95TokensPerSecond)}</span>
                 <span><small>Generation avg</small>{number(period.value.generationAverageTokensPerSecond)} tok/s</span>
                 <span><small>Generation p50 / p95</small>{number(period.value.generationP50TokensPerSecond)} / {number(period.value.generationP95TokensPerSecond)}</span>
-                <span><small>TTFT avg</small>{milliseconds(period.value.timeToFirstTokenAverageMs)}</span>
+                <span><small>Prompt processing avg</small>{milliseconds(period.value.promptProcessingAverageMs)}</span>
               </div>
             </div>
           {/each}
