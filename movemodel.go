@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/packstring/packstring/internal/capacity"
+	"github.com/packstring/packstring/internal/calibration"
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/estimator"
@@ -193,7 +194,12 @@ func (m *ModelsService) PreviewMove(id string, gpuIndex int) (ConfigPreview, err
 		if size, ok := configstore.CapacityPools(text)[pool]; ok {
 			pools[pool] = size
 		}
-		need := est.PerGPUMiB[0]
+		backend := library.FrameworkOf(c.Binary)
+		if newBin != "" {
+			backend = library.FrameworkOf(newBin)
+		}
+		correction := m.lanes.correction(backend)
+		need := calibration.ApplyMiB(est.PerGPUMiB[0], correction)
 		if need > pools[pool] {
 			return fail("%s needs ~%.1f GiB, more than %s's %.1f GiB; lower its context or use a smaller quant", id, gib(need), target.Name, gib(pools[pool]))
 		}
@@ -207,6 +213,9 @@ func (m *ModelsService) PreviewMove(id string, gpuIndex int) (ConfigPreview, err
 			return fail("couldn't update capacities (%v)", err)
 		}
 		notes = append(notes, fmt.Sprintf("reserves ~%.1f GiB on %s", gib(need), target.Name))
+		if note := calibration.Note(correction); note != "" {
+			notes = append(notes, "calibration "+note)
+		}
 	default:
 		notes = append(notes, "your config uses "+mode+" routing; check its groups still make sense")
 	}

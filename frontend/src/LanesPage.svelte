@@ -168,6 +168,7 @@
   ]);
 
   const gib = (mib: number) => (mib / 1024).toFixed(1);
+  const calibrationDelta = (m: Model) => m.estimatedMiB ? Math.abs(m.measuredMiB - m.estimatedMiB) / m.estimatedMiB : 0;
   const gpuByIndex = $derived(Object.fromEntries((view?.lanes ?? []).map((l) => [l.gpu.index, l.gpu])) as Record<number, GPU>);
   const pct = (g: GPU) => {
     const s = samples[g.index];
@@ -231,6 +232,11 @@
         </span>
       {/if}
     </div>
+    {#if m.state === 'ready' && m.measuredMiB > 0}
+      <p class="small calibration" class:warn={calibrationDelta(m) > 0.1}>
+        Uses {gib(m.measuredMiB)} GiB (estimate was {gib(m.estimatedMiB)})
+      </p>
+    {/if}
     {#if m.state === 'starting'}
       {@const current = loadStageIndex(m)}
       <div class="load-progress" role="status" aria-label={`${loadStageLabel(m)} ${elapsed(m)} elapsed`}>

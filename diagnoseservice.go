@@ -181,6 +181,7 @@ func (s *LanesService) watchExits(state map[string]string) {
 				s.ready[id] = now
 				delete(s.diag, id)     // it works now
 				delete(s.stopping, id) // a new run: an earlier unload doesn't cover it
+				go s.calibrateWhenReady(id, now)
 			}
 		} else if st == "starting" {
 			if s.loadErr[id] == "" {
