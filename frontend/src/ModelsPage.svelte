@@ -20,10 +20,11 @@
   import type { Release } from '../bindings/github.com/packstring/packstring/internal/builds/models';
   import type { Download } from '../bindings/github.com/packstring/packstring/models';
   import type { ConfigPreview } from '../bindings/github.com/packstring/packstring/models';
-  import type { BenchSplitPlan } from '../bindings/github.com/packstring/packstring/models';
+  import type { BenchSweepOptions, BenchSweepPlan, BenchSplitPlan } from '../bindings/github.com/packstring/packstring/models';
   import type { BenchProgress as BenchProgressModel } from '../bindings/github.com/packstring/packstring/models';
   import type { Record as BenchRecord } from '../bindings/github.com/packstring/packstring/internal/bench/models';
   import type { Recommendation } from '../bindings/github.com/packstring/packstring/internal/placement/models';
+  import type { Tuning } from '../bindings/github.com/packstring/packstring/internal/lanes/models';
 
   // preselect: GPU index chosen from a lane's "+ Add model"; null = none.
   let { preselect = null, onAdded }: { preselect?: number | null; onAdded?: (id: string) => void } = $props();
@@ -62,7 +63,7 @@
   let tuningModelID = $state<string | null>(null);
 
   let benchGPU = $state<number | null>(null);
-  let benchMode = $state<'single' | 'split'>('single');
+  let benchMode = $state<'single' | 'sweep' | 'split'>('single');
   let benchBuilds = $state<string[]>([]);
   let splitBuildPath = $state('');
   let splitPlan = $state<BenchSplitPlan | null>(null);
@@ -84,6 +85,16 @@
   let splitPreview = $state<ConfigPreview | null>(null);
   let splitModelID = $state('');
   let splitBusy = $state(false);
+  let sweepBuildPath = $state('');
+  let sweepPlan = $state<BenchSweepPlan | null>(null);
+  let sweepBatch = $state(false);
+  let sweepKV = $state(false);
+  let sweepFlash = $state(false);
+  let sweepCPU = $state(false);
+  let sweepThreads = $state(false);
+  let sweepSort = $state<'tg' | 'pp'>('tg');
+  let winnerPreview = $state<ConfigPreview | null>(null);
+  let winnerBusy = $state(false);
 
   async function loadLibrary() {
     try {
@@ -325,6 +336,15 @@
     const index = benchGPU;
     return index === null ? [] : builds.filter((b) => b.checked && !b.error && !!b.benchPath && (b.gpus ?? []).includes(index));
   });
+  const sweepOptions = $derived.by((): BenchSweepOptions => ({
+    batch: sweepBatch ? [512, 1024, 2048] : [],
+    ubatch: sweepBatch ? [256, 512] : [],
+    flashAttn: sweepFlash ? ['on', 'off'] : [],
+    cacheTypeK: sweepKV ? ['f16', 'q8_0'] : [],
+    cacheTypeV: sweepKV ? ['f16', 'q8_0'] : [],
+    cpuMoe: sweepCPU && selected?.experts ? [...new Set([0, 1, 2, 3].map((n) => Math.min(n, selected.layers || n)))] : [],
+    threads: sweepThreads ? [8, 16] : [],
+  }));
   const benchSplitOptions = $derived.by(() => {
     const indexes = gpus.map((g) => g.index);
     return builds.filter((b) => b.checked && !b.error && b.framework === 'Vulkan' && !!b.benchPath && indexes.length === 2 && indexes.every((i) => (b.gpus ?? []).includes(i)));
@@ -337,6 +357,13 @@
     return benchResults.filter((r) => !r.splitRatio && (r.gpuName && name ? r.gpuName.trim().toLowerCase() === name.trim().toLowerCase() : r.gpu === gpu) && r.preset === benchPreset);
   };
   const benchSplitRows = $derived(benchResults.filter((r) => !!r.splitRatio && r.preset === benchPreset && (!splitBuildPath || r.buildPath === splitBuildPath)));
+  const sweepRows = $derived.by(() => {
+    if (!selected || benchGPU === null || !sweepBuildPath) return [];
+    const name = gpuBy[benchGPU]?.name?.trim().toLowerCase() ?? '';
+    return benchResults.filter((r) => !r.splitRatio && r.preset === benchPreset && r.buildPath === sweepBuildPath &&
+      (r.gpuName?.trim().toLowerCase() === name || (!r.gpuName && r.gpu === benchGPU)))
+      .sort((a, b) => (sweepSort === 'tg' ? b.tgTokS - a.tgTokS : b.ppTokS - a.ppTokS));
+  });
   const fastest = (rows: BenchRecord[], field: 'ppTokS' | 'tgTokS') => Math.max(...rows.map((r) => r[field]), 0);
   // Name a result's build so CUDA, Vulkan and ROCm runs of the same llama.cpp
   // version can be told apart: the installed build's label ("b12627 CUDA
@@ -354,6 +381,34 @@
   $effect(() => {
     const options = benchSplitOptions;
     if (!options.some((b) => b.path === splitBuildPath)) splitBuildPath = options[0]?.path ?? '';
+  });
+
+  $effect(() => {
+    const options = benchOptions;
+    if (!options.some((b) => b.path === sweepBuildPath)) sweepBuildPath = options[0]?.path ?? '';
+  });
+
+  $effect(() => {
+    const path = selectedPath;
+    const gpu = benchGPU;
+    const build = sweepBuildPath;
+    if (benchMode !== 'sweep' || !path || gpu === null || !build) {
+      sweepPlan = null;
+      return;
+    }
+    let active = true;
+    const t = setTimeout(async () => {
+      try {
+        const next = await BenchService.SweepPlan(path, gpu, build, benchPreset, sweepOptions);
+        if (active) sweepPlan = next;
+      } catch (e) {
+        if (active) {
+          sweepPlan = null;
+          benchError = errText(e);
+        }
+      }
+    }, 150);
+    return () => { active = false; clearTimeout(t); };
   });
 
   $effect(() => {
@@ -482,6 +537,13 @@
     benchCPUMoE = 0;
     loadCPUMoE = 0;
     benchSuggestNote = '';
+    sweepBuildPath = '';
+    sweepPlan = null;
+    sweepBatch = false;
+    sweepKV = false;
+    sweepFlash = false;
+    sweepCPU = false;
+    sweepThreads = false;
     recommendations = [];
     chosenRecommendation = -1;
     loadRecommendations(m.path, preselect === null);
@@ -611,6 +673,20 @@
       benchProgress = { modelPath: selected.path, state: 'running', buildPath: splitBuildPath, buildLabel: splitPlan?.buildLabel ?? '', completed: 0, total, message: 'Starting split benchmark…', error: '' };
       try {
         await BenchService.RunSplit(selected.path, splitBuildPath, benchPreset);
+      } catch (e) {
+        benchProgress = null;
+        benchError = errText(e);
+      }
+      return;
+    }
+    if (benchMode === 'sweep') {
+      if (benchGPU === null || !sweepBuildPath || !sweepPlan) {
+        benchError = 'Choose a GPU and a sweep build with at least one fitting combination.';
+        return;
+      }
+      benchProgress = { modelPath: selected.path, state: 'running', buildPath: sweepBuildPath, buildLabel: sweepPlan.buildLabel, completed: 0, total: sweepPlan.selectedCount, message: 'Starting settings sweep…', error: '' };
+      try {
+        await BenchService.RunSweep(selected.path, benchGPU, sweepBuildPath, benchPreset, sweepOptions);
       } catch (e) {
         benchProgress = null;
         benchError = errText(e);
@@ -752,6 +828,74 @@
       benchError = errText(e);
     } finally {
       splitBusy = false;
+    }
+  }
+
+  function tuningForResult(r: BenchRecord): Tuning {
+    const s = r.settings ?? {};
+    return {
+      ctx: '', gpuLayers: '', parallel: '', temp: '', topP: '', repeatPenalty: '',
+      batch: s.batch ? String(s.batch) : '', ubatch: s.ubatch ? String(s.ubatch) : '',
+      kv: s.cacheTypeK ?? '', kvV: s.cacheTypeV ?? '', flashAttn: s.flashAttn ?? '',
+      cpuMoe: s.cpuMoe !== undefined ? String(s.cpuMoe) : '', threads: s.threads ? String(s.threads) : '',
+    };
+  }
+
+  async function applySweepWinner(r: BenchRecord) {
+    const id = selected?.inConfig?.[0];
+    if (!id) {
+      benchError = 'Add this model to llama-swap before applying benchmark settings.';
+      return;
+    }
+    benchError = '';
+    try {
+      winnerPreview = await ModelsService.PreviewTune(id, tuningForResult(r));
+    } catch (e) {
+      benchError = errText(e);
+    }
+  }
+
+  async function saveSweepWinner() {
+    const p = winnerPreview;
+    if (!p) return;
+    const id = selected?.inConfig?.[0] ?? 'model';
+    if (!(await guardSave(`Apply the measured settings to ${id}`))) return;
+    winnerBusy = true;
+    try {
+      const result = await ModelsService.SaveTune(id, p);
+      if (!result.tuned) {
+        benchError = result.error || 'The measured settings were not saved.';
+        return;
+      }
+      winnerPreview = null;
+      await loadConfigured();
+    } catch (e) {
+      benchError = errText(e);
+    } finally {
+      winnerBusy = false;
+    }
+  }
+
+  async function saveSweepWinnerPreset(r: BenchRecord) {
+    if (!selected) return;
+    const s = r.settings ?? {};
+    try {
+      await PresetsService.Save({
+        name: `${selected.name} measured winner`, description: `Best measured settings from ${benchBuildName(r)}`,
+        modelPath: selected.path, builtIn: false,
+        options: [
+          s.batch ? { flag: '--batch-size', value: String(s.batch), hasValue: true } : null,
+          s.ubatch ? { flag: '--ubatch-size', value: String(s.ubatch), hasValue: true } : null,
+          s.cacheTypeK ? { flag: '--cache-type-k', value: s.cacheTypeK, hasValue: true } : null,
+          s.cacheTypeV ? { flag: '--cache-type-v', value: s.cacheTypeV, hasValue: true } : null,
+          s.flashAttn ? { flag: '--flash-attn', value: s.flashAttn, hasValue: true } : null,
+          s.cpuMoe !== undefined ? { flag: '--n-cpu-moe', value: String(s.cpuMoe), hasValue: true } : null,
+          s.threads ? { flag: '--threads', value: String(s.threads), hasValue: true } : null,
+        ].filter((x): x is { flag: string; value: string; hasValue: true } => !!x),
+      });
+      await loadPresets();
+    } catch (e) {
+      benchError = errText(e);
     }
   }
 
@@ -1030,6 +1174,7 @@
               <span class="lbl">Mode</span>
               <select bind:value={benchMode}>
                 <option value="single">One GPU</option>
+                <option value="sweep">Settings sweep</option>
                 <option value="split" disabled={gpus.length !== 2}>Split across both GPUs</option>
               </select>
             </label>
@@ -1076,6 +1221,36 @@
               </select>
             </label>
           </div>
+          {#if benchMode === 'sweep'}
+            <div class="field">
+              <span class="lbl">llama-bench build</span>
+              <select bind:value={sweepBuildPath} disabled={!benchOptions.length}>
+                {#each benchOptions as b (b.path)}<option value={b.path}>{b.label}</option>{/each}
+              </select>
+              {#if !benchOptions.length}<span class="muted small">No checked build with llama-bench.exe can use {benchGPUModel?.name ?? 'this GPU'}.</span>{/if}
+            </div>
+            <div class="field">
+              <span class="lbl">Settings to vary</span>
+              <div class="sweep-choices">
+                <label class="check"><input type="checkbox" bind:checked={sweepBatch} /> Batch sizes (512 / 1024 / 2048)</label>
+                <label class="check"><input type="checkbox" bind:checked={sweepKV} /> KV cache types (f16 / q8_0)</label>
+                <label class="check"><input type="checkbox" bind:checked={sweepFlash} /> Flash attention (on / off)</label>
+                {#if selected.experts > 0}<label class="check"><input type="checkbox" bind:checked={sweepCPU} /> CPU expert layers (0–3)</label>{/if}
+                <label class="check"><input type="checkbox" bind:checked={sweepThreads} /> Threads (8 / 16)</label>
+              </div>
+            </div>
+            {#if sweepPlan}
+              <div class="sweep-summary">
+                <span>{sweepPlan.selectedCount} of {sweepPlan.combinationCount} combinations will run</span>
+                <span>Estimated time: about {sweepPlan.estimatedSeconds}s</span>
+                {#if sweepPlan.correction}<span class="muted">VRAM estimate adjusted {sweepPlan.correction}.</span>{/if}
+              </div>
+              {#if sweepPlan.candidates?.some((c) => !c.fits)}
+                <details class="small"><summary>Skipped combinations</summary><div class="sweep-skipped">{#each sweepPlan.candidates ?? [] as c}{#if !c.fits}<span><code>b {c.settings?.batch || 'default'} · {c.settings?.cacheTypeK || 'f16'}/{c.settings?.cacheTypeV || 'f16'} · {c.settings?.cpuMoe ?? 0} CPU layers</code>: {c.reason}</span>{/if}{/each}</div></details>
+              {/if}
+              {#if sweepPlan.selectedCount < sweepPlan.combinationCount}<p class="warn small">Some combinations are skipped because the calibrated VRAM estimate leaves too little safety margin. On NVIDIA under Windows, a barely over-capacity run can spill into shared memory and be much slower.</p>{/if}
+            {/if}
+          {:else}
           {#if selected.experts > 0}
             <div class="field">
               <span class="lbl">CPU expert layers</span>
@@ -1098,12 +1273,35 @@
             </div>
           </div>
           {/if}
+          {/if}
           <div class="row wrap">
-            <button class="primary" disabled={(benchMode === 'split' ? !splitBuildPath : !benchBuilds.length || benchGPU === null) || benchProgress?.state === 'running'} onclick={runBenchmark}>Run benchmark</button>
+            <button class="primary" disabled={(benchMode === 'split' ? !splitBuildPath : benchMode === 'sweep' ? !sweepBuildPath || !sweepPlan?.selectedCount : !benchBuilds.length || benchGPU === null) || benchProgress?.state === 'running'} onclick={runBenchmark}>{benchMode === 'sweep' ? 'Run settings sweep' : 'Run benchmark'}</button>
             {#if benchProgress?.state === 'running'}<span class="muted small">{benchProgress.message} · {benchProgress.completed}/{benchProgress.total}</span>{/if}
             {#if benchProgress?.state === 'finished'}<span class="ok small">Benchmark complete.</span>{/if}
           </div>
           {#if benchError}<p class="err small">{benchError}</p>{/if}
+          {#if sweepRows.length}
+            {@const ppFast = fastest(sweepRows, 'ppTokS')}
+            {@const tgFast = fastest(sweepRows, 'tgTokS')}
+            <div class="bench-results">
+              <div class="row between wrap"><h4>Settings sweep results</h4><div class="row small"><button class:active-sort={sweepSort === 'tg'} onclick={() => (sweepSort = 'tg')}>Generation tok/s</button><button class:active-sort={sweepSort === 'pp'} onclick={() => (sweepSort = 'pp')}>Prompt tok/s</button></div></div>
+              <table class="bench-table small">
+                <thead><tr><th>Settings</th><th>Prompt tok/s</th><th>Generation tok/s</th><th>Note</th><th></th></tr></thead>
+                <tbody>
+                  {#each sweepRows as r (r.date + r.buildPath + JSON.stringify(r.settings))}
+                    <tr class:fastest-row={r.tgTokS === tgFast}>
+                      <td><code>b {r.settings?.batch || 'default'} · ub {r.settings?.ubatch || 'default'} · {r.settings?.cacheTypeK || 'f16'}/{r.settings?.cacheTypeV || 'f16'} · fa {r.settings?.flashAttn || 'default'} · {r.settings?.cpuMoe ?? 0} CPU layers · t {r.settings?.threads || 'auto'}</code></td>
+                      <td class:fastest-cell={r.ppTokS === ppFast}>{r.ppTokS.toFixed(1)} ± {r.ppStddev.toFixed(1)}</td>
+                      <td class:fastest-cell={r.tgTokS === tgFast}>{r.tgTokS.toFixed(1)} ± {r.tgStddev.toFixed(1)}</td>
+                      <td>{r.possiblySpilled ? 'Possibly spilled' : ''}</td>
+                      <td class="row wrap">{#if r.tgTokS === tgFast}<button class="link" onclick={() => saveSweepWinnerPreset(r)}>Save preset</button>{#if selected.inConfig?.length}<button class="link" onclick={() => applySweepWinner(r)}>Apply…</button>{/if}{/if}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+              <p class="muted small">The highlighted row is fastest for generation. A “possibly spilled” result was much slower than nearby settings and should not be treated as a winner.</p>
+            </div>
+          {/if}
           {#if benchSplitRows.length}
             {@const ppFast = fastest(benchSplitRows, 'ppTokS')}
             {@const tgFast = fastest(benchSplitRows, 'tgTokS')}
@@ -1350,6 +1548,18 @@
     />
   {/if}
 
+  {#if winnerPreview}
+    <ConfigDiff
+      original={winnerPreview.current}
+      modified={winnerPreview.text}
+      title="Review measured settings"
+      notes={winnerPreview.notes ?? []}
+      warnings={winnerPreview.warnings ?? []}
+      busy={winnerBusy}
+      onDecision={(save) => (save ? saveSweepWinner() : (winnerPreview = null))}
+    />
+  {/if}
+
   {#if presetDialog}
     <div class="backdrop" role="presentation">
       <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="preset-dialog-title">
@@ -1519,6 +1729,10 @@
   .benchmark-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 10px; background: var(--bg); }
   .benchmark-box h3 { margin: 0; }
   .bench-builds { display: grid; gap: 5px; }
+  .sweep-choices { display: grid; gap: 5px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+  .sweep-summary { display: flex; gap: 10px; flex-wrap: wrap; border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
+  .sweep-skipped { display: grid; gap: 4px; margin-top: 6px; color: var(--muted); }
+  .active-sort { border-color: var(--accent); color: var(--accent); }
   input.num { width: 5em; }
   .bench-results { overflow-x: auto; }
   .bench-results h4 { margin: 8px 0 4px; font-size: 13px; }

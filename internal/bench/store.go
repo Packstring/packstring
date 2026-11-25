@@ -14,25 +14,26 @@ const MaxRecords = 500
 
 // Record is one completed prompt/generation benchmark for one build.
 type Record struct {
-	ModelPath      string    `json:"modelPath"`
-	ModelSize      int64     `json:"modelSize"`
-	GPU            int       `json:"gpu"`
-	GPUName        string    `json:"gpuName"`
-	BuildPath      string    `json:"buildPath"`
-	BuildTag       string    `json:"buildTag"`
-	BuildFlavor    string    `json:"buildFlavor"`
-	BuildCommit    string    `json:"buildCommit"`
-	BuildNumber    int       `json:"buildNumber"`
-	Device         string    `json:"device"`
-	Devices        string    `json:"devices,omitempty"`
-	SplitRatio     string    `json:"splitRatio,omitempty"`
-	Preset         string    `json:"preset"`
-	Settings       Settings  `json:"settings"`
-	PromptTokS     float64   `json:"ppTokS"`
-	PromptStddev   float64   `json:"ppStddev"`
-	GenerationTokS float64   `json:"tgTokS"`
-	GenerationStddev float64 `json:"tgStddev"`
-	Date           time.Time `json:"date"`
+	ModelPath        string    `json:"modelPath"`
+	ModelSize        int64     `json:"modelSize"`
+	GPU              int       `json:"gpu"`
+	GPUName          string    `json:"gpuName"`
+	BuildPath        string    `json:"buildPath"`
+	BuildTag         string    `json:"buildTag"`
+	BuildFlavor      string    `json:"buildFlavor"`
+	BuildCommit      string    `json:"buildCommit"`
+	BuildNumber      int       `json:"buildNumber"`
+	Device           string    `json:"device"`
+	Devices          string    `json:"devices,omitempty"`
+	SplitRatio       string    `json:"splitRatio,omitempty"`
+	Preset           string    `json:"preset"`
+	Settings         Settings  `json:"settings"`
+	PromptTokS       float64   `json:"ppTokS"`
+	PromptStddev     float64   `json:"ppStddev"`
+	GenerationTokS   float64   `json:"tgTokS"`
+	GenerationStddev float64   `json:"tgStddev"`
+	PossiblySpilled  bool      `json:"possiblySpilled,omitempty"`
+	Date             time.Time `json:"date"`
 }
 
 func prune(records []Record) []Record {
