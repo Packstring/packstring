@@ -172,27 +172,11 @@ func (m *ModelsService) readyBackends() []BackendView {
 	}
 }
 
-// preferBuild picks a build for one GPU: CUDA on NVIDIA, ROCm on AMD when
-// installed, otherwise Vulkan; builds are already listed best first.
+// preferBuild keeps the fixed rule available to callers and older tests. The
+// model-aware paths use selectBuild so saved measurements can override it.
 func preferBuild(views []BackendView, g gpu.GPU) *BackendView {
-	var usable []BackendView
-	for _, b := range views {
-		if b.Checked && b.Error == "" && slices.Contains(b.GPUs, g.Index) {
-			usable = append(usable, b)
-		}
-	}
-	want := map[string]string{"nvidia": "CUDA", "amd": "ROCm"}[g.Vendor]
-	for _, fw := range []string{want, "Vulkan"} {
-		for i := range usable {
-			if fw != "" && usable[i].Framework == fw {
-				return &usable[i]
-			}
-		}
-	}
-	if len(usable) > 0 {
-		return &usable[0]
-	}
-	return nil
+	b, _ := selectBuild(views, nil, "", g, "", 0, false)
+	return b
 }
 
 func deviceOn(ms []devices.Mapped, gpuIndex int, preferBackend string) string {
@@ -280,6 +264,7 @@ func (m *ModelsService) previewMove(id string, gpuIndex int, requestedBuild stri
 	// model dragged from the 7900 XTX (Vulkan) to the 4070 runs on CUDA.
 	views := m.readyBackends()
 	var pick *BackendView
+	buildReason := ""
 	if requestedBuild != "" {
 		want := filepath.Clean(requestedBuild)
 		for i := range views {
@@ -294,7 +279,7 @@ func (m *ModelsService) previewMove(id string, gpuIndex int, requestedBuild stri
 			return fail("the selected build cannot use %s", target.Name)
 		}
 	} else {
-		pick = preferBuild(views, target)
+		pick, buildReason = m.selectBuildForGPUs(views, c.Model, []gpu.GPU{target}, benchPresetForSelection(), cpuMoEFromArgs(c.Args))
 	}
 	switchBuild := requestedBuild != "" || dev == ""
 	if pick != nil && dev != "" && pick.Framework != strings.TrimRight(dev, "0123456789") &&
@@ -316,6 +301,9 @@ func (m *ModelsService) previewMove(id string, gpuIndex int, requestedBuild stri
 			}
 		}
 		newEnv = append(newEnv, pick.Env...)
+		if buildReason != "" {
+			notes = append(notes, buildReason)
+		}
 		notes = append(notes, fmt.Sprintf("switched to %s, which can use %s", pick.Label, target.Name))
 	}
 	if newBin == "" && len(c.Devices) == 1 && c.Devices[0] == dev {

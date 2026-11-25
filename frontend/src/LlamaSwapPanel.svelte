@@ -200,6 +200,8 @@
         <input bind:value={settings.listen} placeholder="127.0.0.1:8080" />
       </label>
       <label class="check"><input type="checkbox" bind:checked={settings.autoStart} /> Start llama-swap when Packstring opens</label>
+      <label class="check"><input type="checkbox" bind:checked={settings.useBenchmarkSelection} /> Use comparable benchmark results to choose builds</label>
+      <p class="muted small">When off, Packstring uses CUDA for NVIDIA, ROCm for AMD, and Vulkan as the fallback.</p>
       <div><button disabled={busy} onclick={save}>Save</button></div>
       <div class="about"><strong>About</strong> Packstring {version} · <button class="link" onclick={openReleases}>GitHub releases</button></div>
     </div>
