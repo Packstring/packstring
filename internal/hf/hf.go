@@ -430,8 +430,11 @@ func labelVariants(qs []Quant) {
 		}
 		for k, i := range idx {
 			var extra []string
+			seenExtra := map[string]bool{}
 			for _, p := range parts[k] {
-				if count[strings.ToLower(p)] < len(idx) {
+				lp := strings.ToLower(p)
+				if count[lp] < len(idx) && !seenExtra[lp] {
+					seenExtra[lp] = true
 					extra = append(extra, p)
 				}
 			}

@@ -17,4 +17,7 @@ func TestPermanentSizeError(t *testing.T) {
 			t.Errorf("permanentSizeError(%q) = %v, want %v", msg, got, want)
 		}
 	}
+	if permanentSizeError(nil) {
+		t.Error("nil error counted as permanent")
+	}
 }

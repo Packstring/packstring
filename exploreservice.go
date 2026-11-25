@@ -143,6 +143,9 @@ const sizeAttempts = 3
 var sizeRetryWait = 5 * time.Second
 
 func permanentSizeError(err error) bool {
+	if err == nil {
+		return false
+	}
 	s := strings.ToLower(err.Error())
 	return strings.Contains(s, "gated") || strings.Contains(s, "unsupported")
 }
@@ -175,6 +178,9 @@ func (e *ExploreService) size(id string, q hf.Quant, f *QuantFit) {
 
 // sizeOnce makes one sizing attempt, holding one of the four sizing slots.
 func (e *ExploreService) sizeOnce(id string, q hf.Quant) (estimator.Result, error) {
+	if len(q.Files) == 0 {
+		return estimator.Result{}, errors.New("unsupported: no files in this quant") // permanent: don't retry
+	}
 	e.sem <- struct{}{}
 	defer func() { <-e.sem }()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
