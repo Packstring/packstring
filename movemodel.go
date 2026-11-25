@@ -55,7 +55,10 @@ func (m *ModelsService) switchModel(id string) (configstore.Doc, configstore.Mod
 		return configstore.Doc{}, configstore.ModelSummary{}, lanes.Cmd{}, nil, -1, "", nil, fmt.Errorf("switching builds is available for models with one explicit --device")
 	}
 	all := m.lanes.gpuInfo()
-	ds, err := m.lanes.devs.List(context.Background(), c.Binary, library.ExpandEnv(s.Env))
+	// --list-devices can hang on a driver problem; don't let it block the UI.
+	listCtx, cancelList := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelList()
+	ds, err := m.lanes.devs.List(listCtx, c.Binary, library.ExpandEnv(s.Env))
 	if err != nil {
 		return configstore.Doc{}, configstore.ModelSummary{}, lanes.Cmd{}, nil, -1, "", nil, fmt.Errorf("couldn't map %s's device: %v", id, err)
 	}

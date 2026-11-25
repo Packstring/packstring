@@ -150,7 +150,9 @@
   }
 
   async function askRemoveBuild(b: BackendView) {
-    const folder = b.path.split(/[\\/]/).filter(Boolean).pop() ?? b.path;
+    // b.path is the build's llama-server.exe; the whole folder is removed.
+    const parts = b.path.split(/[\\/]/).filter(Boolean);
+    const folder = parts.length > 1 ? parts[parts.length - 2] : b.path;
     if (!window.confirm(`Remove ${folder} (${formatBytes(b.sizeBytes)})? No model in config.yaml uses it. The folder goes to the Recycle Bin, so you can restore it from there.`)) return;
     await removeBuild(b.path);
   }

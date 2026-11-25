@@ -10,6 +10,20 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// shFileOp is SHFILEOPSTRUCTW. shellapi.h packs it to 1 byte only on 32-bit
+// Windows; on 64-bit it has natural alignment, which is Go's layout (56
+// bytes, checked by TestShFileOpLayout and by recycling a real folder).
+type shFileOp struct {
+	hwnd                 uintptr
+	function             uint32
+	from                 *uint16
+	to                   *uint16
+	flags                uint16
+	anyOperationsAborted int32
+	nameMappings         uintptr
+	progressTitle        *uint16
+}
+
 // recycleBuild uses Explorer's undo-enabled delete so the user can recover a
 // build without Packstring needing a second restore workflow.
 func recycleBuild(path string) error {
@@ -18,16 +32,6 @@ func recycleBuild(path string) error {
 		return err
 	}
 	from = append(from, 0) // SHFileOperation expects a double-NUL list.
-	type shFileOp struct {
-		hwnd                 uintptr
-		function             uint32
-		from                 *uint16
-		to                   *uint16
-		flags                uint16
-		anyOperationsAborted int32
-		nameMappings         uintptr
-		progressTitle        *uint16
-	}
 	const (
 		foDelete     = 3
 		fofSilent    = 0x0004
