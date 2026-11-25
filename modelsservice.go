@@ -269,7 +269,7 @@ func (m *ModelsService) Library() LibraryView {
 		}
 		// A running model's own VRAM would otherwise count against it
 		// ("fits when free"); say where it's loaded instead.
-		if on := loaded[libraryPathKey(e.Path)]; len(on) > 0 {
+		if on, ok := loaded[libraryPathKey(e.Path)]; ok {
 			for i := range lm.Fits {
 				if slices.Contains(on, lm.Fits[i].GPU) {
 					lm.Fits[i].Status = FitLoaded
@@ -285,23 +285,39 @@ func (m *ModelsService) Library() LibraryView {
 
 func libraryPathKey(p string) string { return strings.ToLower(filepath.Clean(p)) }
 
-// loadedOn maps each running (or loading) model file to the GPUs its lane
-// puts it on.
+// loadedOn maps each running (or loading) model file to the GPUs it's on:
+// one lane's GPU, a split model's GPUs, or none when its GPU is unknown
+// (it's still in the map, so it still shows as loaded).
 func (m *ModelsService) loadedOn() map[string][]int {
 	out := map[string][]int{}
 	if m.lanes == nil {
 		return out
 	}
-	for _, lane := range m.lanes.Get().Lanes {
-		for _, lm := range lane.Models {
-			if lm.Cmd.Model == "" || (lm.State != "ready" && lm.State != "starting") {
-				continue
-			}
-			k := libraryPathKey(lm.Cmd.Model)
-			if !slices.Contains(out[k], lane.GPU.Index) {
-				out[k] = append(out[k], lane.GPU.Index)
+	add := func(lm lanes.Model, gpus ...int) {
+		if lm.Cmd.Model == "" || (lm.State != "ready" && lm.State != "starting") {
+			return
+		}
+		k := libraryPathKey(lm.Cmd.Model)
+		if _, ok := out[k]; !ok {
+			out[k] = []int{}
+		}
+		for _, g := range gpus {
+			if !slices.Contains(out[k], g) {
+				out[k] = append(out[k], g)
 			}
 		}
+	}
+	view := m.lanes.Get()
+	for _, lane := range view.Lanes {
+		for _, lm := range lane.Models {
+			add(lm, lane.GPU.Index)
+		}
+	}
+	for _, lm := range view.Split {
+		add(lm, lm.GPUs...)
+	}
+	for _, lm := range view.Unpinned {
+		add(lm)
 	}
 	return out
 }
