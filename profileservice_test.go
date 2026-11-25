@@ -46,3 +46,23 @@ func TestPreviewProfileKeepsLoadedTargetWithoutVRAMRecount(t *testing.T) {
 		t.Fatalf("preview = %+v", got)
 	}
 }
+
+// Free VRAM moves all the time; a preview token must survive that, or Switch
+// would always say the state changed.
+func TestProfilePreviewTokenIgnoresLiveNumbers(t *testing.T) {
+	p := ProfilePreview{
+		Profile: Profile{Name: "Dev", ModelIDs: []string{"a"}}, Load: []string{"a"},
+		GPUs: []ProfileGPUPlan{{GPU: 0, NeedMiB: 400, FreeMiB: 1000, AvailableMiB: 1000, Known: true, Fits: true}},
+		Busy: []BusyModel{{ID: "b", Requests: 1}},
+	}
+	q := p
+	q.GPUs = []ProfileGPUPlan{{GPU: 0, NeedMiB: 400, FreeMiB: 1200, AvailableMiB: 1200, Known: true, Fits: true}}
+	q.Busy = []BusyModel{{ID: "b", Requests: 3}}
+	if profilePreviewToken(p) != profilePreviewToken(q) {
+		t.Fatal("token changed with free VRAM or request count")
+	}
+	q.GPUs = []ProfileGPUPlan{{GPU: 0, NeedMiB: 400, FreeMiB: 100, AvailableMiB: 100, Known: true, Fits: false}}
+	if profilePreviewToken(p) == profilePreviewToken(q) {
+		t.Fatal("token didn't change when the profile stopped fitting")
+	}
+}

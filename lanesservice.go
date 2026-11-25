@@ -392,6 +392,10 @@ func (s *LanesService) busyState() ([]BusyModel, []string, error) {
 	}
 	var out []BusyModel
 	var unknown []string
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	// Ask every model at once, so one slow server doesn't add its wait to
+	// the others' (they share the 3 s timeout).
 	for _, r := range body.Running {
 		if r.State != "ready" {
 			continue
@@ -400,15 +404,21 @@ func (s *LanesService) busyState() ([]BusyModel, []string, error) {
 			unknown = append(unknown, r.Model)
 			continue
 		}
-		n, _, known := slotsInfo(ctx, r.Proxy)
-		if !known {
-			unknown = append(unknown, r.Model)
-			continue
-		}
-		if n > 0 {
-			out = append(out, BusyModel{ID: r.Model, Name: r.Name, Requests: n})
-		}
+		wg.Add(1)
+		go func(id, name, proxy string) {
+			defer wg.Done()
+			n, _, known := slotsInfo(ctx, proxy)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case !known:
+				unknown = append(unknown, id)
+			case n > 0:
+				out = append(out, BusyModel{ID: id, Name: name, Requests: n})
+			}
+		}(r.Model, r.Name, r.Proxy)
 	}
+	wg.Wait()
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	slices.Sort(unknown)
 	return out, unknown, nil

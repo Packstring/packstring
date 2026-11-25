@@ -374,9 +374,27 @@ func (s *ProfilesService) makePreview(name string) (ProfilePreview, error) {
 	return preview, nil
 }
 
+// profilePreviewToken fingerprints what the user agreed to: which models
+// unload, stay and load, which are busy or unchecked, and whether each GPU
+// fits. Live numbers (free MiB, request counts, problem wording with sizes)
+// change every second, so they're left out or Switch would never match.
 func profilePreviewToken(preview ProfilePreview) string {
-	preview.Token = ""
-	b, _ := json.Marshal(preview)
+	busy := make([]string, 0, len(preview.Busy))
+	for _, b := range preview.Busy {
+		busy = append(busy, b.ID)
+	}
+	fits := make([]string, 0, len(preview.GPUs))
+	for _, g := range preview.GPUs {
+		fits = append(fits, fmt.Sprintf("%d:%v:%v", g.GPU, g.Known, g.Fits))
+	}
+	stable := struct {
+		Profile          Profile
+		Unload, Keep     []string
+		Load, Busy, Fits []string
+		BusyUnknown      []string
+		HasProblems      bool
+	}{preview.Profile, preview.Unload, preview.Keep, preview.Load, busy, fits, preview.BusyUnknown, len(preview.Problems) > 0}
+	b, _ := json.Marshal(stable)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
