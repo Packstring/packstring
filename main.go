@@ -74,7 +74,7 @@ func main() {
 	})
 
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:            appName,
+		Title:            appName + " " + packstringVersion,
 		Width:            winWidth,
 		Height:           winHeight,
 		MinWidth:         winMinWidth,

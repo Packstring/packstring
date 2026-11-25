@@ -21,6 +21,9 @@ type UIService struct {
 	window *application.WebviewWindow // set by main once the window exists
 }
 
+// Version returns the Packstring version embedded in this build.
+func (u *UIService) Version() string { return packstringVersion }
+
 func clampZoom(z float64) float64 {
 	if z <= 0 || math.IsNaN(z) {
 		return 1

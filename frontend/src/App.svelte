@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { Events } from '@wailsio/runtime';
   import LlamaSwapPanel from './LlamaSwapPanel.svelte';
   import ConfigPage from './ConfigPage.svelte';
   import LanesPage from './LanesPage.svelte';
@@ -8,6 +9,10 @@
   import SaveGuard from './SaveGuard.svelte';
   import LogsPage from './LogsPage.svelte';
   import PerformancePage from './PerformancePage.svelte';
+  import { ConfigService, GPUService, UIService } from '../bindings/github.com/packstring/packstring';
+  import type { ConfigRejection } from '../bindings/github.com/packstring/packstring/models';
+  import { ConfigRejected } from '../bindings/events';
+  import { guardSave } from './saveGuardState.svelte';
 
   // "#config" / "#overview" / "#models" / "#explore" / "#logs" / "#performance" in the URL opens that tab directly; GPU lanes is home.
   type Tab = 'lanes' | 'models' | 'explore' | 'overview' | 'config' | 'logs' | 'performance';
@@ -16,6 +21,9 @@
   let exploreMounted = $state(startTab === 'explore');
   let tab = $state<Tab>(startTab);
   let configMounted = $state(startTab === 'config');
+  let rejection = $state<ConfigRejection | null>(null);
+  let rollbackBusy = $state(false);
+  let rollbackError = $state('');
   const openConfig = () => { tab = 'config'; configMounted = true; };
   // "+ Add model" on a lane opens Models with that GPU chosen.
   let preselect = $state<number | null>(null);
@@ -36,6 +44,10 @@
     }
   }
   onMount(() => {
+    const off = Events.On(ConfigRejected, (e) => {
+      rejection = e.data;
+      rollbackError = '';
+    });
     UIService.Zoom().then((z) => (zoom = z)).catch(() => {});
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
@@ -51,20 +63,42 @@
     window.addEventListener('keydown', onKey);
     window.addEventListener('wheel', onWheel, { passive: false });
     return () => {
+      off();
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('wheel', onWheel);
     };
   });
-  import { GPUService, UIService } from '../bindings/github.com/packstring/packstring';
-  import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
+  import type { GPU as GPUModel, Sample as SampleModel } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
 
   // ---- GPUs ---------------------------------------------------------------
-  let gpus: GPU[] = $state([]);
-  let samples: Record<number, Sample> = $state({});
+  let gpus: GPUModel[] = $state([]);
+  let samples: Record<number, SampleModel> = $state({});
   let showIntegrated = $state(false);
   let gpuError = $state('');
 
   const visible = $derived(gpus.filter((g) => showIntegrated || !g.integrated));
+
+  async function rollback() {
+    const pending = rejection;
+    if (!pending) return;
+    if (!(await guardSave('Rolling back the config'))) return;
+    rollbackBusy = true;
+    rollbackError = '';
+    try {
+      const r = await ConfigService.Restore(pending.backupId, pending.currentHash);
+      if (r.saved) {
+        rejection = null;
+      } else if (r.conflict) {
+        rollbackError = 'The file changed before rollback; it was not restored.';
+      } else {
+        rollbackError = r.problems?.[0]?.message || 'The previous config could not be restored.';
+      }
+    } catch (e) {
+      rollbackError = String(e);
+    } finally {
+      rollbackBusy = false;
+    }
+  }
 
   async function refresh() {
     try {
@@ -85,7 +119,7 @@
     return () => clearInterval(t);
   });
 
-  const pct = (g: GPU) => {
+  const pct = (g: GPUModel) => {
     const s = samples[g.index];
     return s && g.totalMiB ? Math.min(100, (s.usedMiB / g.totalMiB) * 100) : 0;
   };
@@ -166,6 +200,21 @@
   </div>
 </main>
 
+{#if rejection}
+  <div class="backdrop">
+    <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="rollback-title">
+      <h2 id="rollback-title">llama-swap rejected the new config</h2>
+      <p class="small">{rejection.error}</p>
+      {#if rollbackError}<p class="err small">{rollbackError}</p>{/if}
+      <p class="muted small">Roll back to the previous version?</p>
+      <div class="buttons">
+        <button class="primary" disabled={rollbackBusy} onclick={rollback}>Roll back</button>
+        <button disabled={rollbackBusy} onclick={() => (rejection = null)}>Keep current</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 <SaveGuard />
 
 <style>
@@ -191,6 +240,14 @@
   .small { font-size: 12px; }
   .err { color: var(--err); margin: 6px 0; }
   .warn { color: var(--warn); margin: 6px 0; }
+  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 70; padding: 16px; }
+  .dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; max-width: 520px; width: 100%; display: grid; gap: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.25); }
+  .dialog h2 { font-size: 16px; margin: 0; }
+  .dialog p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
+  .dialog button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); cursor: pointer; }
+  .dialog button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .dialog button:disabled { opacity: 0.45; cursor: default; }
 
   .gpus { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
   .gpu { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 8px; }

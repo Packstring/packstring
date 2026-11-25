@@ -67,6 +67,20 @@ wails3 build     # produces bin\packstring.exe
 go test ./internal/...
 ```
 
+## Download
+
+Download the zip for Windows from [Releases](https://github.com/fredheathcote007/packstring/releases). Check its SHA-256 against the matching `.sha256` file:
+
+```powershell
+Get-FileHash .\packstring-0.1.0-windows-amd64.zip -Algorithm SHA256
+```
+
+Windows SmartScreen will warn because the exe is unsigned for now. Choose **More info** → **Run anyway**. Signing comes later; see [docs/REPO-SETUP.md](docs/REPO-SETUP.md).
+
+## Making a release
+
+Maintainers tag the desired commit as `vX.Y.Z` and push the tag. The release workflow builds the exe, creates the zip and checksum, and publishes the GitHub Release.
+
 ## Layout
 
 ```

@@ -7,12 +7,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/packstring/packstring/internal/configstore"
+	"github.com/packstring/packstring/internal/calibration"
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/diagnose"
 	flagcatalogue "github.com/packstring/packstring/internal/flags"
@@ -41,11 +43,20 @@ type LanesService struct {
 	ready    map[string]time.Time          // models seen ready, since when (to notice crashes)
 	stopping map[string]time.Time          // models Packstring is stopping on purpose
 	stages   map[string]*loadstage.Tracker // active model loads, by model ID
+	cal      *calibration.Store
 }
 
 func NewLanesService(sup *SupervisorService, gpus *GPUService) *LanesService {
-	return &LanesService{sup: sup, gpus: gpus, loadErr: map[string]string{}, loading: map[string]bool{},
+	s := &LanesService{sup: sup, gpus: gpus, loadErr: map[string]string{}, loading: map[string]bool{},
 		diag: map[string]diagnose.Diagnosis{}, ready: map[string]time.Time{}, stopping: map[string]time.Time{}, stages: map[string]*loadstage.Tracker{}}
+	if dir, err := appDataDir(); err == nil {
+		if store, err := calibration.Open(filepath.Join(dir, "calibration.json")); err == nil {
+			s.cal = store
+		} else {
+			logEvent("", logstore.Warn, "VRAM calibration disabled: %v", err)
+		}
+	}
+	return s
 }
 
 // LanesView is lanes.View plus llama-swap's state.
@@ -145,6 +156,7 @@ func (s *LanesService) Get() LanesView {
 	s.mu.Unlock()
 
 	out.View = lanes.Build(in)
+	s.addCalibration(&out.View, models, global)
 	addLoadInfo(&out.View, loadInfo)
 	for i := range out.View.Lanes {
 		for j := range out.View.Lanes[i].Models {

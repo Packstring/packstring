@@ -4,7 +4,9 @@
   import type { LanesView } from '../bindings/github.com/packstring/packstring/models';
   import type { Model } from '../bindings/github.com/packstring/packstring/internal/lanes/models';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
+  import type { ConfigPreview } from '../bindings/github.com/packstring/packstring/models';
   import { guardSave } from './saveGuardState.svelte';
+  import ConfigDiff from './ConfigDiff.svelte';
 
   let {
     onOpenConfig,
@@ -61,6 +63,8 @@
   let dropTarget = $state<number | null>(null);
   let moving = $state<string | null>(null);
   let moveNote = $state('');
+  let savingPreview = $state(false);
+  let pendingPreview = $state<{ kind: 'move' | 'remove'; id: string; gpu: number | null; preview: ConfigPreview } | null>(null);
 
   // A model "sits" on a lane when it's pinned to exactly that GPU.
   const laneOf = (m: Model) => ((m.gpus?.length ?? 0) === 1 ? m.gpus![0] : null);
@@ -68,21 +72,20 @@
 
   async function move(m: Model, gpu: number) {
     if (laneOf(m) === gpu) return;
-    if (!(await guardSave(`Moving ${m.name || m.id}`))) return;
     moving = m.id;
     moveNote = '';
     actionError = '';
     try {
-      const r = await ModelsService.Move(m.id, gpu);
-      if (r.moved) {
-        moveNote = `${m.name || m.id} → ${gpuByIndex[gpu]?.name}: ${(r.notes ?? []).join('; ')}${loaded(m) ? '. Reloading it there.' : ''}`;
+      const preview = await ModelsService.PreviewMove(m.id, gpu);
+      if (preview.current === preview.text) {
+        moveNote = `${m.name || m.id}: ${(preview.notes ?? []).join('; ')}`;
+        moving = null;
+        await refresh();
       } else {
-        actionError = `${m.id}: ${r.error}`;
+        pendingPreview = { kind: 'move', id: m.id, gpu, preview };
       }
-      await refresh();
     } catch (e) {
       actionError = `${m.id}: ${e}`;
-    } finally {
       moving = null;
     }
   }
@@ -93,20 +96,49 @@
 
   async function remove(m: Model) {
     confirmRemove = null;
-    if (!(await guardSave(`Removing ${m.name || m.id}`))) return;
     removing = m.id;
     moveNote = '';
     actionError = '';
     try {
-      const r = await ModelsService.Remove(m.id);
-      if (r.removed) moveNote = `Removed ${m.name || m.id}. Its file is still on disk; Config → History can undo this.`;
-      else actionError = `${m.id}: ${r.error}`;
-      await refresh();
+      const preview = await ModelsService.PreviewRemove(m.id);
+      pendingPreview = { kind: 'remove', id: m.id, gpu: null, preview };
     } catch (e) {
       actionError = `${m.id}: ${e}`;
-    } finally {
       removing = null;
     }
+  }
+
+  async function savePreview() {
+    const pending = pendingPreview;
+    if (!pending) return;
+    savingPreview = true;
+    try {
+      const what = pending.kind === 'move' ? `Moving ${pending.id}` : `Removing ${pending.id}`;
+      if (!(await guardSave(what))) return;
+      if (pending.kind === 'move') {
+        const r = await ModelsService.SaveMove(pending.id, pending.gpu!, pending.preview);
+        if (r.moved) moveNote = `${pending.id} → ${gpuByIndex[pending.gpu!]?.name}: ${(r.notes ?? []).join('; ')}`;
+        else actionError = `${pending.id}: ${r.error}`;
+      } else {
+        const r = await ModelsService.SaveRemove(pending.id, pending.preview);
+        if (r.removed) moveNote = `Removed ${pending.id}. Its file is still on disk; Config → History can undo this.`;
+        else actionError = `${pending.id}: ${r.error}`;
+      }
+      pendingPreview = null;
+      moving = null;
+      removing = null;
+      await refresh();
+    } catch (e) {
+      actionError = `${pending.id}: ${e}`;
+    } finally {
+      savingPreview = false;
+    }
+  }
+
+  function cancelPreview() {
+    pendingPreview = null;
+    moving = null;
+    removing = null;
   }
 
   function onDragStart(e: DragEvent, m: Model) {
@@ -136,6 +168,7 @@
   ]);
 
   const gib = (mib: number) => (mib / 1024).toFixed(1);
+  const calibrationDelta = (m: Model) => m.estimatedMiB ? Math.abs(m.measuredMiB - m.estimatedMiB) / m.estimatedMiB : 0;
   const gpuByIndex = $derived(Object.fromEntries((view?.lanes ?? []).map((l) => [l.gpu.index, l.gpu])) as Record<number, GPU>);
   const pct = (g: GPU) => {
     const s = samples[g.index];
@@ -199,6 +232,11 @@
         </span>
       {/if}
     </div>
+    {#if m.state === 'ready' && m.measuredMiB > 0}
+      <p class="small calibration" class:warn={calibrationDelta(m) > 0.1}>
+        Uses {gib(m.measuredMiB)} GiB (estimate was {gib(m.estimatedMiB)})
+      </p>
+    {/if}
     {#if m.state === 'starting'}
       {@const current = loadStageIndex(m)}
       <div class="load-progress" role="status" aria-label={`${loadStageLabel(m)} ${elapsed(m)} elapsed`}>
@@ -286,6 +324,18 @@
   {#if view?.error}<p class="err">{view.error}</p>{/if}
   {#if actionError}<p class="err">{actionError}</p>{/if}
   {#if moveNote}<p class="ok small">{moveNote}</p>{/if}
+
+  {#if pendingPreview}
+    <ConfigDiff
+      original={pendingPreview.preview.current}
+      modified={pendingPreview.preview.text}
+      title={pendingPreview.kind === 'move' ? 'Review moved model' : 'Review removed model'}
+      notes={pendingPreview.preview.notes ?? []}
+      warnings={pendingPreview.preview.warnings ?? []}
+      busy={savingPreview}
+      onDecision={(save) => (save ? savePreview() : cancelPreview())}
+    />
+  {/if}
 
   {#if firstLoad}
     <p class="muted">Reading config and asking each llama-server build for its devices…</p>

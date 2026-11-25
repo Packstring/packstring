@@ -13,6 +13,12 @@ func TestClampZoom(t *testing.T) {
 	}
 }
 
+func TestVersionDefault(t *testing.T) {
+	if got := (&UIService{}).Version(); got != "dev" {
+		t.Fatalf("Version() = %q, want dev", got)
+	}
+}
+
 func TestReadmeImagesSetting(t *testing.T) {
 	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json"), s: defaultSettings()}
 	u := &UIService{st: st}

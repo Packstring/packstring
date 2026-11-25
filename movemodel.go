@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/packstring/packstring/internal/capacity"
+	"github.com/packstring/packstring/internal/calibration"
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/estimator"
@@ -83,15 +84,12 @@ func isLMStudioVendorPath(e string) bool {
 	return strings.HasPrefix(low, "path=") && strings.Contains(low, `\extensions\backends\vendor\`)
 }
 
-// Move pins a model to another GPU: --device changes, and if the model's
-// llama-server build can't see that GPU it switches to one that can (CUDA
-// for NVIDIA, Vulkan or ROCm for AMD). Its VRAM reservation moves to the new
-// card's pool. If the model was loaded it is loaded again on the new GPU.
-func (m *ModelsService) Move(id string, gpuIndex int) MoveResult {
-	fail := func(f string, a ...any) MoveResult {
+// PreviewMove builds a moved model config without writing it.
+func (m *ModelsService) PreviewMove(id string, gpuIndex int) (ConfigPreview, error) {
+	fail := func(f string, a ...any) (ConfigPreview, error) {
 		msg := fmt.Sprintf(f, a...)
 		logEvent(id, logstore.Warn, "Couldn't move %s to GPU %d: %s", id, gpuIndex, msg)
-		return MoveResult{Error: msg}
+		return ConfigPreview{}, fmt.Errorf("%s", msg)
 	}
 
 	d, err := m.loadConfig()
@@ -155,7 +153,7 @@ func (m *ModelsService) Move(id string, gpuIndex int) MoveResult {
 		notes = append(notes, fmt.Sprintf("switched to %s, which can use %s", pick.Label, target.Name))
 	}
 	if newBin == "" && len(c.Devices) == 1 && c.Devices[0] == dev {
-		return MoveResult{Moved: true, Notes: []string{"already on " + target.Name}}
+		return ConfigPreview{Current: d.Text, Text: d.Text, BaseHash: d.Hash, Notes: []string{"already on " + target.Name}}, nil
 	}
 
 	newCmd, err := lanes.Retarget(s.Cmd, dev, newBin)
@@ -196,7 +194,12 @@ func (m *ModelsService) Move(id string, gpuIndex int) MoveResult {
 		if size, ok := configstore.CapacityPools(text)[pool]; ok {
 			pools[pool] = size
 		}
-		need := est.PerGPUMiB[0]
+		backend := library.FrameworkOf(c.Binary)
+		if newBin != "" {
+			backend = library.FrameworkOf(newBin)
+		}
+		correction := m.lanes.correction(backend)
+		need := calibration.ApplyMiB(est.PerGPUMiB[0], correction)
 		if need > pools[pool] {
 			return fail("%s needs ~%.1f GiB, more than %s's %.1f GiB; lower its context or use a smaller quant", id, gib(need), target.Name, gib(pools[pool]))
 		}
@@ -210,15 +213,28 @@ func (m *ModelsService) Move(id string, gpuIndex int) MoveResult {
 			return fail("couldn't update capacities (%v)", err)
 		}
 		notes = append(notes, fmt.Sprintf("reserves ~%.1f GiB on %s", gib(need), target.Name))
+		if note := calibration.Note(correction); note != "" {
+			notes = append(notes, "calibration "+note)
+		}
 	default:
 		notes = append(notes, "your config uses "+mode+" routing; check its groups still make sense")
 	}
 
+	return ConfigPreview{Current: d.Text, Text: normalizeConfigText(text), BaseHash: d.Hash, Notes: notes, ID: id}, nil
+}
+
+// SaveMove writes a previously reviewed move. The model is loaded again on
+// its new GPU when it was running before the config reload.
+func (m *ModelsService) SaveMove(id string, gpuIndex int, p ConfigPreview) MoveResult {
+	fail := func(msg string) MoveResult {
+		logEvent(id, logstore.Warn, "Couldn't move %s to GPU %d: %s", id, gpuIndex, msg)
+		return MoveResult{Error: msg}
+	}
 	prev := m.lanes.RunningIDs()
-	res, err := m.cfg.save(text, d.Hash, false)
+	res, err := m.cfg.save(p.Text, p.BaseHash, false)
 	switch {
 	case err != nil:
-		return fail("%v", err)
+		return fail(err.Error())
 	case res.Conflict:
 		return fail("config.yaml changed on disk meanwhile; try again")
 	case !res.Saved:
@@ -226,11 +242,9 @@ func (m *ModelsService) Move(id string, gpuIndex int) MoveResult {
 		if len(res.Problems) > 0 {
 			msg += ": " + res.Problems[0].Message
 		}
-		return fail("%s", msg)
+		return fail(msg)
 	}
-	// llama-swap stops everything on reload; this brings back what was
-	// running, the moved model included (now on its new GPU).
-	logEvent(id, logstore.Info, "Moved %s: %s", id, strings.Join(notes, "; "))
+	logEvent(id, logstore.Info, "Moved %s to GPU %d: %s", id, gpuIndex, strings.Join(p.Notes, "; "))
 	m.lanes.RestoreAfterReload(prev, "")
-	return MoveResult{Moved: true, Notes: notes}
+	return MoveResult{Moved: true, Notes: p.Notes}
 }
