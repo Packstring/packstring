@@ -65,6 +65,7 @@ func NewBenchService(models *ModelsService, lanes *LanesService) *BenchService {
 	if dir, err := os.UserCacheDir(); err == nil {
 		if store, err := bench.Open(filepath.Join(dir, "Packstring", "bench.json")); err == nil {
 			s.store = store
+			models.setBenchStore(store)
 		} else {
 			logEvent("", logstore.Warn, "benchmark store disabled: %v", err)
 		}
@@ -411,7 +412,8 @@ func trimStderr(s string) string {
 // buildIdentity names a build by its folder, which is where Packstring puts
 // the tag and flavor ("…\builds\b12631-rocm-10.0\llama-server.exe" → b12631,
 // rocm-10.0). It's given llama-server.exe's path; using the file name made
-// every record's flavor "llama-server".
+// every record's flavor "llama-server". Older records therefore have a
+// misleading BuildFlavor, but their BuildPath still matches the build.
 func buildIdentity(serverPath, version string) (string, string) {
 	p := strings.ReplaceAll(serverPath, `\`, `/`)
 	if name := strings.TrimSuffix(strings.ToLower(path.Base(p)), ".exe"); name == "llama-server" {
@@ -419,18 +421,18 @@ func buildIdentity(serverPath, version string) (string, string) {
 			p = dir
 		}
 	}
-	base := path.Base(p)
-	parts := strings.SplitN(base, "-", 2)
+	folder := path.Base(p)
+	parts := strings.SplitN(folder, "-", 2)
 	if version != "" {
 		if len(parts) == 2 && strings.EqualFold(parts[0], version) {
 			return version, parts[1]
 		}
-		return version, base
+		return version, folder
 	}
 	if len(parts) == 2 && strings.HasPrefix(strings.ToLower(parts[0]), "b") {
 		return parts[0], parts[1]
 	}
-	return "", base
+	return "", folder
 }
 
 func (s *BenchService) emit(p BenchProgress) {

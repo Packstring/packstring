@@ -313,7 +313,13 @@
     const index = benchGPU;
     return index === null ? [] : builds.filter((b) => b.checked && !b.error && !!b.benchPath && (b.gpus ?? []).includes(index));
   });
-  const benchRowsFor = (gpu: number) => benchResults.filter((r) => r.gpu === gpu && r.preset === benchPreset);
+  // Match results to a GPU by name: GPU numbers can change between runs (the
+  // 4070 Ti SUPER was GPU 2 when benchmarked, GPU 1 later). Unnamed records
+  // fall back to the number.
+  const benchRowsFor = (gpu: number) => {
+    const name = gpuBy[gpu]?.name ?? '';
+    return benchResults.filter((r) => (r.gpuName && name ? r.gpuName.trim().toLowerCase() === name.trim().toLowerCase() : r.gpu === gpu) && r.preset === benchPreset);
+  };
   const fastest = (rows: BenchRecord[], field: 'ppTokS' | 'tgTokS') => Math.max(...rows.map((r) => r[field]), 0);
   // Name a result's build so CUDA, Vulkan and ROCm runs of the same llama.cpp
   // version can be told apart: the installed build's label ("b12627 CUDA
@@ -350,6 +356,7 @@
   let selGPUs: number[] = $state([]);
   let share = $state(60);
   let backend = $state('');
+  let backendManual = $state(false);
   let ctx = $state(8192);
   let kv = $state('f16');
   let flashAttn = $state('on');
@@ -392,6 +399,7 @@
     }
     if (selGPUs.length === 2) share = defaultShare();
     backend = '';
+    backendManual = false;
     presetName = 'Chat';
     loadSwitchOptions(m.inConfig ?? []);
     benchGPU = (m.fits ?? []).find((f) => f.status === 'fits')?.gpu ?? (m.fits ?? [])[0]?.gpu ?? gpus[0]?.index ?? null;
@@ -411,29 +419,25 @@
     selGPUs = selGPUs.includes(i) ? selGPUs.filter((x) => x !== i) : [...selGPUs, i];
     if (selGPUs.length === 2) share = defaultShare();
     backend = '';
+    backendManual = false;
   }
 
-  // Builds that can see every selected GPU. Default: CUDA when all selected
-  // cards are NVIDIA, ROCm for all-AMD if present, else Vulkan; newest first.
+  // Builds that can see every selected GPU. The Go plan chooses the automatic
+  // build from benchmark records; this list remains the manual override.
   const usable = $derived(builds.filter((b) => b.checked && !b.error && selGPUs.every((g) => (b.gpus ?? []).includes(g))));
   const checking = $derived(builds.some((b) => !b.checked));
-  const preferred = $derived.by(() => {
-    const vendors = new Set(selGPUs.map((i) => gpuBy[i]?.vendor));
-    const want = vendors.size === 1 && vendors.has('nvidia') ? 'CUDA' : vendors.size === 1 && vendors.has('amd') ? 'ROCm' : '';
-    return usable.find((b) => want && b.framework === want) ?? usable.find((b) => b.framework === 'Vulkan') ?? usable[0];
-  });
-  $effect(() => {
-    if (selected && (!backend || !usable.some((b) => b.path === backend)) && preferred) backend = preferred.path;
-  });
 
-  const request = $derived<PlaceRequest | null>(
-    selected
+  const request = $derived.by(() => {
+    // Build checks finish asynchronously; keep the plan reactive to them even
+    // while the automatic backend value is still blank.
+    void builds.length;
+    return selected
       ? {
           model: selected.path,
           mmproj: vision && selected.mmproj ? selected.mmproj : '',
           gpus: selGPUs,
           split: selGPUs.length === 2 ? [share, 100 - share] : null,
-          backend,
+          backend: backendManual ? backend : '',
           ctx,
           kv,
           flashAttn,
@@ -442,8 +446,8 @@
           name,
           preset: presetName,
         }
-      : null,
-  );
+      : null;
+  });
 
   $effect(() => {
     const r = request;
@@ -454,7 +458,10 @@
     let active = true;
     const t = setTimeout(async () => {
       const nextPlan = await ModelsService.Plan(r);
-      if (active) plan = nextPlan;
+      if (active) {
+        plan = nextPlan;
+        if (!backendManual && nextPlan.backend) backend = nextPlan.backend;
+      }
     }, 200);
     return () => {
       active = false;
@@ -979,11 +986,12 @@
 
         <label class="field">
           <span class="lbl">llama-server build</span>
-          <select bind:value={backend} disabled={!usable.length}>
+          <select bind:value={backend} onchange={() => (backendManual = true)} disabled={!usable.length}>
             {#each usable as b (b.path)}
               <option value={b.path}>{b.label} — {(b.devices ?? []).filter((d) => selGPUs.includes(d.gpu)).map((d) => d.name).join(', ')}</option>
             {/each}
           </select>
+          {#if plan?.buildReason}<span class="muted small">Automatic choice: {plan.buildReason}</span>{/if}
           {#if checking}<span class="muted small">Checking builds…</span>{/if}
           {#if !checking && !usable.length}
             <span class="warn small">No build can use {selGPUs.length > 1 ? 'all of these GPUs' : 'this GPU'}. <button class="link" onclick={openBuilds}>Download an official build</button> or <button class="link" onclick={addBuild}>add your own…</button></span>
@@ -1068,6 +1076,7 @@
       original={addPreview.current}
       modified={addPreview.text}
       title="Review added model"
+      notes={addPreview.notes ?? []}
       warnings={addPreview.warnings ?? []}
       busy={busy}
       onDecision={(save) => (save ? saveAdd() : cancelAdd())}
@@ -1091,6 +1100,7 @@
       original={movePreview.current}
       modified={movePreview.text}
       title="Review faster benchmark build"
+      notes={movePreview.notes ?? []}
       warnings={movePreview.warnings ?? []}
       busy={moveBusy}
       onDecision={(save) => (save ? saveMove() : (movePreview = null))}
