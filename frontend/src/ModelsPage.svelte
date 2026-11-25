@@ -3,6 +3,7 @@
   import { Browser } from '@wailsio/runtime';
   import { ConfigService, ModelsService, PresetsService } from '../bindings/github.com/packstring/packstring';
   import { guardSave } from './saveGuardState.svelte';
+  import ConfigDiff from './ConfigDiff.svelte';
   import type {
     BackendView,
     LibraryModel,
@@ -15,6 +16,7 @@
   import type { GPU } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import type { Release } from '../bindings/github.com/packstring/packstring/internal/builds/models';
   import type { Download } from '../bindings/github.com/packstring/packstring/models';
+  import type { ConfigPreview } from '../bindings/github.com/packstring/packstring/models';
 
   // preselect: GPU index chosen from a lane's "+ Add model"; null = none.
   let { preselect = null, onAdded }: { preselect?: number | null; onAdded?: (id: string) => void } = $props();
@@ -227,6 +229,8 @@
   let plan = $state<PlacePlan | null>(null);
   let busy = $state(false);
   let result = $state('');
+  let addPreview = $state<ConfigPreview | null>(null);
+  let addPreviewLoad = false;
 
   // Choosing a model resets the form to sensible defaults (like LM Studio).
   function choose(m: LibraryModel) {
@@ -310,25 +314,44 @@
   async function add(load: boolean) {
     if (!request) return;
     const req = request;
-    if (!(await guardSave(`Adding ${req.name || req.id || 'the model'}`))) return;
     busy = true;
     result = '';
     try {
-      const r = await ModelsService.Add(req, load);
+      addPreview = await ModelsService.PreviewAdd(req);
+      addPreviewLoad = load;
+    } catch (e) {
+      result = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function saveAdd() {
+    const p = addPreview;
+    if (!p || !request) return;
+    if (!(await guardSave(`Adding ${request.name || request.id || 'the model'}`))) return;
+    busy = true;
+    try {
+      const r = await ModelsService.SaveAdd(p, addPreviewLoad);
+      addPreview = null;
       if (r.saved) {
-        result = load ? `Added ${r.id}; loading it now.` : `Added ${r.id} to llama-swap.`;
+        result = addPreviewLoad ? `Added ${r.id}; loading it now.` : `Added ${r.id} to llama-swap.`;
         await loadLibrary();
         await loadConfigured();
         onAdded?.(r.id);
       } else {
         result = r.error || 'Not saved';
-        for (const p of r.problems ?? []) result += `\n${p.line ? 'line ' + p.line + ': ' : ''}${p.message}`;
+        for (const problem of r.problems ?? []) result += `\n${problem.line ? 'line ' + problem.line + ': ' : ''}${problem.message}`;
       }
     } catch (e) {
       result = String(e);
     } finally {
       busy = false;
     }
+  }
+
+  function cancelAdd() {
+    addPreview = null;
   }
 
   async function addFolder() {
@@ -652,6 +675,17 @@
       {/if}
     </div>
   </div>
+
+  {#if addPreview}
+    <ConfigDiff
+      original={addPreview.current}
+      modified={addPreview.text}
+      title="Review added model"
+      warnings={addPreview.warnings ?? []}
+      busy={busy}
+      onDecision={(save) => (save ? saveAdd() : cancelAdd())}
+    />
+  {/if}
 
   {#if presetDialog}
     <div class="backdrop" role="presentation">

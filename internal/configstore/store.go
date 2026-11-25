@@ -66,26 +66,38 @@ func (s *Store) Load() (Doc, error) {
 // edit started from; if the file on disk no longer matches it, Save returns
 // ErrConflict and writes nothing. Pass "" to skip the check (e.g. "keep mine").
 func (s *Store) Save(text, baseHash string) (Doc, error) {
+	d, _, err := s.SaveWithBackup(text, baseHash)
+	return d, err
+}
+
+// SaveWithBackup writes text and returns the automatic backup it made.
+// The backup ID lets a caller offer an exact rollback after a later failure.
+func (s *Store) SaveWithBackup(text, baseHash string) (Doc, string, error) {
 	cur, err := os.ReadFile(s.Path)
 	exists := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return Doc{}, err
+		return Doc{}, "", err
 	}
 	if exists && baseHash != "" && HashText(string(cur)) != baseHash {
-		return Doc{}, ErrConflict
+		return Doc{}, "", ErrConflict
 	}
 	if exists && string(cur) == text {
-		return s.Load() // nothing to do
+		d, err := s.Load() // nothing to do
+		return d, "", err
 	}
+	backupID := ""
 	if exists {
-		if err := s.backup(cur); err != nil {
-			return Doc{}, fmt.Errorf("backup: %w", err)
+		var backupErr error
+		backupID, backupErr = s.backup(cur)
+		if backupErr != nil {
+			return Doc{}, "", fmt.Errorf("backup: %w", backupErr)
 		}
 	}
 	if err := writeAtomic(s.Path, []byte(text)); err != nil {
-		return Doc{}, err
+		return Doc{}, "", err
 	}
-	return s.Load()
+	d, err := s.Load()
+	return d, backupID, err
 }
 
 func (s *Store) backupDir() string {
@@ -170,10 +182,10 @@ func (s *Store) writeMetadata(names map[string]string) error {
 // than existing ones and be pruned first.
 func stamp() string { return time.Now().Format("20060102-150405.000000000") }
 
-func (s *Store) backup(content []byte) error {
+func (s *Store) backup(content []byte) (string, error) {
 	dir := s.backupDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return "", err
 	}
 	ts := stamp() // one stamp, so the -n suffix is what separates collisions
 	name := fmt.Sprintf("%s-%s%s", s.base(), ts, s.ext())
@@ -182,15 +194,18 @@ func (s *Store) backup(content []byte) error {
 		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 			break
 		} else if err != nil {
-			return err
+			return "", err
 		}
 		name = fmt.Sprintf("%s-%s-%d%s", s.base(), ts, n, s.ext())
 		path = filepath.Join(dir, name)
 	}
 	if err := os.WriteFile(path, content, 0o644); err != nil {
-		return err
+		return "", err
 	}
-	return s.pruneBackups()
+	if err := s.pruneBackups(); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 // Backups lists backup files, newest first.
