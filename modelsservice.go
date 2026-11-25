@@ -102,6 +102,8 @@ type LibraryModel struct {
 	Fits     []GPUFit `json:"fits"`
 	Overall  string   `json:"overall"`
 	InConfig []string `json:"inConfig"` // llama-swap model IDs already using this file
+	Layers   int      `json:"layers"`
+	Experts  int      `json:"experts"` // MoE expert count; 0 for dense models
 }
 
 // Hidden is a .gguf the library won't offer, and why.
@@ -249,6 +251,7 @@ func (m *ModelsService) Library() LibraryView {
 		lm := LibraryModel{
 			Entry: e, Arch: ie.info.Arch, Params: ie.info.Parameters, Quant: ie.info.Quant,
 			MaxCtx: ie.info.MaxCtx, NeedMiB: ie.need, InConfig: used[strings.ToLower(e.Path)],
+			Layers: ie.info.Layers, Experts: ie.info.ExpertCount,
 		}
 		best := FitTooBig
 		rank := map[string]int{FitNow: 0, FitWhenFree: 1, FitOthers: 2, FitSplit: 3, FitTooBig: 4}

@@ -61,6 +61,9 @@
   let benchResults = $state<BenchRecord[]>([]);
   let benchProgress = $state<BenchProgressModel | null>(null);
   let benchError = $state('');
+  let benchCPUMoE = $state(0); // MoE layers whose experts stay on the CPU (-ncmoe)
+  let benchSuggestNote = $state('');
+  let suggesting = $state(false);
   let movePreview = $state<ConfigPreview | null>(null);
   let moveModelID = $state('');
   let moveGPU = $state(0);
@@ -379,6 +382,8 @@
     benchBuilds = [];
     benchProgress = null;
     benchError = '';
+    benchCPUMoE = 0;
+    benchSuggestNote = '';
   }
 
   function defaultShare() {
@@ -501,10 +506,31 @@
     benchError = '';
     benchProgress = { modelPath: selected.path, state: 'running', buildPath: '', buildLabel: '', completed: 0, total: benchBuilds.length, message: 'Starting benchmark…', error: '' };
     try {
-      await BenchService.Run(selected.path, benchGPU, benchBuilds, benchPreset);
+      await BenchService.Run(selected.path, benchGPU, benchBuilds, benchPreset, selected.experts > 0 ? Math.max(0, Math.floor(Number(benchCPUMoE) || 0)) : 0);
     } catch (e) {
       benchProgress = null;
       benchError = String(e);
+    }
+  }
+
+  async function suggestCPUMoE() {
+    if (!selected || benchGPU === null) return;
+    suggesting = true;
+    benchSuggestNote = '';
+    try {
+      const n = await BenchService.SuggestCPUMoE(selected.path, benchGPU);
+      if (n < 0) {
+        benchSuggestNote = `Doesn't fit ${benchGPUModel?.name ?? 'this GPU'} even with every layer's experts on the CPU.`;
+      } else {
+        benchCPUMoE = n;
+        benchSuggestNote = n === 0
+          ? 'It fits without any CPU layers.'
+          : `${n} is the fewest that fit the free VRAM now. Fewer can spill into shared memory, which is much slower; more fit but run slower too.`;
+      }
+    } catch (e) {
+      benchSuggestNote = String(e);
+    } finally {
+      suggesting = false;
     }
   }
 
@@ -810,6 +836,17 @@
               </select>
             </label>
           </div>
+          {#if selected.experts > 0}
+            <div class="field">
+              <span class="lbl">CPU expert layers</span>
+              <div class="row wrap">
+                <input class="num" type="number" min="0" max={selected.layers || undefined} bind:value={benchCPUMoE} aria-label="CPU expert layers" />
+                <button disabled={benchGPU === null || suggesting} onclick={suggestCPUMoE}>Fewest that fit</button>
+                <span class="muted small">of {selected.layers} layers · keeps those layers' experts in system RAM (llama.cpp <code>-ncmoe</code>) so a MoE model too big for the GPU can still run there</span>
+              </div>
+              {#if benchSuggestNote}<span class="muted small">{benchSuggestNote}</span>{/if}
+            </div>
+          {/if}
           <div class="field">
             <span class="lbl">Builds to compare</span>
             <div class="bench-builds">
@@ -834,16 +871,18 @@
               <div class="bench-results">
                 <h4>{g.name}</h4>
                 <table class="bench-table small">
-                  <thead><tr><th>Build</th><th>Prompt tok/s</th><th>Generation tok/s</th><th>When</th><th></th></tr></thead>
+                  <thead><tr><th>Build</th>{#if rows.some((r) => r.settings?.cpuMoe)}<th>CPU layers</th>{/if}<th>Prompt tok/s</th><th>Generation tok/s</th><th>When</th><th></th></tr></thead>
                   <tbody>
                     {#each rows as r (r.date + r.buildPath)}
                       <tr class:fastest-row={r.tgTokS === tgFast}>
                         <td title={r.buildPath}>{r.buildTag || r.buildFlavor || r.buildPath}</td>
+                        {#if rows.some((x) => x.settings?.cpuMoe)}<td>{r.settings?.cpuMoe || '–'}</td>{/if}
                         <td class:fastest-cell={r.ppTokS === ppFast}>{r.ppTokS.toFixed(1)} ± {r.ppStddev.toFixed(1)}</td>
                         <td class:fastest-cell={r.tgTokS === tgFast}>{r.tgTokS.toFixed(1)} ± {r.tgStddev.toFixed(1)}</td>
                         <td>{new Date(r.date).toLocaleString()}</td>
                         <td>
-                          {#if r.tgTokS === tgFast && selected.inConfig?.length && !configuredFor(r)}
+                          <!-- Not for CPU-layer runs: the model's config doesn't keep experts on the CPU, so switching build alone wouldn't match. -->
+                          {#if r.tgTokS === tgFast && !r.settings?.cpuMoe && selected.inConfig?.length && !configuredFor(r)}
                             <button class="link" onclick={() => useBenchmarkBuild(r)}>Use faster build</button>
                           {/if}
                         </td>
@@ -1163,6 +1202,7 @@
   .benchmark-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 10px; background: var(--bg); }
   .benchmark-box h3 { margin: 0; }
   .bench-builds { display: grid; gap: 5px; }
+  input.num { width: 5em; }
   .bench-results { overflow-x: auto; }
   .bench-results h4 { margin: 8px 0 4px; font-size: 13px; }
   .bench-table { border-collapse: collapse; width: 100%; }

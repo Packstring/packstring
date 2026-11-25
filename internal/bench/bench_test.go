@@ -72,3 +72,21 @@ func TestStoreRoundTripAndPrune(t *testing.T) {
 		t.Fatalf("loaded = %+v, err=%v", loaded, err)
 	}
 }
+
+func TestArgsForCPUMoE(t *testing.T) {
+	s, _ := SettingsForPreset(PresetQuick)
+	s.CPUMoE = 3
+	args, err := ArgsFor(`C:\m\Inkling.gguf`, "CUDA0", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(args, " ")
+	if !strings.Contains(got, "-ncmoe 3") || !strings.HasSuffix(got, "-o json") {
+		t.Fatalf("args = %q", got)
+	}
+	s.CPUMoE = 0
+	args, _ = ArgsFor(`C:\m\Inkling.gguf`, "CUDA0", s)
+	if strings.Contains(strings.Join(args, " "), "-ncmoe") {
+		t.Fatal("-ncmoe passed with 0 CPU layers")
+	}
+}
