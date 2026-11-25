@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -407,9 +408,16 @@ func trimStderr(s string) string {
 	return s
 }
 
-func buildIdentity(path, version string) (string, string) {
-	base := filepath.Base(strings.ReplaceAll(path, `\`, `/`))
-	base = strings.TrimSuffix(base, filepath.Ext(base))
+// buildIdentity names a build by its folder, which is where Packstring puts
+// the tag and flavor ("…\builds\b12631-rocm-10.0\llama-server.exe" → b12631,
+// rocm-10.0). It's given llama-server.exe's path; using the file name made
+// every record's flavor "llama-server".
+func buildIdentity(serverPath, version string) (string, string) {
+	p := strings.ReplaceAll(serverPath, `\`, `/`)
+	if strings.EqualFold(path.Ext(p), ".exe") {
+		p = path.Dir(p)
+	}
+	base := path.Base(p)
 	parts := strings.SplitN(base, "-", 2)
 	if version != "" {
 		if len(parts) == 2 && strings.EqualFold(parts[0], version) {

@@ -312,6 +312,17 @@
   });
   const benchRowsFor = (gpu: number) => benchResults.filter((r) => r.gpu === gpu && r.preset === benchPreset);
   const fastest = (rows: BenchRecord[], field: 'ppTokS' | 'tgTokS') => Math.max(...rows.map((r) => r[field]), 0);
+  // Name a result's build so CUDA, Vulkan and ROCm runs of the same llama.cpp
+  // version can be told apart: the installed build's label ("b12627 CUDA
+  // 12.4"), else its folder ("b12627-vulkan"). Older records stored
+  // "llama-server" as the flavor, so the path is used, not buildFlavor.
+  const benchBuildName = (r: BenchRecord) => {
+    const key = (p: string) => p.replace(/\//g, '\\').toLowerCase();
+    const b = builds.find((x) => key(x.path) === key(r.buildPath));
+    if (b?.label) return b.label.replace(/^llama\.cpp\s+/i, '');
+    const parts = r.buildPath.split(/[\\/]/).filter(Boolean);
+    return parts.length > 1 ? parts[parts.length - 2] : r.buildTag || r.buildPath;
+  };
 
   $effect(() => {
     const path = selectedPath;
@@ -915,7 +926,7 @@
                   <tbody>
                     {#each rows as r (r.date + r.buildPath)}
                       <tr class:fastest-row={r.tgTokS === tgFast}>
-                        <td title={r.buildPath}>{r.buildTag || r.buildFlavor || r.buildPath}</td>
+                        <td title={r.buildPath}>{benchBuildName(r)} <span class="muted">· {r.device}</span></td>
                         {#if rows.some((x) => x.settings?.cpuMoe)}<td>{r.settings?.cpuMoe || '–'}</td>{/if}
                         <td class:fastest-cell={r.ppTokS === ppFast}>{r.ppTokS.toFixed(1)} ± {r.ppStddev.toFixed(1)}</td>
                         <td class:fastest-cell={r.tgTokS === tgFast}>{r.tgTokS.toFixed(1)} ± {r.tgStddev.toFixed(1)}</td>
