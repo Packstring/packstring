@@ -9,6 +9,7 @@ package estimator
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	gguf "github.com/gpustack/gguf-parser-go"
@@ -57,7 +58,7 @@ func Info(path string) (Result, error) {
 	return Result{
 		Arch: a.Architecture, Name: md.Name, MaxCtx: int(a.MaximumContextLength),
 		Layers: int(a.BlockCount), Parameters: md.Parameters.String(),
-		Type: a.Type, Quant: md.FileTypeDescriptor,
+		Type: a.Type, Quant: quantLabel(f),
 	}, nil
 }
 
@@ -116,7 +117,7 @@ func remoteResult(f *gguf.GGUFFile, ctxSize int) Result {
 	out := Result{
 		Arch: a.Architecture, Name: f.Metadata().Name, MaxCtx: int(a.MaximumContextLength),
 		Layers: int(a.BlockCount), Parameters: f.Metadata().Parameters.String(), Type: a.Type,
-		Quant: f.Metadata().FileTypeDescriptor, FullOnGPU: s.FullOffloaded,
+		Quant: quantLabel(f), FullOnGPU: s.FullOffloaded,
 	}
 	for _, v := range s.VRAMs {
 		out.PerGPUMiB = append(out.PerGPUMiB, int(uint64(v.NonUMA)>>20)+overheadMiB)
@@ -189,10 +190,58 @@ func Estimate(r Request) (Result, error) {
 	out := Result{
 		RAMMiB: int(uint64(s.RAM.NonUMA) >> 20), Arch: a.Architecture, Name: f.Metadata().Name,
 		MaxCtx: int(a.MaximumContextLength), Layers: int(a.BlockCount), FullOnGPU: s.FullOffloaded,
-		Parameters: f.Metadata().Parameters.String(), Type: a.Type, Quant: f.Metadata().FileTypeDescriptor,
+		Parameters: f.Metadata().Parameters.String(), Type: a.Type, Quant: quantLabel(f),
 	}
 	for _, v := range s.VRAMs {
 		out.PerGPUMiB = append(out.PerGPUMiB, int(uint64(v.NonUMA)>>20)+overheadMiB)
 	}
 	return out, nil
+}
+
+// quantLabel names a model's quantisation. It is the file's own label
+// (general.file_type, e.g. "Q4_K_M") when that matches the tensor type
+// holding most of the weights. Some files declare one type but store most
+// weights in another: Unsloth's Inkling-2-Mini UD-Q4_K_XL says Q8_0, yet
+// 10.7 of its 16.4 GiB are NVFP4 experts. Then the label comes from the
+// tensors instead, e.g. "NVFP4 + Q8_0".
+func quantLabel(f *gguf.GGUFFile) string {
+	bytes := map[string]uint64{}
+	for _, t := range f.TensorInfos {
+		if t.Type == gguf.GGMLTypeF32 {
+			continue // norms and biases, never "the" quantisation
+		}
+		bytes[t.Type.String()] += t.Bytes()
+	}
+	return mixLabel(f.Metadata().FileTypeDescriptor, bytes)
+}
+
+// mixLabel is quantLabel's rule, kept pure for tests. A second type is named
+// when it holds at least a fifth of the weight bytes.
+func mixLabel(declared string, bytes map[string]uint64) string {
+	var total uint64
+	types := make([]string, 0, len(bytes))
+	for t, b := range bytes {
+		if b == 0 {
+			continue
+		}
+		total += b
+		types = append(types, t)
+	}
+	if total == 0 {
+		return declared
+	}
+	sort.Slice(types, func(i, j int) bool {
+		if bytes[types[i]] != bytes[types[j]] {
+			return bytes[types[i]] > bytes[types[j]]
+		}
+		return types[i] < types[j]
+	})
+	top := types[0]
+	if declared != "" && strings.HasPrefix(strings.ToUpper(declared), strings.ToUpper(top)) {
+		return declared // e.g. Q4_K_M whose weights are mostly Q4_K
+	}
+	if len(types) > 1 && bytes[types[1]]*5 >= total {
+		return top + " + " + types[1]
+	}
+	return top
 }

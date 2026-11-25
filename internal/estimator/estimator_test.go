@@ -40,3 +40,29 @@ func TestKVType(t *testing.T) {
 		t.Error("want error for unknown type")
 	}
 }
+
+func TestMixLabel(t *testing.T) {
+	const gib = 1 << 30
+	cases := []struct {
+		name     string
+		declared string
+		bytes    map[string]uint64
+		want     string
+	}{
+		// Real: Unsloth Inkling-2-Mini UD-Q4_K_XL declares Q8_0 (file_type 7).
+		{"declared type isn't the main one", "Q8_0", map[string]uint64{"NVFP4": 10_936 << 20, "Q8_0": 5_724 << 20, "BF16": 1}, "NVFP4 + Q8_0"},
+		// Real: SmolVLM-256M-Instruct-Q8_0.
+		{"plain file", "Q8_0", map[string]uint64{"Q8_0": 164 << 20}, "Q8_0"},
+		// A usual K-quant mix keeps its own name.
+		{"Q4_K_M keeps its name", "Q4_K_M", map[string]uint64{"Q4_K": 3 * gib, "Q6_K": 1 * gib}, "Q4_K_M"},
+		{"small second type not named", "Q8_0", map[string]uint64{"IQ4_XS": 9 * gib, "Q8_0": 1 * gib}, "IQ4_XS"},
+		{"no tensors", "F16", nil, "F16"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mixLabel(tc.declared, tc.bytes); got != tc.want {
+				t.Fatalf("mixLabel = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
