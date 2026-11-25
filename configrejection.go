@@ -42,6 +42,7 @@ func init() {
 var (
 	configRejectionRE = regexp.MustCompile(`(?i)\bfailed to reload config\b`)
 	configReloadedRE  = regexp.MustCompile(`(?i)\bconfiguration reloaded\b`)
+	levelPrefixRE     = regexp.MustCompile(`(?i)^\[(?:warn|error)\]`)
 )
 
 // configAccepted reports whether llama-swap logged a successful reload after
@@ -70,7 +71,7 @@ func detectConfigRejection(entries []logstore.Entry, savedAt, now time.Time) (st
 		}
 		text := strings.TrimSpace(e.Text)
 		if configRejectionRE.MatchString(text) {
-			text = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(text, "[WARN]"), "[ERROR]"))
+			text = strings.TrimSpace(levelPrefixRE.ReplaceAllString(text, ""))
 			if r := []rune(text); len(r) > 500 {
 				text = string(r[:500]) + "…"
 			}

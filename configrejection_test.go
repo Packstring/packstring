@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ func TestDetectConfigRejection(t *testing.T) {
 		// The line llama-swap v274 really logged for a bad config.yaml.
 		{name: "real reload failure", entry: logstore.Entry{Source: logstore.Proxy, Level: logstore.Warn, Time: t0.Add(time.Second), Text: `[WARN] failed to reload config: failed to parse config C:\Users\x\AppData\Roaming\Packstring\config.yaml: yaml: line 12: mapping values are not allowed in this context`}, now: t0.Add(2 * time.Second), want: true},
 		{name: "proxy error level", entry: logstore.Entry{Source: logstore.Proxy, Level: logstore.Error, Time: t0.Add(time.Second), Text: "[ERROR] failed to reload config: invalid model"}, now: t0.Add(2 * time.Second), want: true},
+		{name: "lowercase level prefix", entry: logstore.Entry{Source: logstore.Proxy, Level: logstore.Warn, Time: t0.Add(time.Second), Text: "[warn] failed to reload config: x"}, now: t0.Add(2 * time.Second), want: true},
 		{name: "model named config failing to start", entry: logstore.Entry{Source: logstore.Proxy, Level: logstore.Warn, Time: t0.Add(time.Second), Text: "[WARN] group: starting yaml-config-7b failed: upstream command exited prematurely"}, now: t0.Add(2 * time.Second), want: false},
 		{name: "model error is unrelated", entry: logstore.Entry{Source: logstore.Upstream, Level: logstore.Error, Time: t0.Add(time.Second), Text: "failed to reload config"}, now: t0.Add(2 * time.Second), want: false},
 		{name: "info is not rejection", entry: logstore.Entry{Source: logstore.Proxy, Level: logstore.Info, Time: t0.Add(time.Second), Text: "[INFO] configuration reloaded"}, now: t0.Add(2 * time.Second), want: false},
@@ -27,6 +29,9 @@ func TestDetectConfigRejection(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := detectConfigRejection([]logstore.Entry{tc.entry}, t0, tc.now)
+			if ok && strings.HasPrefix(strings.ToUpper(got), "[") {
+				t.Fatalf("level prefix not trimmed: %q", got)
+			}
 			if ok != tc.want {
 				t.Fatalf("detected = %v, want %v (%q)", ok, tc.want, got)
 			}
