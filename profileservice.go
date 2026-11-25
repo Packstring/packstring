@@ -1,0 +1,497 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/packstring/packstring/internal/capacity"
+	"github.com/packstring/packstring/internal/configstore"
+	"github.com/packstring/packstring/internal/estimator"
+	"github.com/packstring/packstring/internal/gpu"
+	"github.com/packstring/packstring/internal/lanes"
+)
+
+// Profile is a named set of model IDs that Packstring can load together.
+type Profile struct {
+	Name     string   `json:"name"`
+	ModelIDs []string `json:"modelIds"`
+	Note     string   `json:"note"`
+}
+
+// ProfileGPUFit is the estimate for one model on one GPU. FreeMiB is the
+// same live snapshot for every fit in a preview.
+type ProfileGPUFit struct {
+	GPU     int  `json:"gpu"`
+	NeedMiB int  `json:"needMiB"`
+	FreeMiB int  `json:"freeMiB"`
+	PoolMiB int  `json:"poolMiB"`
+	Known   bool `json:"known"`
+}
+
+// ProfileFit is the input to PreviewProfile. Keeping this separate from the
+// hardware/config lookup makes the switching decision pure and testable.
+type ProfileFit struct {
+	Needs []ProfileGPUFit `json:"needs"`
+	Error string          `json:"error"`
+}
+
+// ProfileGPUPlan shows the extra VRAM a switch must load after unloading the
+// old profile, and the resulting available space on that GPU.
+type ProfileGPUPlan struct {
+	GPU          int  `json:"gpu"`
+	NeedMiB      int  `json:"needMiB"`      // VRAM the models still to load need (kept ones already use theirs)
+	FreeMiB      int  `json:"freeMiB"`      // free now
+	AvailableMiB int  `json:"availableMiB"` // free once the models to unload are gone
+	TargetMiB    int  `json:"targetMiB"`    // all of the profile's models on this GPU
+	PoolMiB      int  `json:"poolMiB"`
+	Known        bool `json:"known"`
+	Fits         bool `json:"fits"` // NeedMiB fits in AvailableMiB
+}
+
+// ProfilePreview is shown before any model is unloaded.
+type ProfilePreview struct {
+	Profile     Profile          `json:"profile"`
+	Unload      []string         `json:"unload"`
+	Keep        []string         `json:"keep"`
+	Load        []string         `json:"load"`
+	GPUs        []ProfileGPUPlan `json:"gpus"`
+	Busy        []BusyModel      `json:"busy"`
+	BusyUnknown []string         `json:"busyUnknown"`
+	Problems    []string         `json:"problems"`
+	Token       string           `json:"token"`
+}
+
+// ProfileAction is one unload/load attempt made by Switch.
+type ProfileAction struct {
+	Model   string `json:"model"`
+	Action  string `json:"action"` // unload | load
+	Started bool   `json:"started"`
+	Error   string `json:"error"`
+}
+
+// ProfileSwitchResult reports each model operation. Loads are asynchronous in
+// LanesService, so Started means llama-swap accepted the load request; the
+// lanes page then shows its normal per-model progress.
+type ProfileSwitchResult struct {
+	Name    string          `json:"name"`
+	Preview ProfilePreview  `json:"preview"`
+	Actions []ProfileAction `json:"actions"`
+	Error   string          `json:"error"`
+}
+
+// PreviewProfile is the pure switching plan. A model already in the profile
+// is kept; models outside it are unloaded first; the rest are loaded after.
+func PreviewProfile(profile Profile, running []string, busy []BusyModel, fits map[string]ProfileFit) ProfilePreview {
+	out := ProfilePreview{Profile: cloneProfile(profile)}
+	wanted := map[string]bool{}
+	for _, id := range profile.ModelIDs {
+		if id != "" && !wanted[id] {
+			wanted[id] = true
+		}
+	}
+	runningSet := map[string]bool{}
+	for _, id := range running {
+		if id != "" {
+			runningSet[id] = true
+		}
+	}
+	for id := range runningSet {
+		if wanted[id] {
+			out.Keep = append(out.Keep, id)
+		} else {
+			out.Unload = append(out.Unload, id)
+		}
+	}
+	for _, id := range profile.ModelIDs {
+		if id != "" && !runningSet[id] && !slices.Contains(out.Load, id) {
+			out.Load = append(out.Load, id)
+		}
+	}
+	sort.Strings(out.Keep)
+	sort.Strings(out.Unload)
+
+	for _, b := range busy {
+		if slices.Contains(out.Unload, b.ID) {
+			out.Busy = append(out.Busy, b)
+		}
+	}
+	for _, id := range profile.ModelIDs {
+		if !wanted[id] {
+			continue
+		}
+		fit, ok := fits[id]
+		if !ok || fit.Error != "" {
+			addProfileProblem(&out, id, fit.Error)
+			continue
+		}
+		for _, n := range fit.Needs {
+			if !n.Known {
+				addProfileProblem(&out, id, "live VRAM is unavailable")
+				continue
+			}
+			profileGPUPlan(&out, n).TargetMiB += n.NeedMiB
+		}
+	}
+	for _, id := range out.Unload {
+		if fit, ok := fits[id]; ok && fit.Error == "" {
+			// An unloaded model's estimate becomes available to the new profile.
+			for _, n := range fit.Needs {
+				if !n.Known {
+					addProfileProblem(&out, id, "live VRAM is unavailable")
+					continue
+				}
+				plan := profileGPUPlan(&out, n)
+				plan.AvailableMiB += n.NeedMiB
+			}
+		} else if !ok || fit.Error != "" {
+			// We can still describe the switch, but cannot safely claim it fits.
+			addProfileProblem(&out, id, fits[id].Error)
+		}
+	}
+	for _, id := range out.Load {
+		fit, ok := fits[id]
+		if !ok || fit.Error != "" {
+			addProfileProblem(&out, id, fit.Error)
+			continue
+		}
+		for _, n := range fit.Needs {
+			if !n.Known {
+				addProfileProblem(&out, id, "live VRAM is unavailable")
+				continue
+			}
+			plan := profileGPUPlan(&out, n)
+			plan.NeedMiB += n.NeedMiB
+		}
+	}
+	for i := range out.GPUs {
+		p := &out.GPUs[i]
+		p.Fits = p.NeedMiB <= p.AvailableMiB && (p.PoolMiB <= 0 || p.TargetMiB <= p.PoolMiB)
+		if !p.Fits {
+			out.Problems = append(out.Problems, fmt.Sprintf("GPU %d needs %.1f GiB but only %.1f GiB is available after unloads", p.GPU, gib(p.NeedMiB), gib(p.AvailableMiB)))
+		}
+	}
+	return out
+}
+
+func cloneProfile(p Profile) Profile {
+	p.ModelIDs = append([]string(nil), p.ModelIDs...)
+	return p
+}
+
+func profileGPUPlan(out *ProfilePreview, n ProfileGPUFit) *ProfileGPUPlan {
+	for i := range out.GPUs {
+		if out.GPUs[i].GPU == n.GPU {
+			if out.GPUs[i].PoolMiB == 0 || (n.PoolMiB > 0 && n.PoolMiB < out.GPUs[i].PoolMiB) {
+				out.GPUs[i].PoolMiB = n.PoolMiB
+			}
+			return &out.GPUs[i]
+		}
+	}
+	out.GPUs = append(out.GPUs, ProfileGPUPlan{GPU: n.GPU, FreeMiB: n.FreeMiB, AvailableMiB: n.FreeMiB, PoolMiB: n.PoolMiB, Known: n.Known})
+	return &out.GPUs[len(out.GPUs)-1]
+}
+
+func addProfileProblem(out *ProfilePreview, id, detail string) {
+	if detail == "" {
+		detail = "VRAM estimate is unavailable"
+	}
+	problem := id + ": " + detail
+	if !slices.Contains(out.Problems, problem) {
+		out.Problems = append(out.Problems, problem)
+	}
+}
+
+// ProfilesService stores profiles and coordinates safe, previewed switches.
+type ProfilesService struct {
+	st       *settingsStore
+	sup      *SupervisorService
+	lanes    *LanesService
+	models   *ModelsService
+	mu       sync.Mutex
+	reviewed map[string]string
+}
+
+func NewProfilesService(st *settingsStore, sup *SupervisorService, lanes *LanesService, models *ModelsService) *ProfilesService {
+	return &ProfilesService{st: st, sup: sup, lanes: lanes, models: models, reviewed: map[string]string{}}
+}
+
+// List returns the saved profiles in their settings order.
+func (s *ProfilesService) List() []Profile {
+	set := s.st.get()
+	out := make([]Profile, len(set.Profiles))
+	for i, p := range set.Profiles {
+		out[i] = cloneProfile(p)
+	}
+	return out
+}
+
+// Save creates or replaces a profile with the same name.
+func (s *ProfilesService) Save(profile Profile) error {
+	profile.Name = strings.TrimSpace(profile.Name)
+	profile.Note = strings.TrimSpace(profile.Note)
+	if profile.Name == "" {
+		return errors.New("profile name is required")
+	}
+	seen := map[string]bool{}
+	ids := make([]string, 0, len(profile.ModelIDs))
+	for _, id := range profile.ModelIDs {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	profile.ModelIDs = ids
+	_, err := s.st.update(func(set *Settings) {
+		for i := range set.Profiles {
+			if strings.EqualFold(set.Profiles[i].Name, profile.Name) {
+				set.Profiles[i] = cloneProfile(profile)
+				return
+			}
+		}
+		set.Profiles = append(set.Profiles, cloneProfile(profile))
+	})
+	if err == nil {
+		s.mu.Lock()
+		delete(s.reviewed, profileKey(profile.Name))
+		s.mu.Unlock()
+	}
+	return err
+}
+
+// Delete removes a saved profile. It does not unload any model.
+func (s *ProfilesService) Delete(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("profile name is required")
+	}
+	_, err := s.st.update(func(set *Settings) {
+		set.Profiles = slices.DeleteFunc(set.Profiles, func(p Profile) bool { return strings.EqualFold(p.Name, name) })
+	})
+	if err == nil {
+		s.mu.Lock()
+		delete(s.reviewed, profileKey(name))
+		s.mu.Unlock()
+	}
+	return err
+}
+
+// Preview builds the live plan without changing llama-swap or settings.
+func (s *ProfilesService) Preview(name string) (ProfilePreview, error) {
+	preview, err := s.makePreview(name)
+	if err != nil {
+		return ProfilePreview{}, err
+	}
+	s.mu.Lock()
+	if s.reviewed == nil {
+		s.reviewed = map[string]string{}
+	}
+	s.reviewed[profileKey(name)] = preview.Token
+	s.mu.Unlock()
+	return preview, nil
+}
+
+// Switch performs the reviewed plan: unloads first, then requests each load.
+// Busy models are never cut off unless confirmBusy is true.
+func (s *ProfilesService) Switch(name string, confirmBusy bool) (ProfileSwitchResult, error) {
+	preview, err := s.makePreview(name)
+	result := ProfileSwitchResult{Name: name, Preview: preview}
+	if err != nil {
+		return result, err
+	}
+	s.mu.Lock()
+	reviewed := s.reviewed[profileKey(name)]
+	if reviewed != preview.Token {
+		s.mu.Unlock()
+		result.Error = "the live state changed; preview this profile again before switching"
+		return result, errors.New(result.Error)
+	}
+	delete(s.reviewed, profileKey(name))
+	s.mu.Unlock()
+	if len(preview.Problems) > 0 {
+		result.Error = strings.Join(preview.Problems, "; ")
+		return result, errors.New(result.Error)
+	}
+	if (len(preview.Busy) > 0 || len(preview.BusyUnknown) > 0) && !confirmBusy {
+		result.Error = "a model that is busy (or couldn't be checked) would be unloaded; confirm to go ahead"
+		return result, errors.New(result.Error)
+	}
+	for _, id := range preview.Unload {
+		a := ProfileAction{Model: id, Action: "unload"}
+		if err := s.lanes.Unload(id); err != nil {
+			a.Error = err.Error()
+			result.Actions = append(result.Actions, a)
+			result.Error = "unload failed; no new models were started"
+			return result, errors.New(result.Error + ": " + a.Error)
+		}
+		a.Started = true
+		result.Actions = append(result.Actions, a)
+	}
+	for _, id := range preview.Load {
+		a := ProfileAction{Model: id, Action: "load"}
+		if err := s.lanes.Load(id); err != nil {
+			a.Error = err.Error()
+			result.Error = "load failed"
+		} else {
+			a.Started = true
+		}
+		result.Actions = append(result.Actions, a)
+	}
+	return result, nil
+}
+
+func (s *ProfilesService) makePreview(name string) (ProfilePreview, error) {
+	profile, ok := s.profile(name)
+	if !ok {
+		return ProfilePreview{}, fmt.Errorf("profile %q was not found", name)
+	}
+	fits, err := s.profileFits()
+	if err != nil {
+		return ProfilePreview{}, err
+	}
+	busy, unknown, busyErr := s.lanes.busyState()
+	preview := PreviewProfile(profile, s.lanes.RunningIDs(), busy, fits)
+	if busyErr != nil && len(preview.Unload) > 0 {
+		addProfileProblem(&preview, "busy-check", "couldn't verify active requests: "+busyErr.Error())
+	}
+	for _, id := range unknown {
+		if slices.Contains(preview.Unload, id) {
+			// Not a problem that blocks the switch: like a busy model, the
+			// user confirms (Switch needs confirmBusy).
+			preview.BusyUnknown = append(preview.BusyUnknown, id)
+		}
+	}
+	sort.Strings(preview.BusyUnknown)
+	preview.Token = profilePreviewToken(preview)
+	return preview, nil
+}
+
+func profilePreviewToken(preview ProfilePreview) string {
+	preview.Token = ""
+	b, _ := json.Marshal(preview)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func profileKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+
+func (s *ProfilesService) profile(name string) (Profile, bool) {
+	for _, p := range s.List() {
+		if strings.EqualFold(p.Name, strings.TrimSpace(name)) {
+			return p, true
+		}
+	}
+	return Profile{}, false
+}
+
+func (s *ProfilesService) profileFits() (map[string]ProfileFit, error) {
+	info := s.sup.Info()
+	if info.Config == "" {
+		return nil, errors.New("no config file: check Settings")
+	}
+	d, err := configstore.New(info.Config).Load()
+	if err != nil {
+		return nil, err
+	}
+	models, err := configstore.Models(d.Text)
+	if err != nil {
+		return nil, err
+	}
+	view := s.lanes.Get()
+	if view.Error != "" {
+		return nil, errors.New(view.Error)
+	}
+	byID := map[string]lanes.Model{}
+	add := func(ms []lanes.Model) {
+		for _, m := range ms {
+			byID[m.ID] = m
+		}
+	}
+	for _, l := range view.Lanes {
+		add(l.Models)
+	}
+	add(view.Split)
+	add(view.Unpinned)
+	gpus := s.lanes.gpuInfo()
+	byGPU := map[int]gpu.GPU{}
+	for _, g := range gpus {
+		byGPU[g.Index] = g
+	}
+	free := map[int]int{}
+	freeKnown := map[int]bool{}
+	if samples, sampleErr := s.lanes.gpus.Sample(); sampleErr == nil {
+		for _, sample := range samples {
+			free[sample.Index] = sample.FreeMiB
+			freeKnown[sample.Index] = true
+		}
+	}
+	result := map[string]ProfileFit{}
+	for _, m := range models {
+		lm, ok := byID[m.ID]
+		if !ok || !lm.Cmd.LlamaServer || len(lm.GPUs) == 0 {
+			result[m.ID] = ProfileFit{Error: "GPU placement is unknown"}
+			continue
+		}
+		split, splitOK := profileSplit(lm.Cmd.TensorSplit)
+		if !splitOK {
+			result[m.ID] = ProfileFit{Error: "tensor split is invalid"}
+			continue
+		}
+		est, estimateErr := estimator.Estimate(estimator.Request{Model: lm.Cmd.Model, MMProj: lm.Cmd.MMProj, Ctx: lm.Cmd.Ctx,
+			KVTypeK: profileKV(lm.Cmd.KV), KVTypeV: profileKV(lm.Cmd.KVV), FlashAttn: lm.Cmd.FlashAttn != "off", Split: split})
+		if estimateErr != nil {
+			result[m.ID] = ProfileFit{Error: "estimate: " + estimateErr.Error()}
+			continue
+		}
+		fit := ProfileFit{}
+		for i, gi := range lm.GPUs {
+			g, ok := byGPU[gi]
+			if !ok || i >= len(est.PerGPUMiB) {
+				fit.Error = "GPU placement estimate is incomplete"
+				break
+			}
+			need := s.models.correctedNeed(est.PerGPUMiB[i], g)
+			pool := g.TotalMiB - capacity.HeadroomMiB
+			fit.Needs = append(fit.Needs, ProfileGPUFit{GPU: gi, NeedMiB: need, FreeMiB: free[gi], PoolMiB: pool, Known: freeKnown[gi]})
+			if freeKnown[gi] && fitOn(need, g, free, nil) == FitTooBig {
+				fit.Error = fmt.Sprintf("needs %.1f GiB on %s, beyond its model capacity", gib(need), g.Name)
+				break
+			}
+		}
+		if fit.Error == "" && len(fit.Needs) == 0 {
+			fit.Error = "no GPU estimate"
+		}
+		result[m.ID] = fit
+	}
+	return result, nil
+}
+
+func profileKV(v string) string {
+	if v == "" {
+		return "f16"
+	}
+	return v
+}
+
+func profileSplit(raw string) ([]int, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, true
+	}
+	var out []int
+	for _, part := range strings.Split(raw, ",") {
+		n, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil || n <= 0 {
+			return nil, false
+		}
+		out = append(out, n)
+	}
+	return out, true
+}

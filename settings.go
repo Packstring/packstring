@@ -42,6 +42,10 @@ type Settings struct {
 
 	// Inverted so an omitted value keeps the existing behaviour: load README images.
 	HideReadmeImages bool `json:"hideReadmeImages"`
+
+	// Profiles are Packstring's named sets of models to load together. They do
+	// not replace llama-swap groups, which control what stays resident there.
+	Profiles []Profile `json:"profiles"`
 }
 
 // LANKeyInfo is metadata only. The key is encrypted outside settings.json.

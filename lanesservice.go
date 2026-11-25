@@ -9,12 +9,13 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/calibration"
+	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/diagnose"
 	flagcatalogue "github.com/packstring/packstring/internal/flags"
@@ -344,6 +345,7 @@ type BusyModel struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Requests int    `json:"requests"`
+	Unknown  bool   `json:"unknown"`
 }
 
 // Busy lists loaded models with requests in progress. Saving config.yaml
@@ -352,17 +354,30 @@ type BusyModel struct {
 // (its /slots), not llama-swap: v274 doesn't report in-flight requests, and
 // /upstream/{id} would start a stopped model. A model that can't be asked
 // (other backend, --no-slots) isn't counted.
+//
+// Profile switching uses busyState instead, which also reports the models it
+// couldn't ask: unloading one of those needs the user's say-so.
 func (s *LanesService) Busy() []BusyModel {
+	out, _, err := s.busyState()
+	if err != nil {
+		return nil // can't tell: the save guard doesn't block saving
+	}
+	return out
+}
+
+// busyState also reports models whose /slots endpoint could not be checked.
+// Profiles must not treat an unavailable busy check as proof that unloading is safe.
+func (s *LanesService) busyState() ([]BusyModel, []string, error) {
 	info := s.sup.Info()
 	if info.State != supervisor.Running {
-		return nil
+		return nil, nil, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, info.URL+"/running", nil)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil
+		return nil, nil, err
 	}
 	var body struct {
 		Running []struct {
@@ -372,19 +387,31 @@ func (s *LanesService) Busy() []BusyModel {
 			Proxy string `json:"proxy"`
 		} `json:"running"`
 	}
-	if jsonDecode(resp, &body) != nil {
-		return nil
+	if err := jsonDecode(resp, &body); err != nil {
+		return nil, nil, err
 	}
 	var out []BusyModel
+	var unknown []string
 	for _, r := range body.Running {
-		if r.State != "ready" || r.Proxy == "" {
+		if r.State != "ready" {
 			continue
 		}
-		if n := slotsBusy(ctx, r.Proxy); n > 0 {
+		if r.Proxy == "" {
+			unknown = append(unknown, r.Model)
+			continue
+		}
+		n, _, known := slotsInfo(ctx, r.Proxy)
+		if !known {
+			unknown = append(unknown, r.Model)
+			continue
+		}
+		if n > 0 {
 			out = append(out, BusyModel{ID: r.Model, Name: r.Name, Requests: n})
 		}
 	}
-	return out
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	slices.Sort(unknown)
+	return out, unknown, nil
 }
 
 // slotsBusy counts the slots a llama-server at base is processing; 0 if it

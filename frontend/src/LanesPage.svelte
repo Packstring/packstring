@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { GPUService, LanesService, ModelsService } from '../bindings/github.com/packstring/packstring';
+  import { GPUService, LanesService, ModelsService, ProfilesService } from '../bindings/github.com/packstring/packstring';
   import type { LanesView } from '../bindings/github.com/packstring/packstring/models';
+  import type { Profile, ProfilePreview, ProfileSwitchResult } from '../bindings/github.com/packstring/packstring/models';
   import type { Model } from '../bindings/github.com/packstring/packstring/internal/lanes/models';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import type { ConfigPreview } from '../bindings/github.com/packstring/packstring/models';
@@ -36,6 +37,7 @@
 
   onMount(() => {
     refresh();
+    refreshProfiles();
     const refreshTimer = setInterval(refresh, 2000);
     const clockTimer = setInterval(() => (now = Date.now()), 1000);
     return () => {
@@ -65,6 +67,118 @@
   let moveNote = $state('');
   let savingPreview = $state(false);
   let pendingPreview = $state<{ kind: 'move' | 'remove'; id: string; gpu: number | null; preview: ConfigPreview } | null>(null);
+
+  // ---- workload profiles --------------------------------------------------
+  let profiles = $state<Profile[]>([]);
+  let profileName = $state('');
+  let profileNote = $state('');
+  let profileError = $state('');
+  let profileMessage = $state('');
+  let profileBusy = $state(false);
+  let editingProfile = $state<Record<string, string[]>>({});
+  let pendingProfile = $state<ProfilePreview | null>(null);
+  let confirmBusy = $state(false);
+
+  async function refreshProfiles() {
+    try {
+      profiles = (await ProfilesService.List()) ?? [];
+      profileError = '';
+    } catch (e) {
+      profileError = String(e);
+    }
+  }
+
+  async function createProfile() {
+    const name = profileName.trim();
+    if (!name) {
+      profileError = 'Enter a profile name.';
+      return;
+    }
+    profileBusy = true;
+    profileError = '';
+    try {
+      const ids = (await LanesService.RunningIDs()) ?? [];
+      await ProfilesService.Save({ name, modelIds: ids, note: profileNote.trim() });
+      profileName = '';
+      profileNote = '';
+      profileMessage = `Saved ${name}.`;
+      await refreshProfiles();
+    } catch (e) {
+      profileError = String(e);
+    } finally {
+      profileBusy = false;
+    }
+  }
+
+  function selectedProfile(p: Profile) {
+    return editingProfile[p.name] ?? [...(p.modelIds ?? [])];
+  }
+
+  function toggleProfileModel(p: Profile, id: string, checked: boolean) {
+    const ids = selectedProfile(p).filter((x) => x !== id);
+    if (checked) ids.push(id);
+    editingProfile = { ...editingProfile, [p.name]: ids };
+  }
+
+  async function saveEditedProfile(p: Profile) {
+    profileBusy = true;
+    profileError = '';
+    try {
+      await ProfilesService.Save({ ...p, modelIds: selectedProfile(p) });
+      profileMessage = `Saved ${p.name}.`;
+      await refreshProfiles();
+    } catch (e) {
+      profileError = String(e);
+    } finally {
+      profileBusy = false;
+    }
+  }
+
+  async function deleteProfile(p: Profile) {
+    profileBusy = true;
+    profileError = '';
+    try {
+      await ProfilesService.Delete(p.name);
+      profileMessage = `Deleted ${p.name}.`;
+      await refreshProfiles();
+    } catch (e) {
+      profileError = String(e);
+    } finally {
+      profileBusy = false;
+    }
+  }
+
+  async function previewProfile(name: string) {
+    profileBusy = true;
+    profileError = '';
+    profileMessage = '';
+    try {
+      pendingProfile = await ProfilesService.Preview(name);
+      confirmBusy = false;
+    } catch (e) {
+      profileError = String(e);
+    } finally {
+      profileBusy = false;
+    }
+  }
+
+  async function switchProfile() {
+    const pending = pendingProfile;
+    if (!pending) return;
+    profileBusy = true;
+    profileError = '';
+    try {
+      const result: ProfileSwitchResult = await ProfilesService.Switch(pending.profile.name, confirmBusy);
+      const failures = (result.actions ?? []).filter((a) => a.error).map((a) => `${a.model}: ${a.error}`);
+      profileMessage = failures.length ? `Started with errors: ${failures.join('; ')}` : `Switching to ${pending.profile.name}.`;
+      pendingProfile = null;
+      await refresh();
+    } catch (e) {
+      profileError = String(e);
+    } finally {
+      profileBusy = false;
+    }
+  }
 
   // A model "sits" on a lane when it's pinned to exactly that GPU.
   const laneOf = (m: Model) => ((m.gpus?.length ?? 0) === 1 ? m.gpus![0] : null);
@@ -204,6 +318,89 @@
       (view?.unpinned?.length ?? 0),
   );
 </script>
+
+<section class="panel profiles-panel">
+  <div class="row between">
+    <div>
+      <h2>Workload profiles</h2>
+      <p class="muted small">Save which models should be loaded together. Switching always shows a preview first.</p>
+    </div>
+  </div>
+  {#if profileError}<p class="err">{profileError}</p>{/if}
+  {#if profileMessage}<p class="ok small">{profileMessage}</p>{/if}
+  <div class="profile-create">
+    <input bind:value={profileName} placeholder="Profile name" aria-label="New profile name" />
+    <input bind:value={profileNote} placeholder="Optional note" aria-label="Profile note" />
+    <button class="primary" disabled={profileBusy} onclick={createProfile}>Create from loaded</button>
+  </div>
+  {#if profiles.length}
+    <div class="profiles">
+      {#each profiles as p (p.name)}
+        <div class="profile-card">
+          <div class="row between">
+            <strong>{p.name}</strong>
+            <div class="row">
+              <button disabled={profileBusy} onclick={() => previewProfile(p.name)}>Preview switch</button>
+              <button class="remove" disabled={profileBusy} onclick={() => deleteProfile(p)}>Delete</button>
+            </div>
+          </div>
+          {#if p.note}<p class="muted small">{p.note}</p>{/if}
+          <div class="profile-models">
+            {#each allModels as m (m.id)}
+              <label class="small"><input type="checkbox" checked={selectedProfile(p).includes(m.id)} onchange={(e) => toggleProfileModel(p, m.id, e.currentTarget.checked)} /> {m.name || m.id}</label>
+            {:else}
+              <span class="muted small">No models in config.yaml.</span>
+            {/each}
+          </div>
+          <button class="save-profile" disabled={profileBusy} onclick={() => saveEditedProfile(p)}>Save model list</button>
+        </div>
+      {/each}
+    </div>
+  {:else}
+    <p class="muted small">No profiles yet. Create one from the models that are loaded now.</p>
+  {/if}
+</section>
+
+{#if pendingProfile}
+  {@const unload = pendingProfile.unload ?? []}
+  {@const keep = pendingProfile.keep ?? []}
+  {@const load = pendingProfile.load ?? []}
+  {@const gpus = pendingProfile.gpus ?? []}
+  {@const busyModels = pendingProfile.busy ?? []}
+  {@const busyUnknown = pendingProfile.busyUnknown ?? []}
+  {@const problems = pendingProfile.problems ?? []}
+  <div class="backdrop" role="presentation">
+    <div class="dialog profile-dialog" role="dialog" aria-modal="true" aria-labelledby="profile-preview-title">
+      <h2 id="profile-preview-title">Switch to {pendingProfile.profile.name}</h2>
+      {#if pendingProfile.profile.note}<p class="muted small">{pendingProfile.profile.note}</p>{/if}
+      <div class="profile-columns">
+        <div><strong>Unload</strong>{#if unload.length}<ul>{#each unload as id}<li>{id}</li>{/each}</ul>{:else}<p class="muted small">Nothing</p>{/if}</div>
+        <div><strong>Keep</strong>{#if keep.length}<ul>{#each keep as id}<li>{id}</li>{/each}</ul>{:else}<p class="muted small">Nothing</p>{/if}</div>
+        <div><strong>Load</strong>{#if load.length}<ul>{#each load as id}<li>{id}</li>{/each}</ul>{:else}<p class="muted small">Nothing</p>{/if}</div>
+      </div>
+      <div>
+        <strong>VRAM after unloads</strong>
+        {#if gpus.length}
+          <ul class="profile-vram">
+            {#each gpus as g}<li>GPU {g.gpu}: {gib(g.targetMiB)} GiB target ({gib(g.needMiB)} GiB to load), {gib(g.freeMiB)} GiB free now / {gib(g.availableMiB)} GiB after unloads {g.fits ? '— fits' : '— does not fit'}</li>{/each}
+          </ul>
+        {:else}<p class="muted small">No GPU estimate available.</p>{/if}
+      </div>
+      {#if problems.length}<ul class="warnings">{#each problems as problem}<li>{problem}</li>{/each}</ul>{/if}
+      {#if busyModels.length || busyUnknown.length}
+        <div class="busy-warning">
+          {#if busyModels.length}<p><strong>Busy models will be cut off:</strong> {busyModels.map((b) => `${b.name || b.id} (${b.requests})`).join(', ')}</p>{/if}
+          {#if busyUnknown.length}<p><strong>Couldn't check for active requests:</strong> {busyUnknown.join(', ')} (no /slots). Unloading would cut off any request in progress.</p>{/if}
+          <label class="small"><input type="checkbox" bind:checked={confirmBusy} /> I understand any active requests on these models will stop.</label>
+        </div>
+      {/if}
+      <div class="buttons">
+        <button class="primary" disabled={profileBusy || problems.length > 0 || ((busyModels.length > 0 || busyUnknown.length > 0) && !confirmBusy)} onclick={switchProfile}>Switch</button>
+        <button disabled={profileBusy} onclick={() => (pendingProfile = null)}>Cancel</button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 {#snippet card(m: Model, laneGPU: GPU | null)}
   <div
@@ -502,4 +699,25 @@
   button.add { border-style: dashed; color: var(--muted); background: none; padding: 8px; }
   button.add:hover { color: var(--accent); border-color: var(--accent); }
   button.link { border: none; background: none; padding: 0; color: var(--accent); text-decoration: underline; }
+
+  .profiles-panel { margin-bottom: 0; }
+  .profile-create { display: flex; gap: 8px; flex-wrap: wrap; }
+  .profile-create input { min-width: 180px; flex: 1 1 180px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .profiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+  .profile-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 8px; }
+  .profile-models { display: grid; gap: 4px; max-height: 150px; overflow: auto; }
+  .profile-models label { overflow-wrap: anywhere; }
+  .save-profile { justify-self: start; }
+  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 70; padding: 16px; }
+  .dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; max-width: 680px; width: 100%; display: grid; gap: 12px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.25); }
+  .dialog h2 { margin: 0; font-size: 16px; }
+  .dialog p { margin: 0; }
+  .profile-columns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .profile-columns > div { min-width: 0; border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
+  .profile-columns ul, .profile-vram { margin: 5px 0 0; padding-left: 18px; font-size: 12px; overflow-wrap: anywhere; }
+  .warnings { margin: 0; padding-left: 18px; color: var(--warn); font-size: 12px; }
+  .busy-warning { border: 1px solid var(--warn); border-radius: 6px; padding: 8px; display: grid; gap: 5px; color: var(--warn); }
+  .buttons { display: flex; gap: 8px; justify-content: flex-end; }
+  @media (max-width: 620px) { .profile-columns { grid-template-columns: 1fr; } }
 </style>
