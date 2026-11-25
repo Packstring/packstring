@@ -139,6 +139,17 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		return s.fail(err)
 	}
 	s.mu.Lock()
+	if s.stopping {
+		// Stop may have won the race after /health answered but before Start
+		// recorded Running. Wait for its process exit so the stop cannot be
+		// overwritten by a stale Running status.
+		stoppingDone := s.done
+		s.mu.Unlock()
+		if stoppingDone != nil {
+			<-stoppingDone
+		}
+		return nil
+	}
 	st := s.status
 	st.State = Running
 	s.setLocked(st)
