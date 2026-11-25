@@ -338,45 +338,30 @@ type Sample struct {
 // different llama.cpp releases for flash attention.
 func (s *Sample) UnmarshalJSON(data []byte) error {
 	type plain Sample
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
+	// The outer FlashAttn shadows plain's, so everything else decodes as
+	// usual in one pass and flash_attn arrives as whatever type it was.
+	var value struct {
+		plain
+		FlashAttn any `json:"flash_attn"`
+	}
+	if err := json.Unmarshal(data, &value); err != nil {
 		return err
 	}
-	flash := fields["flash_attn"]
-	delete(fields, "flash_attn")
-	rest, err := json.Marshal(fields)
-	if err != nil {
-		return err
-	}
-	var value plain
-	if err := json.Unmarshal(rest, &value); err != nil {
-		return err
-	}
-	if len(flash) > 0 && string(flash) != "null" {
-		var text string
-		switch {
-		case json.Unmarshal(flash, &text) == nil:
-			value.FlashAttn = text
-		case json.Unmarshal(flash, new(bool)) == nil:
-			var on bool
-			_ = json.Unmarshal(flash, &on)
-			if on {
-				value.FlashAttn = "on"
-			} else {
-				value.FlashAttn = "off"
-			}
-		default:
-			var number int
-			if json.Unmarshal(flash, &number) == nil {
-				if number != 0 {
-					value.FlashAttn = "on"
-				} else {
-					value.FlashAttn = "off"
-				}
-			}
+	onOff := func(on bool) string {
+		if on {
+			return "on"
 		}
+		return "off"
 	}
-	*s = Sample(value)
+	switch v := value.FlashAttn.(type) {
+	case string:
+		value.plain.FlashAttn = v
+	case bool:
+		value.plain.FlashAttn = onOff(v)
+	case float64: // b12721 prints 1 / 0
+		value.plain.FlashAttn = onOff(v != 0)
+	}
+	*s = Sample(value.plain)
 	return nil
 }
 

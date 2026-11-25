@@ -516,8 +516,11 @@ func (s *BenchService) SweepPlan(modelPath string, gpuIndex int, buildPath, pres
 		return BenchSweepPlan{}, fmt.Errorf("free VRAM for %s is unavailable", g.Name)
 	}
 	estimated, err := estimator.Estimate(estimator.Request{Model: modelPath, Ctx: max(defaultCtx, settings.Depth), KVTypeK: "f16", KVTypeV: "f16", FlashAttn: true})
-	if err != nil || len(estimated.PerGPUMiB) == 0 {
+	if err != nil {
 		return BenchSweepPlan{}, fmt.Errorf("could not estimate VRAM for %s: %w", filepath.Base(modelPath), err)
+	}
+	if len(estimated.PerGPUMiB) == 0 {
+		return BenchSweepPlan{}, fmt.Errorf("could not estimate VRAM for %s: the estimate has no GPU figure", filepath.Base(modelPath))
 	}
 	correction := s.lanes.correction(target.view.Framework)
 	if correction.Count < 3 {
