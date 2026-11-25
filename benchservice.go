@@ -92,8 +92,9 @@ func (s *BenchService) Results(modelPath string) []bench.Record {
 	}
 	all := s.store.Records()
 	out := make([]bench.Record, 0, len(all))
+	want := filepath.Clean(modelPath)
 	for i := len(all) - 1; i >= 0; i-- {
-		if strings.EqualFold(filepath.Clean(all[i].ModelPath), filepath.Clean(modelPath)) {
+		if strings.EqualFold(filepath.Clean(all[i].ModelPath), want) {
 			out = append(out, all[i])
 		}
 	}
@@ -235,7 +236,9 @@ func (s *BenchService) run(ctx context.Context, cancel context.CancelFunc, model
 	if st, err := os.Stat(modelPath); err == nil {
 		modelSize = st.Size()
 	}
-	failed := ""
+	// Every build's failure is kept (named by build) so the final status
+	// covers all of them, not just the latest.
+	var failures []string
 	for i, target := range targets {
 		if ctx.Err() != nil {
 			s.emit(BenchProgress{ModelPath: modelPath, State: "cancelled", Completed: i, Total: len(targets), Message: "Benchmark cancelled"})
@@ -248,26 +251,30 @@ func (s *BenchService) run(ctx context.Context, cancel context.CancelFunc, model
 				s.emit(BenchProgress{ModelPath: modelPath, State: "cancelled", BuildPath: target.view.Path, BuildLabel: target.view.Label, Completed: i, Total: len(targets), Error: "Benchmark cancelled"})
 				return
 			}
-			failed = err.Error()
+			failed := target.view.Label + ": " + err.Error()
 			if stderr != "" {
 				failed += ": " + stderr
 			}
+			failures = append(failures, failed)
 			s.emit(BenchProgress{ModelPath: modelPath, State: "running", BuildPath: target.view.Path, BuildLabel: target.view.Label, Completed: i + 1, Total: len(targets), Error: failed})
 			continue
 		}
 		if err := s.store.Record(r); err != nil {
-			failed = "could not save results: " + err.Error()
+			failed := target.view.Label + ": could not save results: " + err.Error()
+			failures = append(failures, failed)
 			s.emit(BenchProgress{ModelPath: modelPath, State: "running", BuildPath: target.view.Path, BuildLabel: target.view.Label, Completed: i + 1, Total: len(targets), Error: failed})
 			continue
 		}
 		s.emit(BenchProgress{ModelPath: modelPath, State: "running", BuildPath: target.view.Path, BuildLabel: target.view.Label, Completed: i + 1, Total: len(targets), Result: &r, Message: fmt.Sprintf("%s: %.1f pp / %.1f tg tok/s", target.view.Label, r.PromptTokS, r.GenerationTokS)})
 	}
-	state := "finished"
-	message := "Benchmark complete"
-	if failed != "" {
-		state, message = "failed", failed
+	state, message, errText := "finished", "Benchmark complete", strings.Join(failures, "\n")
+	switch {
+	case len(failures) == len(targets):
+		state, message = "failed", "Every build failed"
+	case len(failures) > 0:
+		message = fmt.Sprintf("Benchmark complete; %d of %d builds failed", len(failures), len(targets))
 	}
-	s.emit(BenchProgress{ModelPath: modelPath, State: state, Completed: len(targets), Total: len(targets), Message: message, Error: failed})
+	s.emit(BenchProgress{ModelPath: modelPath, State: state, Completed: len(targets), Total: len(targets), Message: message, Error: errText})
 }
 
 func (s *BenchService) runOne(ctx context.Context, modelPath string, target benchTarget, preset string, settings bench.Settings, g gpu.GPU, modelSize int64) (bench.Record, string, error) {

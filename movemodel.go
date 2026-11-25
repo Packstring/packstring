@@ -148,8 +148,9 @@ func (m *ModelsService) previewMove(id string, gpuIndex int, requestedBuild stri
 	views := m.readyBackends()
 	var pick *BackendView
 	if requestedBuild != "" {
+		want := filepath.Clean(requestedBuild)
 		for i := range views {
-			if strings.EqualFold(filepath.Clean(views[i].Path), filepath.Clean(requestedBuild)) {
+			if strings.EqualFold(filepath.Clean(views[i].Path), want) {
 				if views[i].Checked && views[i].Error == "" && slices.Contains(views[i].GPUs, target.Index) {
 					pick = &views[i]
 				}

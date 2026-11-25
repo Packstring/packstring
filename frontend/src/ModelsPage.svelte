@@ -196,7 +196,7 @@
       const p = event.data as BenchProgressModel;
       if (p.modelPath !== selectedPath) return;
       benchProgress = p;
-      if (p.error) benchError = p.error;
+      benchError = p.error || ''; // clear a failed build's error when the next one runs
       if (p.result || p.state === 'finished' || p.state === 'failed' || p.state === 'cancelled') loadBenchResults(p.modelPath);
     });
     const t = setInterval(() => {

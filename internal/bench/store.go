@@ -97,6 +97,7 @@ func (s *Store) Record(r Record) error {
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
 	}
+	defer os.Remove(tmp) // left over only if the rename fails
 	if err := os.Rename(tmp, s.path); err != nil {
 		return err
 	}
