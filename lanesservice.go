@@ -71,6 +71,9 @@ type LanesView struct {
 }
 
 func (s *LanesService) gpuInfo() []gpu.GPU {
+	if s == nil { // ModelsService without lanes (tests, a failed start)
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// DXGI adapter indexes can change while the app is open. Keep the last

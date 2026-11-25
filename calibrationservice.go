@@ -56,8 +56,9 @@ func (s *LanesService) stableCalibrationKey(m configstore.ModelSummary, global m
 		byIndex[g.Index] = g
 	}
 	ids := make([]gpu.Identity, len(key.Devices))
+	matched := devices.Match(gpus, ds)
 	for i, name := range key.Devices {
-		for _, d := range devices.Match(gpus, ds) {
+		for _, d := range matched {
 			if d.Name == name {
 				if g, found := byIndex[d.GPU]; found {
 					ids[i] = gpu.IdentityOf(g)

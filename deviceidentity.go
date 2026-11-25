@@ -15,6 +15,9 @@ import (
 // PreviewFixDevice replaces reordered llama.cpp names with the names that now
 // identify the same physical GPUs. It only returns a config preview.
 func (m *ModelsService) PreviewFixDevice(id string) (ConfigPreview, error) {
+	if m.lanes == nil {
+		return ConfigPreview{}, fmt.Errorf("GPU lanes are unavailable")
+	}
 	d, err := m.loadConfig()
 	if err != nil {
 		return ConfigPreview{}, err
@@ -88,6 +91,9 @@ func (m *ModelsService) PreviewFixDevice(id string) (ConfigPreview, error) {
 
 // SaveFixDevice commits a reviewed reorder fix through ConfigService.
 func (m *ModelsService) SaveFixDevice(id string, p ConfigPreview) MoveResult {
+	if m.lanes == nil {
+		return MoveResult{Error: "GPU lanes are unavailable"}
+	}
 	prev := m.lanes.RunningIDs()
 	res, err := m.cfg.save(p.Text, p.BaseHash, false)
 	if err != nil {

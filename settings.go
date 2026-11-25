@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -122,11 +123,26 @@ func (st *settingsStore) update(fn func(*Settings)) (Settings, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	s := st.s
+	// Copy-on-write for the maps: get hands out st.s by value, which shares
+	// them, so fn writing into them in place would race with readers (a
+	// fatal concurrent map read and write).
+	s.DeviceIdentities = cloneDeviceIdentities(s.DeviceIdentities)
 	fn(&s)
 	if err := st.writeLocked(s); err != nil {
 		return st.s, err
 	}
 	return s, nil
+}
+
+func cloneDeviceIdentities(m map[string]map[string]gpu.Identity) map[string]map[string]gpu.Identity {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]map[string]gpu.Identity, len(m))
+	for id, names := range m {
+		out[id] = maps.Clone(names)
+	}
+	return out
 }
 
 func (st *settingsStore) writeLocked(s Settings) error {

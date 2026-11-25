@@ -136,3 +136,26 @@ func TestProfilesSaveReplaceListDelete(t *testing.T) {
 		t.Fatalf("profiles after delete = %+v", got)
 	}
 }
+
+// update must not write into maps a get() caller still holds.
+func TestSettingsUpdateCopiesDeviceIdentities(t *testing.T) {
+	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json")}
+	if _, err := st.update(func(s *Settings) {
+		s.DeviceIdentities = map[string]map[string]gpu.Identity{"m": {"Vulkan0": {Name: "AMD Radeon RX 7900 XTX"}}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	held := st.get().DeviceIdentities
+	if _, err := st.update(func(s *Settings) {
+		s.DeviceIdentities["m"]["Vulkan1"] = gpu.Identity{Name: "NVIDIA GeForce RTX 4070 Ti SUPER"}
+		s.DeviceIdentities["n"] = map[string]gpu.Identity{}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(held) != 1 || len(held["m"]) != 1 {
+		t.Fatalf("held snapshot changed: %v", held)
+	}
+	if got := st.get().DeviceIdentities; len(got) != 2 || len(got["m"]) != 2 {
+		t.Fatalf("update lost: %v", got)
+	}
+}
