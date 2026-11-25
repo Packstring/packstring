@@ -117,6 +117,10 @@ func FrameworkOf(exe string) string {
 	return plainBackend(exe, "").Framework
 }
 
+// VersionOf returns the release-style version visible in a build folder, such
+// as b12627. Builds with no recognizable folder version return an empty value.
+func VersionOf(exe string) string { return plainBackend(exe, "").Version }
+
 // plainBackend describes a llama-server that isn't from LM Studio, guessing
 // the framework from its folder name (llama.cpp release zips are named like
 // llama-b11393-bin-win-vulkan-x64). --list-devices settles it later.

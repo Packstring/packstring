@@ -26,6 +26,8 @@ type Model struct {
 	LoadStage          string    `json:"loadStage"`
 	LoadStageStartedAt time.Time `json:"loadStageStartedAt"`
 	LoadStartedAt      time.Time `json:"loadStartedAt"`
+	EstimatedMiB       int       `json:"estimatedMiB"`
+	MeasuredMiB        int       `json:"measuredMiB"`
 }
 
 // Lane is one GPU and the models pinned to it.

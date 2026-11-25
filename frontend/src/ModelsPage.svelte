@@ -518,7 +518,7 @@
           </div>
           <div class="row wrap small">
             {#each m.fits ?? [] as f}
-              <span class="dot {f.status}" title="{gpuBy[f.gpu]?.name}: {fitText[f.status]} (~{gib(m.needMiB)} GiB at {lib?.defaultCtx} ctx)">{short(gpuBy[f.gpu])}</span>
+              <span class="dot {f.status}" title="{gpuBy[f.gpu]?.name}: {fitText[f.status]} (~{gib(f.needMiB)} GiB at {lib?.defaultCtx} ctx)">{short(gpuBy[f.gpu])}</span>
             {/each}
           </div>
         </button>
@@ -634,6 +634,7 @@
               </div>
             {/each}
           </div>
+          {#if plan.correction}<p class="muted small">VRAM estimate adjusted {plan.correction}.</p>{/if}
           {#each plan.issues ?? [] as i}
             <p class="issue {i.level}">{i.message}</p>
           {/each}

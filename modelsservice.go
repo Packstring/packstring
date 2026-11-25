@@ -14,6 +14,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/packstring/packstring/internal/builds"
+	"github.com/packstring/packstring/internal/calibration"
 	"github.com/packstring/packstring/internal/capacity"
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
@@ -84,8 +85,9 @@ type ModelDir struct {
 
 // GPUFit is how a model fits on one GPU at the default context.
 type GPUFit struct {
-	GPU    int    `json:"gpu"`
-	Status string `json:"status"` // FitNow | FitWhenFree | FitTooBig
+	GPU     int    `json:"gpu"`
+	NeedMiB int    `json:"needMiB"`
+	Status  string `json:"status"` // FitNow | FitWhenFree | FitTooBig
 }
 
 // LibraryModel is one compatible model.
@@ -248,20 +250,45 @@ func (m *ModelsService) Library() LibraryView {
 		}
 		best := FitTooBig
 		rank := map[string]int{FitNow: 0, FitWhenFree: 1, FitOthers: 2, FitSplit: 3, FitTooBig: 4}
+		// The whole model's need, with the largest of the GPUs' corrections
+		// (each GPU's need is the whole model, so they mustn't be summed).
+		splitNeed := lm.NeedMiB
 		for _, g := range v.GPUs {
-			s := fitOn(lm.NeedMiB, g, free, other)
-			lm.Fits = append(lm.Fits, GPUFit{GPU: g.Index, Status: s})
+			need := m.correctedNeed(lm.NeedMiB, g)
+			splitNeed = max(splitNeed, need)
+			s := fitOn(need, g, free, other)
+			lm.Fits = append(lm.Fits, GPUFit{GPU: g.Index, NeedMiB: need, Status: s})
 			if rank[s] < rank[best] {
 				best = s
 			}
 		}
-		if best == FitTooBig && len(v.GPUs) > 1 && lm.NeedMiB <= totalPool {
+		if best == FitTooBig && len(v.GPUs) > 1 && splitNeed <= totalPool {
 			best = FitSplit
 		}
 		lm.Overall = best
 		v.Models = append(v.Models, lm)
 	}
 	return v
+}
+
+func preferredFramework(g gpu.GPU) string {
+	switch g.Vendor {
+	case "nvidia":
+		return "CUDA"
+	case "amd":
+		return "ROCm"
+	default:
+		return "Vulkan"
+	}
+}
+
+func (m *ModelsService) correctedNeed(need int, g gpu.GPU) int {
+	c := m.lanes.correction(preferredFramework(g))
+	if c.Count < 3 && preferredFramework(g) != "Vulkan" {
+		// Vulkan is the usual fallback when a vendor-specific build is absent.
+		c = m.lanes.correction("Vulkan")
+	}
+	return calibration.ApplyMiB(need, c)
 }
 
 // modelsInConfig maps a lower-cased .gguf path to the llama-swap IDs using it.
@@ -499,16 +526,17 @@ type GPUNeed struct {
 
 // PlacePlan is what Add would write, shown live in the form.
 type PlacePlan struct {
-	ID       string            `json:"id"`
-	Cmd      string            `json:"cmd"`
-	Env      []string          `json:"env"`
-	Needs    []GPUNeed         `json:"needs"`
-	Issues   []placement.Issue `json:"issues"`
-	MaxCtx   int               `json:"maxCtx"`
-	Routing  string            `json:"routing"` // current routing mode
-	CanAdd   bool              `json:"canAdd"`
-	newModel configstore.NewModel
-	pools    map[string]int
+	ID         string            `json:"id"`
+	Cmd        string            `json:"cmd"`
+	Env        []string          `json:"env"`
+	Needs      []GPUNeed         `json:"needs"`
+	Issues     []placement.Issue `json:"issues"`
+	MaxCtx     int               `json:"maxCtx"`
+	Correction string            `json:"correction"`
+	Routing    string            `json:"routing"` // current routing mode
+	CanAdd     bool              `json:"canAdd"`
+	newModel   configstore.NewModel
+	pools      map[string]int
 }
 
 var idUnsafe = strings.NewReplacer(" ", "-", "_", "-", ".", "-", "/", "-", `\`, "-", ":", "-")
@@ -648,6 +676,12 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 		issue("error", "estimate: "+err.Error())
 		return p
 	}
+	backend := bv.Framework
+	if backend == "" {
+		backend = library.FrameworkOf(bv.Path)
+	}
+	correction := m.lanes.correction(backend)
+	p.Correction = calibration.Note(correction)
 	p.MaxCtx = est.MaxCtx
 	if est.MaxCtx > 0 && effectiveCtx > est.MaxCtx {
 		issue("warning", fmt.Sprintf("context %d is over the model's trained %d", effectiveCtx, est.MaxCtx))
@@ -669,7 +703,7 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 		g := byIdx[gi]
 		need := 0
 		if i < len(est.PerGPUMiB) {
-			need = est.PerGPUMiB[i]
+			need = calibration.ApplyMiB(est.PerGPUMiB[i], correction)
 		}
 		pool := lanes.PoolName(all, g)
 		caps[pool] = need
