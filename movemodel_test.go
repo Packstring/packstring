@@ -27,6 +27,18 @@ func TestPreferBuild(t *testing.T) {
 	}
 }
 
+func TestPreferBuildForSplitUsesBuildSeeingBothGPUs(t *testing.T) {
+	nv := gpu.GPU{Index: 0, Vendor: "nvidia"}
+	amd := gpu.GPU{Index: 1, Vendor: "amd"}
+	views := []BackendView{
+		{Backend: library.Backend{Path: "cuda", Framework: "CUDA"}, Checked: true, GPUs: []int{0}},
+		{Backend: library.Backend{Path: "vk", Framework: "Vulkan"}, Checked: true, GPUs: []int{0, 1}},
+	}
+	if b := preferBuildFor(views, []gpu.GPU{nv, amd}); b == nil || b.Path != "vk" {
+		t.Errorf("split got %+v, want the Vulkan build", b)
+	}
+}
+
 func TestDeviceOn(t *testing.T) {
 	ms := []devices.Mapped{
 		{Device: devices.Device{Name: "CUDA0", Backend: "CUDA"}, GPU: 0},

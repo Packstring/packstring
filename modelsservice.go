@@ -144,6 +144,174 @@ type LibraryView struct {
 	DefaultCtx int            `json:"defaultCtx"`
 }
 
+// Recommendations returns ranked placements for a model. It only reads live
+// state; unloading happens only if the user later confirms Add and load.
+func (m *ModelsService) Recommendations(modelPath string) []placement.Recommendation {
+	ie := m.cachedInfo(modelPath)
+	if ie.err != nil || ie.need <= 0 {
+		return nil
+	}
+	all := m.discrete()
+	free := m.freeMiB()
+	states := make([]placement.GPUState, 0, len(all))
+	for _, g := range all {
+		states = append(states, placement.GPUState{Index: g.Index, Name: g.Name, TotalMiB: g.TotalMiB, FreeMiB: free[g.Index]})
+	}
+	expertLayers, expertMiB := 0, 0
+	if ie.info.ExpertCount > 0 {
+		expertLayers, expertMiB, _ = estimator.ExpertLayers(modelPath)
+	}
+	records := m.benchmarkRecords(modelPath)
+	calibrated := m.calibratedGPUs(modelPath)
+	needCache := map[string][]int{}
+	need := func(ctx int, gpus, split []int) []int {
+		key := fmt.Sprintf("%d/%v/%v", ctx, gpus, split)
+		if cached, ok := needCache[key]; ok {
+			return cached
+		}
+		req := estimator.Request{Model: modelPath, Ctx: ctx, FlashAttn: true}
+		if len(split) > 1 {
+			req.Split = split
+		}
+		est, err := estimator.Estimate(req)
+		if err != nil || len(est.PerGPUMiB) != len(gpus) {
+			needCache[key] = nil
+			return nil
+		}
+		backend := recommendationBackend(all, gpus)
+		correction := m.lanes.correction(backend)
+		out := make([]int, len(est.PerGPUMiB))
+		for i, n := range est.PerGPUMiB {
+			out[i] = calibration.ApplyMiB(n, correction)
+		}
+		needCache[key] = out
+		return out
+	}
+	out := placement.Recommend(placement.Input{GPUs: states, Loaded: m.loadedForPlacement(modelPath, all), Benchmarks: records,
+		CalibratedGPUs: calibrated, BaseContext: min(defaultCtx, max(ie.info.MaxCtx, 512)), MaxContext: ie.info.MaxCtx,
+		Need: need, ExpertLayers: expertLayers, ExpertMiB: expertMiB})
+	views := m.Backends()
+	for i := range out {
+		var selected []gpu.GPU
+		for _, index := range out[i].GPUs {
+			for _, g := range all {
+				if g.Index == index {
+					selected = append(selected, g)
+				}
+			}
+		}
+		if b := preferBuildFor(views, selected); b != nil {
+			out[i].BuildPath, out[i].BuildLabel = b.Path, b.Label
+		}
+	}
+	return out
+}
+
+
+func (m *ModelsService) calibratedGPUs(modelPath string) map[int]bool {
+	out := map[int]bool{}
+	if m.lanes == nil || m.lanes.cal == nil {
+		return out
+	}
+	views := m.Backends()
+	for _, r := range m.lanes.cal.Records() {
+		if libraryPathKey(r.Model) != libraryPathKey(modelPath) {
+			continue
+		}
+		for _, b := range views {
+			if !strings.EqualFold(filepath.Clean(b.Path), filepath.Clean(r.Build)) {
+				continue
+			}
+			for _, name := range r.Devices {
+				for _, d := range b.Devices {
+					if d.Name == name && d.GPU >= 0 {
+						out[d.GPU] = true
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (m *ModelsService) loadedForPlacement(modelPath string, all []gpu.GPU) []placement.LoadedModel {
+	d, err := m.loadConfig()
+	if err != nil {
+		return nil
+	}
+	models, err := configstore.Models(d.Text)
+	if err != nil {
+		return nil
+	}
+	byID := map[string]configstore.ModelSummary{}
+	for _, model := range models {
+		byID[model.ID] = model
+	}
+	add := func(model lanes.Model) []placement.LoadedModel {
+		if (model.State != "ready" && model.State != "starting") || model.Cmd.Model == "" ||
+			libraryPathKey(model.Cmd.Model) == libraryPathKey(modelPath) {
+			return nil
+		}
+		summary := byID[model.ID]
+		var out []placement.LoadedModel
+		for _, index := range model.GPUs {
+			g, ok := gpuByIndex(all, index)
+			if !ok {
+				continue
+			}
+			size := summary.Capacities[lanes.PoolName(all, g)]
+			if size <= 0 && model.MeasuredMiB > 0 {
+				size = model.MeasuredMiB / max(len(model.GPUs), 1)
+			}
+			if size <= 0 && model.EstimatedMiB > 0 {
+				size = model.EstimatedMiB / max(len(model.GPUs), 1)
+			}
+			if size > 0 {
+				out = append(out, placement.LoadedModel{ID: model.ID, GPU: index, SizeMiB: size})
+			}
+		}
+		return out
+	}
+	view := m.lanes.Get()
+	var out []placement.LoadedModel
+	for _, lane := range view.Lanes {
+		for _, model := range lane.Models {
+			out = append(out, add(model)...)
+		}
+	}
+	for _, model := range view.Split {
+		out = append(out, add(model)...)
+	}
+	return out
+}
+
+func recommendationBackend(all []gpu.GPU, indexes []int) string {
+	if len(indexes) == 0 {
+		return "Vulkan"
+	}
+	vendor := ""
+	for _, index := range indexes {
+		g, ok := gpuByIndex(all, index)
+		if !ok {
+			return "Vulkan"
+		}
+		if vendor == "" {
+			vendor = g.Vendor
+		} else if vendor != g.Vendor {
+			return "Vulkan"
+		}
+	}
+	return preferredFramework(gpu.GPU{Vendor: vendor})
+}
+
+func sum(values []int) int {
+	total := 0
+	for _, value := range values {
+		total += value
+	}
+	return total
+}
+
 func (m *ModelsService) dirs() []ModelDir {
 	set := m.st.get()
 	var out []ModelDir
@@ -604,18 +772,19 @@ func (m *ModelsService) AddBackend() (string, error) {
 
 // PlaceRequest is the load form.
 type PlaceRequest struct {
-	Model     string `json:"model"`
-	MMProj    string `json:"mmproj"` // "" = no vision
-	GPUs      []int  `json:"gpus"`   // gpu indexes, --device order
-	Split     []int  `json:"split"`  // percent per GPU when 2+
-	Backend   string `json:"backend"`
-	Ctx       int    `json:"ctx"`
-	KV        string `json:"kv"`        // f16 | q8_0 | q4_0
-	FlashAttn string `json:"flashAttn"` // on | off | auto
-	ExtraArgs string `json:"extraArgs"`
-	Preset    string `json:"preset"` // named preset applied after placement flags
-	ID        string `json:"id"`     // "" = derive from the file name
-	Name      string `json:"name"`
+	Model           string `json:"model"`
+	MMProj          string `json:"mmproj"` // "" = no vision
+	GPUs            []int  `json:"gpus"`   // gpu indexes, --device order
+	Split           []int  `json:"split"`  // percent per GPU when 2+
+	Backend         string `json:"backend"`
+	Ctx             int    `json:"ctx"`
+	CPUExpertLayers int    `json:"cpuExpertLayers"` // MoE expert layers kept in system RAM
+	KV              string `json:"kv"`              // f16 | q8_0 | q4_0
+	FlashAttn       string `json:"flashAttn"`       // on | off | auto
+	ExtraArgs       string `json:"extraArgs"`
+	Preset          string `json:"preset"` // named preset applied after placement flags
+	ID              string `json:"id"`     // "" = derive from the file name
+	Name            string `json:"name"`
 }
 
 // GPUNeed is the estimate for one GPU of a placement.
@@ -697,6 +866,10 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 		issue("error", "choose a GPU")
 		return p
 	}
+	if r.CPUExpertLayers < 0 {
+		issue("error", "CPU expert layers can't be negative")
+		return p
+	}
 	var bv BackendView
 	var ok bool
 	if r.Backend == "" {
@@ -705,8 +878,14 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 			issue("info", "still checking which GPUs the builds can see…")
 			return p
 		}
+		// Compare benchmarks run with the same CPU expert layers: the form's
+		// setting, else one given in the extra arguments.
+		cpuMoE := r.CPUExpertLayers
+		if cpuMoE == 0 {
+			cpuMoE = cpuMoEFromArgs(lanes.Split(r.ExtraArgs))
+		}
 		var selected *BackendView
-		selected, p.BuildReason = m.selectBuildForGPUs(views, r.Model, selectedGPUs(all, r.GPUs), benchPresetForSelection(), cpuMoEFromArgs(lanes.Split(r.ExtraArgs)))
+		selected, p.BuildReason = m.selectBuildForGPUs(views, r.Model, selectedGPUs(all, r.GPUs), benchPresetForSelection(), cpuMoE)
 		if selected != nil {
 			bv, ok = *selected, true
 			r.Backend = selected.Path
@@ -746,6 +925,11 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 	}
 
 	extra := strings.TrimSpace(r.ExtraArgs)
+	if r.CPUExpertLayers > 0 {
+		// llama-server's flag is -ncmoe / --n-cpu-moe; "--ncmoe" doesn't exist
+		// and would stop the model from starting.
+		extra = strings.TrimSpace(fmt.Sprintf("--n-cpu-moe %d %s", r.CPUExpertLayers, extra))
+	}
 	if r.MMProj != "" {
 		extra = strings.TrimSpace("--mmproj " + quoteArg(r.MMProj) + " " + extra)
 	}
@@ -799,6 +983,26 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 	if err != nil {
 		issue("error", "estimate: "+err.Error())
 		return p
+	}
+	if r.CPUExpertLayers > 0 {
+		layers, perLayer, expertErr := estimator.ExpertLayers(r.Model)
+		if expertErr != nil {
+			issue("error", "CPU expert layers: "+expertErr.Error())
+			return p
+		}
+		if perLayer == 0 || r.CPUExpertLayers > layers {
+			issue("error", fmt.Sprintf("CPU expert layers must be between 0 and %d for this model", layers))
+			return p
+		}
+		for i := range est.PerGPUMiB {
+			removed := r.CPUExpertLayers * perLayer
+			if len(pl.TensorSplit) > 1 && i < len(pl.TensorSplit) {
+				removed = removed * pl.TensorSplit[i] / max(sum(pl.TensorSplit), 1)
+			} else if len(est.PerGPUMiB) > 1 {
+				removed /= len(est.PerGPUMiB) // no explicit split: share it across the GPUs
+			}
+			est.PerGPUMiB[i] = max(est.PerGPUMiB[i]-removed, 0)
+		}
 	}
 	backend := bv.Framework
 	if backend == "" {

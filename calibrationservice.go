@@ -38,7 +38,7 @@ func calibrationKey(m configstore.ModelSummary, global map[string]string) (calib
 	}
 	kvk, kvv := effectiveKV(c.KV, c.KVV)
 	return calibration.Key{Model: c.Model, Build: c.Binary, Backend: backend, Devices: c.Devices,
-		Split: split, Ctx: c.Ctx, KVK: kvk, KVV: kvv, FlashAttn: c.FlashAttn != "off"}, true
+		Split: split, Ctx: c.Ctx, KVK: kvk, KVV: kvv, FlashAttn: c.FlashAttn != "off", CPUMoE: c.CPUMoE}, true
 }
 
 func effectiveKV(k, v string) (string, string) {
@@ -267,6 +267,24 @@ func (s *LanesService) calibrateWhenReady(id string, readyAt time.Time) {
 		s.calibrationSkip(id, "estimator could not reproduce the command line")
 		return
 	}
+	if c.CPUMoE > 0 {
+		_, perLayer, expertErr := estimator.ExpertLayers(c.Model)
+		if expertErr != nil || perLayer == 0 {
+			s.calibrationSkip(id, "could not reproduce CPU expert layers")
+			return
+		}
+		for i := range est.PerGPUMiB {
+			removed := c.CPUMoE * perLayer
+			if len(split) > 1 && i < len(split) {
+				removed = removed * split[i] / max(sum(split), 1)
+			} else if len(est.PerGPUMiB) > 1 {
+				// No explicit split: share the CPU layers' saving across the GPUs
+				// rather than taking all of it off each one.
+				removed /= len(est.PerGPUMiB)
+			}
+			est.PerGPUMiB[i] = max(est.PerGPUMiB[i]-removed, 0)
+		}
+	}
 	s.mu.Lock()
 	stillReady = s.ready[id].Equal(readyAt)
 	s.mu.Unlock()
@@ -275,7 +293,7 @@ func (s *LanesService) calibrateWhenReady(id string, readyAt time.Time) {
 		return
 	}
 	rec := calibration.Record{Model: key.Model, Build: key.Build, Version: library.VersionOf(key.Build), Backend: key.Backend, Devices: key.Devices,
-		Split: key.Split, Ctx: key.Ctx, KVK: key.KVK, KVV: key.KVV, FlashAttn: key.FlashAttn,
+		Split: key.Split, Ctx: key.Ctx, KVK: key.KVK, KVV: key.KVV, FlashAttn: key.FlashAttn, CPUMoE: key.CPUMoE,
 		EstimatedMiB: est.PerGPUMiB, MeasuredMiB: measured, At: time.Now().UTC()}
 	if err := s.cal.Record(rec); err != nil {
 		s.calibrationSkip(id, "could not save sample: "+err.Error())

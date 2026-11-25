@@ -179,6 +179,58 @@ func preferBuild(views []BackendView, g gpu.GPU) *BackendView {
 	return b
 }
 
+// preferBuildFor applies the same vendor preference to a single GPU or a
+// split placement. Mixed-vendor placements can only use a build seeing all of
+// the selected GPUs, which is normally Vulkan.
+func preferBuildFor(views []BackendView, gpus []gpu.GPU) *BackendView {
+	if len(gpus) == 1 {
+		return preferBuild(views, gpus[0])
+	}
+	if len(gpus) == 0 {
+		return nil
+	}
+	var usable []BackendView
+	for _, b := range views {
+		if !b.Checked || b.Error != "" {
+			continue
+		}
+		allVisible := true
+		for _, g := range gpus {
+			if !slices.Contains(b.GPUs, g.Index) {
+				allVisible = false
+				break
+			}
+		}
+		if !allVisible {
+			continue
+		}
+		usable = append(usable, b)
+	}
+	want := ""
+	allSame := true
+	for _, g := range gpus {
+		if want == "" {
+			want = g.Vendor
+		} else if want != g.Vendor {
+			allSame = false
+		}
+	}
+	framework := map[string]string{"nvidia": "CUDA", "amd": "ROCm"}[want]
+	if framework == "" || !allSame {
+		framework = "Vulkan" // mixed vendors, or one without its own backend here (e.g. Intel)
+	}
+	for _, b := range usable {
+		if b.Framework == framework {
+			copy := b
+			return &copy
+		}
+	}
+	if len(usable) > 0 {
+		return &usable[0]
+	}
+	return nil
+}
+
 func deviceOn(ms []devices.Mapped, gpuIndex int, preferBackend string) string {
 	name := ""
 	for _, d := range ms {

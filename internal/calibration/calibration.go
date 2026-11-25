@@ -30,6 +30,7 @@ type Record struct {
 	KVK          string    `json:"kvK"`
 	KVV          string    `json:"kvV"`
 	FlashAttn    bool      `json:"flashAttn"`
+	CPUMoE       int       `json:"cpuMoe,omitempty"`
 	EstimatedMiB []int     `json:"estimatedMiB"`
 	MeasuredMiB  []int     `json:"measuredMiB"`
 	At           time.Time `json:"at"`
@@ -46,11 +47,12 @@ type Key struct {
 	KVK       string
 	KVV       string
 	FlashAttn bool
+	CPUMoE    int
 }
 
 func (r Record) Key() Key {
 	return Key{Model: r.Model, Build: r.Build, Backend: r.Backend, Devices: r.Devices,
-		Split: r.Split, Ctx: r.Ctx, KVK: r.KVK, KVV: r.KVV, FlashAttn: r.FlashAttn}
+		Split: r.Split, Ctx: r.Ctx, KVK: r.KVK, KVV: r.KVV, FlashAttn: r.FlashAttn, CPUMoE: r.CPUMoE}
 }
 
 // Match returns the newest record for an exact command configuration.
@@ -60,7 +62,7 @@ func Match(records []Record, key Key) (Record, bool) {
 	for _, r := range records {
 		if r.Model != key.Model || r.Build != key.Build || !strings.EqualFold(r.Backend, key.Backend) ||
 			!slices.Equal(r.Devices, key.Devices) || !slices.Equal(r.Split, key.Split) || r.Ctx != key.Ctx ||
-			r.KVK != key.KVK || r.KVV != key.KVV || r.FlashAttn != key.FlashAttn {
+			r.KVK != key.KVK || r.KVV != key.KVV || r.FlashAttn != key.FlashAttn || r.CPUMoE != key.CPUMoE {
 			continue
 		}
 		if !found || r.At.After(out.At) {
