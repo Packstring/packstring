@@ -102,7 +102,9 @@
               <span class="muted">{now.generated.toLocaleString()} tokens so far</span>
             </div>
           {/each}
-        {:else if model.slotsKnown && model.busySlots > 0}
+        {/if}
+        <!-- Busy slots without progress yet (another slot may be generating). -->
+        {#if model.slotsKnown && model.busySlots > (model.live?.length ?? 0)}
           <div class="now">
             <span class="dot" aria-hidden="true"></span>
             <strong>Working</strong>

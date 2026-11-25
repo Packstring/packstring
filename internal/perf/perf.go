@@ -90,7 +90,9 @@ type Progress struct {
 	SeenAt                 time.Time
 }
 
-var progressRE = regexp.MustCompile(`(?i)slot\s+print_timing\s*:\s*id\s*(-?[0-9]+)\s*\|\s*task\s*(-?[0-9]+)\s*\|\s*n_gen\s*=\s*([0-9]+)\s*,\s*tg\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*t/s\s*,\s*tg_3s\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*t/s`)
+// Anchored like timingRE, so the pattern inside other text (a prompt echoed
+// in a log line) isn't mistaken for progress.
+var progressRE = regexp.MustCompile(`(?i)^\s*(?:[0-9]+\.[0-9]{2}\.[0-9]{3}\.[0-9]{3}\s+)?(?:[A-Z]\s+)?slot\s+print_timing\s*:\s*id\s*(-?[0-9]+)\s*\|\s*task\s*(-?[0-9]+)\s*\|\s*n_gen\s*=\s*([0-9]+)\s*,\s*tg\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*t/s\s*,\s*tg_3s\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*t/s`)
 
 // ParseProgress parses one llama-server generation progress line.
 func ParseProgress(line, model string, seenAt time.Time) (Progress, bool) {
@@ -136,6 +138,17 @@ func (p *Parser) Live(now time.Time, maxAge time.Duration) []Progress {
 	return out
 }
 
+// dropOtherTasks forgets live progress of earlier tasks on a slot: a slot
+// runs one request at a time, so once another task reports on it, those
+// ended (usually cancelled without a final timing line).
+func (p *Parser) dropOtherTasks(slot, task int) {
+	for k := range p.live {
+		if k.slot == slot && k.task != task {
+			delete(p.live, k)
+		}
+	}
+}
+
 // Add consumes a line and returns a request when its generation timing is
 // observed. A generation line is enough to emit a record if prompt timing was
 // omitted by the server. Progress lines update Live and return false.
@@ -144,6 +157,7 @@ func (p *Parser) Add(model, line string, arrivedAt time.Time) (Record, bool) {
 		p.live = map[key]Progress{}
 	}
 	if pr, ok := ParseProgress(line, model, arrivedAt); ok {
+		p.dropOtherTasks(pr.Slot, pr.Task)
 		p.live[key{model: model, slot: pr.Slot, task: pr.Task}] = pr
 		return Record{}, false
 	}
@@ -151,6 +165,7 @@ func (p *Parser) Add(model, line string, arrivedAt time.Time) (Record, bool) {
 	if !ok {
 		return Record{}, false
 	}
+	p.dropOtherTasks(parsed.Slot, parsed.Task)
 	if p.pending == nil {
 		p.pending = map[key]Record{}
 	}

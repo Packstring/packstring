@@ -94,3 +94,18 @@ func TestParserLive(t *testing.T) {
 		t.Fatalf("finished request still live: %+v", live)
 	}
 }
+
+func TestProgressAnchoredAndOneTaskPerSlot(t *testing.T) {
+	at := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
+	if _, ok := ParseProgress(`user said "slot print_timing: id 0 | task 1 | n_gen = 5, tg = 1.00 t/s, tg_3s = 1.00 t/s"`, "m", at); ok {
+		t.Fatal("progress matched inside other text")
+	}
+	p := NewParser()
+	p.Add("m", "slot print_timing: id 0 | task 1 | n_gen = 50, tg = 40.00 t/s, tg_3s = 40.00 t/s", at)
+	// Task 1 was cancelled (no final line); task 2 now reports on the same slot.
+	p.Add("m", "slot print_timing: id 0 | task 2 | n_gen = 10, tg = 41.00 t/s, tg_3s = 41.00 t/s", at.Add(time.Second))
+	live := p.Live(at.Add(2*time.Second), 7*time.Second)
+	if len(live) != 1 || live[0].Task != 2 {
+		t.Fatalf("live = %+v, want only task 2", live)
+	}
+}
