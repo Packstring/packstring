@@ -109,3 +109,33 @@ func TestVersionLess(t *testing.T) {
 		t.Error("versionLess")
 	}
 }
+
+// prism-ml/Ternary-Bonsai-2.5-27B-GGUF names its projectors with "mmproj" in
+// the middle; the model must still get one and the projector mustn't be
+// listed as a model.
+func TestScanMMProjInsideName(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "prism-ml", "Ternary-Bonsai-2.5-27B-GGUF")
+	write(t, filepath.Join(dir, "Ternary-Bonsai-2.5-27B-Q2_0.gguf"), 3<<20)
+	write(t, filepath.Join(dir, "Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf"), 1<<20)
+	got := Scan([]string{root})
+	if len(got) != 1 || got[0].Name != "Ternary-Bonsai-2.5-27B-Q2_0" || !strings.HasSuffix(got[0].MMProj, "Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf") {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestIsMMProj(t *testing.T) {
+	for name, want := range map[string]bool{
+		"mmproj-F16.gguf":                         true,
+		"mmproj-Qwen-BF16.gguf":                   true,
+		"Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf": true,
+		"Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf": true,
+		"model_mmproj_f16.gguf":                   true,
+		"Ternary-Bonsai-2.5-27B-Q2_0.gguf":        false,
+		"supermmproject-Q4_K_M.gguf":              false,
+	} {
+		if got := IsMMProj(filepath.Join("x", name)); got != want {
+			t.Errorf("IsMMProj(%s) = %v, want %v", name, got, want)
+		}
+	}
+}

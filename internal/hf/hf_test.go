@@ -290,3 +290,23 @@ func TestQuantNamesFromRealRepos(t *testing.T) {
 		}
 	}
 }
+
+// Real file names from prism-ml/Ternary-Bonsai-2.5-27B-GGUF: the projectors
+// have "mmproj" in the middle of the name.
+func TestIsMMProjInsideName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"mmproj-F16.gguf":                         true,
+		"Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf": true,
+		"Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf": true,
+		"sub/dir/model_mmproj_f16.gguf":           true,
+		"Ternary-Bonsai-2.5-27B-Q2_0.gguf":        false,
+		"supermmproject-Q4_K_M.gguf":              false,
+	} {
+		if got := isMMProj(name); got != want {
+			t.Errorf("isMMProj(%s) = %v, want %v", name, got, want)
+		}
+		if want && !skip(name) {
+			t.Errorf("skip(%s) = false for a projector", name)
+		}
+	}
+}

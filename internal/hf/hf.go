@@ -297,12 +297,28 @@ var (
 	quantRE = regexp.MustCompile(`(?i)(?:UD-)?(?:I?Q[1-8](?:_[A-Z0-9]+)*|TQ[12]_0|MXFP4(?:_MOE)?|BF16|F16|F32)`)
 )
 
+// isMMProj reports a vision projector file: "mmproj" as a whole part of the
+// name, so "mmproj-F16.gguf" and "Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf"
+// both count, but not a model that merely contains the letters.
+func isMMProj(p string) bool {
+	name := strings.ToLower(path.Base(p))
+	if !strings.Contains(name, "mmproj") {
+		return false // most files: skip splitting the name
+	}
+	for _, part := range strings.FieldsFunc(name, func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
+		if part == "mmproj" {
+			return true
+		}
+	}
+	return false
+}
+
 // skip reports files that are GGUF but not a standalone model: vision
 // projectors (handled separately), draft/MTP heads and imatrix data.
 func skip(p string) bool {
 	low := strings.ToLower(path.Base(p))
 	dir := strings.ToLower(path.Dir(p))
-	return strings.HasPrefix(low, "mmproj") || strings.HasPrefix(low, "mtp-") || dir == "mtp" ||
+	return isMMProj(p) || strings.HasPrefix(low, "mtp-") || dir == "mtp" ||
 		strings.Contains(low, "imatrix")
 }
 
@@ -331,7 +347,7 @@ func (c *Client) Detail(ctx context.Context, id string) (Detail, error) {
 		if s.LFS != nil {
 			f.SHA256 = s.LFS.SHA256
 		}
-		if strings.HasPrefix(strings.ToLower(path.Base(s.Path)), "mmproj") {
+		if isMMProj(s.Path) {
 			d.MMProj = append(d.MMProj, f)
 			continue
 		}

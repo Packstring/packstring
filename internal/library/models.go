@@ -76,7 +76,7 @@ func Scan(roots []string) []Entry {
 			var mmproj string
 			var models []string
 			for _, f := range files {
-				if strings.HasPrefix(strings.ToLower(filepath.Base(f)), "mmproj") {
+				if IsMMProj(f) {
 					if mmproj == "" {
 						mmproj = f
 					}
@@ -134,4 +134,20 @@ func fileSize(p string) int64 {
 		return 0
 	}
 	return st.Size()
+}
+
+// IsMMProj reports a vision projector file: "mmproj" as a whole part of the
+// file name, so "mmproj-F16.gguf" and "Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf"
+// both count.
+func IsMMProj(p string) bool {
+	name := strings.ToLower(filepath.Base(p))
+	if !strings.Contains(name, "mmproj") {
+		return false // most files: skip splitting the name
+	}
+	for _, part := range strings.FieldsFunc(name, func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
+		if part == "mmproj" {
+			return true
+		}
+	}
+	return false
 }
