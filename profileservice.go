@@ -365,10 +365,19 @@ func (s *ProfilesService) SaveSchedule(index int, entry ProfileScheduleEntry) er
 
 // DeleteSchedule removes a schedule entry; it never changes loaded models.
 func (s *ProfilesService) DeleteSchedule(index int) error {
-	if index < 0 || index >= len(s.Schedules()) {
+	// Check the index inside the update, under its lock, so a change made
+	// meanwhile can't make it out of range.
+	var notFound bool
+	_, err := s.st.update(func(set *Settings) {
+		if index < 0 || index >= len(set.Schedules) {
+			notFound = true
+			return
+		}
+		set.Schedules = slices.Delete(set.Schedules, index, index+1)
+	})
+	if notFound {
 		return errors.New("schedule entry was not found")
 	}
-	_, err := s.st.update(func(set *Settings) { set.Schedules = slices.Delete(set.Schedules, index, index+1) })
 	return err
 }
 
