@@ -16,6 +16,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/packstring/packstring/internal/bench"
+	"github.com/packstring/packstring/internal/calibration"
 	"github.com/packstring/packstring/internal/estimator"
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/library"
@@ -57,6 +58,26 @@ type BenchService struct {
 type benchTarget struct {
 	view   BackendView
 	device string
+}
+
+// BenchSplitCandidate is one ratio considered for the two-GPU sweep.
+type BenchSplitCandidate struct {
+	Ratio  string    `json:"ratio"`
+	Split  []int     `json:"split"`
+	Fits   bool      `json:"fits"`
+	Reason string    `json:"reason"`
+	Needs  []GPUNeed `json:"needs"`
+}
+
+// BenchSplitPlan describes the safe ratios for one Vulkan build.
+type BenchSplitPlan struct {
+	GPUs        []int                 `json:"gpus"`
+	GPUNames    []string              `json:"gpuNames"`
+	Devices     []string              `json:"devices"`
+	BuildPath   string                `json:"buildPath"`
+	BuildLabel  string                `json:"buildLabel"`
+	Correction  string                `json:"correction"`
+	Candidates  []BenchSplitCandidate `json:"candidates"`
 }
 
 func NewBenchService(models *ModelsService, lanes *LanesService) *BenchService {
@@ -157,6 +178,243 @@ func (s *BenchService) Run(modelPath string, gpuIndex int, buildPaths []string, 
 	}
 
 	go s.run(ctx, cancel, modelPath, g, targets, preset, cpuMoE)
+	return nil
+}
+
+// SplitPlan checks the standard ratio sweep against the GPUs' current free
+// VRAM. It does not start a process or change configuration.
+func (s *BenchService) SplitPlan(modelPath, buildPath string) (BenchSplitPlan, error) {
+	if _, err := os.Stat(modelPath); err != nil {
+		return BenchSplitPlan{}, fmt.Errorf("model: %w", err)
+	}
+	target, gs, devices, err := s.splitTarget(buildPath)
+	if err != nil {
+		return BenchSplitPlan{}, err
+	}
+	correction := s.lanes.correction("Vulkan")
+	plan := BenchSplitPlan{GPUs: []int{gs[0].Index, gs[1].Index}, GPUNames: []string{gs[0].Name, gs[1].Name}, Devices: devices,
+		BuildPath: target.view.Path, BuildLabel: target.view.Label, Correction: calibration.Note(correction)}
+	free := s.models.freeMiB()
+	other := s.lanes.otherMiB(s.lanes.gpuInfo())
+	for share := 30; share <= 70; share += 10 {
+		split := []int{share, 100 - share}
+		candidate := BenchSplitCandidate{Ratio: fmt.Sprintf("%d/%d", split[0], split[1]), Split: split}
+		est, err := estimator.Estimate(estimator.Request{Model: modelPath, Ctx: defaultCtx, FlashAttn: true, Split: split})
+		if err != nil {
+			candidate.Reason = "could not estimate VRAM: " + err.Error()
+			plan.Candidates = append(plan.Candidates, candidate)
+			continue
+		}
+		for i, g := range gs {
+			need := 0
+			if i < len(est.PerGPUMiB) {
+				need = calibration.ApplyMiB(est.PerGPUMiB[i], correction)
+			}
+			freeMiB, ok := free[g.Index]
+			if !ok {
+				candidate.Reason = fmt.Sprintf("free VRAM for %s is unavailable", g.Name)
+				candidate.Needs = append(candidate.Needs, GPUNeed{GPU: g.Index, Device: devices[i], NeedMiB: need, TotalMiB: g.TotalMiB, Status: FitTooBig})
+				continue
+			}
+			status := fitOn(need, g, free, other)
+			candidate.Needs = append(candidate.Needs, GPUNeed{GPU: g.Index, Device: devices[i], NeedMiB: need, FreeMiB: freeMiB, PoolMiB: g.TotalMiB - headroomMiB, TotalMiB: g.TotalMiB, Status: status})
+			if status != FitNow {
+				candidate.Reason = fmt.Sprintf("%s needs %.1f GiB, but only %.1f GiB is free with the 256 MiB safety margin", g.Name, gib(need), gib(freeMiB))
+			}
+		}
+		needs := make([]int, 0, len(candidate.Needs))
+		frees := make([]int, 0, len(candidate.Needs))
+		for _, need := range candidate.Needs {
+			needs = append(needs, need.NeedMiB)
+			frees = append(frees, need.FreeMiB)
+		}
+		candidate.Fits = candidate.Reason == "" && bench.FitsFreeVRAM(needs, frees, 256)
+		if !candidate.Fits && candidate.Reason == "" {
+			candidate.Reason = "does not fit both GPUs"
+		}
+		plan.Candidates = append(plan.Candidates, candidate)
+	}
+	return plan, nil
+}
+
+// RunSplit measures every ratio that fits in one llama-bench call.
+func (s *BenchService) RunSplit(modelPath, buildPath, preset string) error {
+	if s.store == nil {
+		return errors.New("benchmark results file is unavailable")
+	}
+	settings, err := bench.SettingsForPreset(preset)
+	if err != nil {
+		return err
+	}
+	plan, err := s.SplitPlan(modelPath, buildPath)
+	if err != nil {
+		return err
+	}
+	var ratios []string
+	for _, candidate := range plan.Candidates {
+		if candidate.Fits {
+			ratios = append(ratios, candidate.Ratio)
+		}
+	}
+	if len(ratios) == 0 {
+		return errors.New("no tensor split ratio fits both GPUs' free VRAM")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	if s.running {
+		s.mu.Unlock()
+		cancel()
+		return errors.New("a benchmark is already running")
+	}
+	s.running, s.cancel, s.pid = true, cancel, 0
+	s.mu.Unlock()
+	go s.runSplit(ctx, cancel, modelPath, plan, preset, settings, ratios)
+	return nil
+}
+
+func (s *BenchService) splitTarget(buildPath string) (benchTarget, []gpu.GPU, []string, error) {
+	var view *BackendView
+	for _, candidate := range s.models.readyBackends() {
+		if strings.EqualFold(filepath.Clean(candidate.Path), filepath.Clean(buildPath)) {
+			copy := candidate
+			view = &copy
+			break
+		}
+	}
+	if view == nil {
+		return benchTarget{}, nil, nil, fmt.Errorf("build is no longer installed: %s", buildPath)
+	}
+	if view.BenchPath == "" {
+		return benchTarget{}, nil, nil, fmt.Errorf("%s has no llama-bench.exe", view.Label)
+	}
+	if view.Error != "" || !view.Checked {
+		return benchTarget{}, nil, nil, fmt.Errorf("%s is unavailable: %s", view.Label, view.Error)
+	}
+	var gs []gpu.GPU
+	for _, g := range s.lanes.gpuInfo() {
+		if !g.Integrated {
+			gs = append(gs, g)
+		}
+	}
+	if len(gs) != 2 {
+		return benchTarget{}, nil, nil, errors.New("split tuning needs exactly two discrete GPUs")
+	}
+	if !strings.EqualFold(view.Framework, "Vulkan") {
+		return benchTarget{}, nil, nil, errors.New("split tuning requires a Vulkan build")
+	}
+	devices := make([]string, 0, len(gs))
+	for _, g := range gs {
+		name := ""
+		for _, d := range view.Devices {
+			if d.GPU == g.Index {
+				name = d.Name
+				break
+			}
+		}
+		if name == "" {
+			return benchTarget{}, nil, nil, fmt.Errorf("%s cannot use %s", view.Label, g.Name)
+		}
+		devices = append(devices, name)
+	}
+	return benchTarget{view: *view, device: strings.Join(devices, "/")}, gs, devices, nil
+}
+
+func (s *BenchService) runSplit(ctx context.Context, cancel context.CancelFunc, modelPath string, plan BenchSplitPlan, preset string, settings bench.Settings, ratios []string) {
+	defer cancel()
+	defer s.finish()
+	message := fmt.Sprintf("Running %s (%d ratios)", plan.BuildLabel, len(ratios))
+	var skipped []string
+	for _, candidate := range plan.Candidates {
+		if !candidate.Fits {
+			skipped = append(skipped, candidate.Ratio+": "+candidate.Reason)
+		}
+	}
+	if len(skipped) > 0 {
+		message += "; skipped " + strings.Join(skipped, " · ")
+	}
+	s.emit(BenchProgress{ModelPath: modelPath, State: "running", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Total: len(ratios), Message: message})
+	modelSize := int64(0)
+	if st, err := os.Stat(modelPath); err == nil {
+		modelSize = st.Size()
+	}
+	records, stderr, err := s.runSplitOne(ctx, modelPath, plan, preset, settings, ratios, modelSize)
+	if err != nil {
+		if ctx.Err() != nil {
+			s.emit(BenchProgress{ModelPath: modelPath, State: "cancelled", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Total: len(ratios), Message: "Benchmark cancelled"})
+			return
+		}
+		if stderr != "" {
+			err = fmt.Errorf("%v: %s", err, stderr)
+		}
+		s.emit(BenchProgress{ModelPath: modelPath, State: "failed", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Total: len(ratios), Message: "Split benchmark failed", Error: err.Error()})
+		return
+	}
+	for i, record := range records {
+		if err := s.store.Record(record); err != nil {
+			s.emit(BenchProgress{ModelPath: modelPath, State: "failed", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Completed: i, Total: len(records), Error: "could not save results: " + err.Error()})
+			return
+		}
+		s.emit(BenchProgress{ModelPath: modelPath, State: "running", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Completed: i + 1, Total: len(records), Result: &record, Message: fmt.Sprintf("%s: %s %.1f pp / %.1f tg tok/s", plan.BuildLabel, record.SplitRatio, record.PromptTokS, record.GenerationTokS)})
+	}
+	s.emit(BenchProgress{ModelPath: modelPath, State: "finished", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Completed: len(records), Total: len(records), Message: "Split benchmark complete"})
+}
+
+func (s *BenchService) runSplitOne(ctx context.Context, modelPath string, plan BenchSplitPlan, preset string, settings bench.Settings, ratios []string, modelSize int64) ([]bench.Record, string, error) {
+	args, err := bench.ArgsForSplit(modelPath, plan.Devices, ratios, settings)
+	if err != nil {
+		return nil, "", err
+	}
+	cmd := exec.CommandContext(ctx, plan.BuildPath, args...)
+	cmd.Env = append(os.Environ(), library.ExpandEnv(findBackendEnv(s.models.readyBackends(), plan.BuildPath))...)
+	procs.HideWindow(cmd)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, strings.TrimSpace(stderr.String()), err
+	}
+	s.mu.Lock()
+	s.pid = cmd.Process.Pid
+	cancelled := ctx.Err() != nil
+	s.mu.Unlock()
+	if cancelled {
+		_ = procs.KillTree(cmd.Process.Pid)
+	}
+	err = cmd.Wait()
+	s.mu.Lock()
+	s.pid = 0
+	s.mu.Unlock()
+	if err != nil {
+		return nil, trimStderr(stderr.String()), err
+	}
+	results, err := bench.ParseSplit(stdout.Bytes())
+	if err != nil {
+		return nil, trimStderr(stderr.String()), err
+	}
+	tag, flavor := buildIdentity(plan.BuildPath, "")
+	var out []bench.Record
+	for _, result := range results {
+		date := time.Now().UTC()
+		if t, parseErr := time.Parse(time.RFC3339, result.Generation.TestTime); parseErr == nil {
+			date = t
+		}
+		out = append(out, bench.Record{
+			ModelPath: modelPath, ModelSize: modelSize, GPU: plan.GPUs[0], GPUName: strings.Join(plan.GPUNames, " / "),
+			BuildPath: plan.BuildPath, BuildTag: tag, BuildFlavor: flavor, BuildCommit: result.Generation.BuildCommit, BuildNumber: result.Generation.BuildNumber,
+			Device: strings.Join(plan.Devices, "/"), Devices: strings.Join(plan.Devices, "/"), SplitRatio: result.TensorSplit,
+			Preset: preset, Settings: settings, PromptTokS: result.Prompt.AvgTS, PromptStddev: result.Prompt.StddevTS,
+			GenerationTokS: result.Generation.AvgTS, GenerationStddev: result.Generation.StddevTS, Date: date,
+		})
+	}
+	return out, "", nil
+}
+
+func findBackendEnv(views []BackendView, path string) []string {
+	for _, view := range views {
+		if strings.EqualFold(filepath.Clean(view.Path), filepath.Clean(path)) {
+			return view.Env
+		}
+	}
 	return nil
 }
 

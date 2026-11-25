@@ -19,6 +19,7 @@
   import type { Release } from '../bindings/github.com/packstring/packstring/internal/builds/models';
   import type { Download } from '../bindings/github.com/packstring/packstring/models';
   import type { ConfigPreview } from '../bindings/github.com/packstring/packstring/models';
+  import type { BenchSplitPlan } from '../bindings/github.com/packstring/packstring/models';
   import type { BenchProgress as BenchProgressModel } from '../bindings/github.com/packstring/packstring/models';
   import type { Record as BenchRecord } from '../bindings/github.com/packstring/packstring/internal/bench/models';
 
@@ -57,7 +58,10 @@
   let deletePresetName = $state('');
 
   let benchGPU = $state<number | null>(null);
+  let benchMode = $state<'single' | 'split'>('single');
   let benchBuilds = $state<string[]>([]);
+  let splitBuildPath = $state('');
+  let splitPlan = $state<BenchSplitPlan | null>(null);
   let benchPreset = $state('quick');
   let benchResults = $state<BenchRecord[]>([]);
   let benchProgress = $state<BenchProgressModel | null>(null);
@@ -69,6 +73,9 @@
   let moveModelID = $state('');
   let moveGPU = $state(0);
   let moveBusy = $state(false);
+  let splitPreview = $state<ConfigPreview | null>(null);
+  let splitModelID = $state('');
+  let splitBusy = $state(false);
 
   async function loadLibrary() {
     try {
@@ -310,7 +317,12 @@
     const index = benchGPU;
     return index === null ? [] : builds.filter((b) => b.checked && !b.error && !!b.benchPath && (b.gpus ?? []).includes(index));
   });
-  const benchRowsFor = (gpu: number) => benchResults.filter((r) => r.gpu === gpu && r.preset === benchPreset);
+  const benchSplitOptions = $derived.by(() => {
+    const indexes = gpus.map((g) => g.index);
+    return builds.filter((b) => b.checked && !b.error && b.framework === 'Vulkan' && !!b.benchPath && indexes.length === 2 && indexes.every((i) => (b.gpus ?? []).includes(i)));
+  });
+  const benchRowsFor = (gpu: number) => benchResults.filter((r) => !r.splitRatio && r.gpu === gpu && r.preset === benchPreset);
+  const benchSplitRows = $derived(benchResults.filter((r) => !!r.splitRatio && r.preset === benchPreset && (!splitBuildPath || r.buildPath === splitBuildPath)));
   const fastest = (rows: BenchRecord[], field: 'ppTokS' | 'tgTokS') => Math.max(...rows.map((r) => r[field]), 0);
   // Name a result's build so CUDA, Vulkan and ROCm runs of the same llama.cpp
   // version can be told apart: the installed build's label ("b12627 CUDA
@@ -324,6 +336,33 @@
     const parts = r.buildPath.split(/[\\/]/).filter(Boolean);
     return parts.length > 1 ? parts[parts.length - 2] : r.buildTag || r.buildPath;
   };
+
+  $effect(() => {
+    const options = benchSplitOptions;
+    if (!options.some((b) => b.path === splitBuildPath)) splitBuildPath = options[0]?.path ?? '';
+  });
+
+  $effect(() => {
+    const path = selectedPath;
+    const build = splitBuildPath;
+    if (benchMode !== 'split' || !path || !build) {
+      splitPlan = null;
+      return;
+    }
+    let active = true;
+    const t = setTimeout(async () => {
+      try {
+        const next = await BenchService.SplitPlan(path, build);
+        if (active) splitPlan = next;
+      } catch (e) {
+        if (active) {
+          splitPlan = null;
+          benchError = errText(e);
+        }
+      }
+    }, 150);
+    return () => { active = false; clearTimeout(t); };
+  });
 
   $effect(() => {
     const path = selectedPath;
@@ -392,7 +431,10 @@
     presetName = 'Chat';
     loadSwitchOptions(m.inConfig ?? []);
     benchGPU = (m.fits ?? []).find((f) => f.status === 'fits')?.gpu ?? (m.fits ?? [])[0]?.gpu ?? gpus[0]?.index ?? null;
+    benchMode = 'single';
     benchBuilds = [];
+    splitBuildPath = '';
+    splitPlan = null;
     benchProgress = null;
     benchError = '';
     benchCPUMoE = 0;
@@ -515,8 +557,21 @@
   }
 
   async function runBenchmark() {
-    if (!selected || benchGPU === null || !benchBuilds.length) return;
+    if (!selected) return;
     benchError = '';
+    if (benchMode === 'split') {
+      if (!splitBuildPath) return;
+      const total = splitPlan?.candidates?.filter((c) => c.fits).length ?? 0;
+      benchProgress = { modelPath: selected.path, state: 'running', buildPath: splitBuildPath, buildLabel: splitPlan?.buildLabel ?? '', completed: 0, total, message: 'Starting split benchmark…', error: '' };
+      try {
+        await BenchService.RunSplit(selected.path, splitBuildPath, benchPreset);
+      } catch (e) {
+        benchProgress = null;
+        benchError = errText(e);
+      }
+      return;
+    }
+    if (benchGPU === null || !benchBuilds.length) return;
     let cpuMoE = selected.experts > 0 ? Math.max(0, Math.floor(Number(benchCPUMoE) || 0)) : 0;
     if (selected.experts > 0) {
       // Too few CPU layers would just fail the fit check (or, on NVIDIA,
@@ -609,6 +664,42 @@
       moveGPU = r.gpu;
     } catch (e) {
       benchError = errText(e);
+    }
+  }
+
+  function splitNumbers(raw: string): number[] | null {
+    const values = raw.split('/').map((x) => Number(x));
+    return values.length === 2 && values.every((x) => Number.isFinite(x) && x > 0) ? values.map((x) => Math.round(x)) : null;
+  }
+
+  async function useBenchmarkSplit(r: BenchRecord) {
+    const id = selected?.inConfig?.[0];
+    const split = splitNumbers(r.splitRatio || '');
+    if (!id || !split || !splitPlan?.gpus?.length) return;
+    benchError = '';
+    try {
+      splitPreview = await ModelsService.PreviewSplit(id, splitPlan.gpus, split, r.buildPath);
+      splitModelID = id;
+    } catch (e) {
+      benchError = errText(e);
+    }
+  }
+
+  async function saveSplit() {
+    const p = splitPreview;
+    if (!p) return;
+    if (!(await guardSave(`Using the ${p.notes?.[0] || 'measured split'}`))) return;
+    splitBusy = true;
+    try {
+      const r = await ModelsService.SaveSplit(splitModelID, p);
+      splitPreview = null;
+      if (!r.moved) benchError = r.error || 'The split was not selected.';
+      await loadConfigured();
+      await loadLibrary();
+    } catch (e) {
+      benchError = errText(e);
+    } finally {
+      splitBusy = false;
     }
   }
 
@@ -867,7 +958,7 @@
           <div class="row between wrap">
             <div>
               <h3>Benchmark</h3>
-              <p class="muted small">Run the same llama-bench test on installed builds for one GPU.</p>
+              <p class="muted small">Compare llama-bench throughput, or tune a split across both GPUs.</p>
             </div>
             {#if benchProgress?.state === 'running'}
               <button onclick={cancelBenchmark}>Cancel</button>
@@ -875,9 +966,10 @@
           </div>
           <div class="grid2">
             <label class="field">
-              <span class="lbl">GPU</span>
-              <select bind:value={benchGPU}>
-                {#each gpus as g (g.index)}<option value={g.index}>{g.name}</option>{/each}
+              <span class="lbl">Mode</span>
+              <select bind:value={benchMode}>
+                <option value="single">One GPU</option>
+                <option value="split" disabled={gpus.length !== 2}>Split across both GPUs</option>
               </select>
             </label>
             <label class="field">
@@ -885,6 +977,41 @@
               <select bind:value={benchPreset}>
                 <option value="quick">Quick · pp512 / tg128</option>
                 <option value="long context">Long context · depth 8192</option>
+              </select>
+            </label>
+          </div>
+          {#if benchMode === 'split'}
+            <div class="field">
+              <span class="lbl">Vulkan build</span>
+              <select bind:value={splitBuildPath} disabled={!benchSplitOptions.length}>
+                {#each benchSplitOptions as b (b.path)}<option value={b.path}>{b.label}</option>{/each}
+              </select>
+              {#if !benchSplitOptions.length}<span class="muted small">No checked Vulkan build with llama-bench.exe can see both GPUs.</span>{/if}
+            </div>
+            {#if splitPlan}
+              {#if splitPlan.correction}<p class="muted small">VRAM estimate adjusted {splitPlan.correction}.</p>{/if}
+              <div class="bench-results">
+                <p class="muted small">Ratios are checked against current free VRAM; skipped ratios are explained before the run.</p>
+                <table class="bench-table small">
+                  <thead><tr><th>Split</th><th>{splitPlan.gpuNames?.[0] ?? 'GPU 1'}</th><th>{splitPlan.gpuNames?.[1] ?? 'GPU 2'}</th><th>Status</th></tr></thead>
+                  <tbody>
+                    {#each splitPlan.candidates ?? [] as c (c.ratio)}
+                      <tr>
+                        <td>{c.ratio}</td>
+                        {#each c.needs ?? [] as n}<td>{gib(n.needMiB)} / {gib(n.freeMiB)} GiB</td>{/each}
+                        <td class:fastest-cell={c.fits}>{c.fits ? 'Ready' : c.reason}</td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
+          {:else}
+          <div class="grid2">
+            <label class="field">
+              <span class="lbl">GPU</span>
+              <select bind:value={benchGPU}>
+                {#each gpus as g (g.index)}<option value={g.index}>{g.name}</option>{/each}
               </select>
             </label>
           </div>
@@ -909,12 +1036,34 @@
               {/each}
             </div>
           </div>
+          {/if}
           <div class="row wrap">
-            <button class="primary" disabled={!benchBuilds.length || benchGPU === null || benchProgress?.state === 'running'} onclick={runBenchmark}>Run benchmark</button>
+            <button class="primary" disabled={(benchMode === 'split' ? !splitBuildPath : !benchBuilds.length || benchGPU === null) || benchProgress?.state === 'running'} onclick={runBenchmark}>Run benchmark</button>
             {#if benchProgress?.state === 'running'}<span class="muted small">{benchProgress.message} · {benchProgress.completed}/{benchProgress.total}</span>{/if}
             {#if benchProgress?.state === 'finished'}<span class="ok small">Benchmark complete.</span>{/if}
           </div>
           {#if benchError}<p class="err small">{benchError}</p>{/if}
+          {#if benchSplitRows.length}
+            {@const ppFast = fastest(benchSplitRows, 'ppTokS')}
+            {@const tgFast = fastest(benchSplitRows, 'tgTokS')}
+            <div class="bench-results">
+              <h4>Split results · {benchSplitRows[0].buildTag || benchSplitRows[0].buildFlavor || 'Vulkan'}</h4>
+              <table class="bench-table small">
+                <thead><tr><th>Split</th><th>Prompt tok/s</th><th>Generation tok/s</th><th>When</th><th></th></tr></thead>
+                <tbody>
+                  {#each benchSplitRows as r (r.date + r.splitRatio)}
+                    <tr class:fastest-row={r.tgTokS === tgFast}>
+                      <td>{r.splitRatio}</td>
+                      <td class:fastest-cell={r.ppTokS === ppFast}>{r.ppTokS.toFixed(1)} ± {r.ppStddev.toFixed(1)}</td>
+                      <td class:fastest-cell={r.tgTokS === tgFast}>{r.tgTokS.toFixed(1)} ± {r.tgStddev.toFixed(1)}</td>
+                      <td>{new Date(r.date).toLocaleString()}</td>
+                      <td>{#if r.tgTokS === tgFast && selected.inConfig?.length}<button class="link" onclick={() => useBenchmarkSplit(r)}>Use this split</button>{/if}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
           {#each gpus as g (g.index)}
             {@const rows = benchRowsFor(g.index)}
             {@const ppFast = fastest(rows, 'ppTokS')}
@@ -1082,6 +1231,18 @@
       warnings={movePreview.warnings ?? []}
       busy={moveBusy}
       onDecision={(save) => (save ? saveMove() : (movePreview = null))}
+    />
+  {/if}
+
+  {#if splitPreview}
+    <ConfigDiff
+      original={splitPreview.current}
+      modified={splitPreview.text}
+      title="Review measured split"
+      notes={splitPreview.notes ?? []}
+      warnings={splitPreview.warnings ?? []}
+      busy={splitBusy}
+      onDecision={(save) => (save ? saveSplit() : (splitPreview = null))}
     />
   {/if}
 

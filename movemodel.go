@@ -231,6 +231,163 @@ func (m *ModelsService) PreviewMoveToBuild(id string, gpuIndex int, buildPath st
 	return m.previewMove(id, gpuIndex, buildPath)
 }
 
+// PreviewSplit builds a reviewed config change for a measured two-GPU split.
+// It follows the same move/save path as a single-GPU move and never writes.
+func (m *ModelsService) PreviewSplit(id string, gpuIndexes, split []int, buildPath string) (ConfigPreview, error) {
+	if len(gpuIndexes) != 2 || len(split) != 2 || split[0] <= 0 || split[1] <= 0 || split[0]+split[1] != 100 {
+		return ConfigPreview{}, fmt.Errorf("split needs two GPUs and percentages adding up to 100")
+	}
+	if strings.TrimSpace(buildPath) == "" {
+		return ConfigPreview{}, fmt.Errorf("build path is empty")
+	}
+	d, err := m.loadConfig()
+	if err != nil {
+		return ConfigPreview{}, err
+	}
+	models, err := configstore.Models(d.Text)
+	if err != nil {
+		return ConfigPreview{}, err
+	}
+	i := slices.IndexFunc(models, func(s configstore.ModelSummary) bool { return s.ID == id })
+	if i < 0 {
+		return ConfigPreview{}, fmt.Errorf("%s isn't in config.yaml", id)
+	}
+	s := models[i]
+	global := configstore.GlobalMacros(d.Text)
+	c := lanes.Parse(lanes.Expand(s.Cmd, s.ID, s.Macros, global))
+	if !c.LlamaServer {
+		return ConfigPreview{}, fmt.Errorf("only llama-server models can be split")
+	}
+
+	all := m.lanes.gpuInfo()
+	byIndex := map[int]gpu.GPU{}
+	for _, g := range all {
+		byIndex[g.Index] = g
+	}
+	var selected []gpu.GPU
+	for _, index := range gpuIndexes {
+		g, ok := byIndex[index]
+		if !ok || g.Integrated {
+			return ConfigPreview{}, fmt.Errorf("unknown or integrated GPU %d", index)
+		}
+		selected = append(selected, g)
+	}
+
+	var build *BackendView
+	for _, candidate := range m.readyBackends() {
+		if strings.EqualFold(filepath.Clean(candidate.Path), filepath.Clean(buildPath)) {
+			copy := candidate
+			build = &copy
+			break
+		}
+	}
+	if build == nil || !build.Checked || build.Error != "" {
+		return ConfigPreview{}, fmt.Errorf("the selected build is unavailable")
+	}
+	if !strings.EqualFold(build.Framework, "Vulkan") {
+		return ConfigPreview{}, fmt.Errorf("split models need a Vulkan build")
+	}
+	var devices []string
+	for _, g := range selected {
+		name := deviceOn(build.Devices, g.Index, "Vulkan")
+		if name == "" {
+			return ConfigPreview{}, fmt.Errorf("%s cannot use %s", build.Label, g.Name)
+		}
+		devices = append(devices, name)
+	}
+
+	newCmd, err := lanes.Retarget(s.Cmd, strings.Join(devices, ","), build.Path)
+	if err != nil {
+		return ConfigPreview{}, err
+	}
+	newCmd += fmt.Sprintf(" -sm layer -ts %d,%d -mg 0", split[0], split[1])
+	text := d.Text
+	text, err = configstore.SetValue(text, []string{"models", id, "cmd"}, newCmd)
+	if err != nil {
+		return ConfigPreview{}, fmt.Errorf("couldn't update cmd: %w", err)
+	}
+	if !strings.EqualFold(filepath.Clean(c.Binary), filepath.Clean(build.Path)) {
+		var env []string
+		for _, e := range s.Env {
+			if !isLMStudioVendorPath(e) {
+				env = append(env, e)
+			}
+		}
+		env = append(env, build.Env...)
+		if len(env) == 0 {
+			text, err = configstore.DeleteEntry(text, []string{"models", id, "env"})
+		} else {
+			text, err = configstore.ReplaceEntry(text, []string{"models", id, "env"}, env)
+		}
+		if err != nil {
+			return ConfigPreview{}, fmt.Errorf("couldn't update env: %w", err)
+		}
+	}
+
+	ctx := c.Ctx
+	if ctx <= 0 {
+		ctx = defaultCtx
+	}
+	est, err := estimator.Estimate(estimator.Request{Model: c.Model, MMProj: c.MMProj, Ctx: ctx, KVTypeK: c.KV, KVTypeV: c.KVV, FlashAttn: c.FlashAttn != "off", Split: split})
+	if err != nil || len(est.PerGPUMiB) != len(selected) {
+		return ConfigPreview{}, fmt.Errorf("couldn't size %s for the split: %v", id, err)
+	}
+	correction := m.lanes.correction("Vulkan")
+	pools := map[string]int{}
+	for _, g := range all {
+		pools[lanes.PoolName(all, g)] = g.TotalMiB - headroomMiB
+	}
+	for k, v := range configstore.CapacityPools(text) {
+		pools[k] = v
+	}
+	caps := map[string]int{}
+	var notes []string
+	for j, g := range selected {
+		need := calibration.ApplyMiB(est.PerGPUMiB[j], correction)
+		pool := lanes.PoolName(all, g)
+		if need > pools[pool] {
+			return ConfigPreview{}, fmt.Errorf("%s needs ~%.1f GiB, more than %s's %.1f GiB pool", id, gib(need), g.Name, gib(pools[pool]))
+		}
+		caps[pool] = need
+	}
+	if text, err = configstore.EnsurePools(text, pools); err != nil {
+		return ConfigPreview{}, err
+	}
+	if text, err = configstore.ReplaceEntry(text, []string{"models", id, "capacities"}, caps); err != nil {
+		return ConfigPreview{}, fmt.Errorf("couldn't update capacities: %w", err)
+	}
+	notes = append(notes, fmt.Sprintf("split across %s as %d/%d", strings.Join(devices, "/"), split[0], split[1]))
+	if !strings.EqualFold(filepath.Clean(c.Binary), filepath.Clean(build.Path)) {
+		notes = append(notes, "switched to "+build.Label)
+	}
+	if note := calibration.Note(correction); note != "" {
+		notes = append(notes, "calibration "+note)
+	}
+	return ConfigPreview{Current: d.Text, Text: normalizeConfigText(text), BaseHash: d.Hash, Notes: notes, ID: id}, nil
+}
+
+// SaveSplit commits a previously reviewed split preview and restores a model
+// that was running before the config reload.
+func (m *ModelsService) SaveSplit(id string, p ConfigPreview) MoveResult {
+	prev := m.lanes.RunningIDs()
+	res, err := m.cfg.save(p.Text, p.BaseHash, false)
+	if err != nil {
+		return MoveResult{Error: err.Error()}
+	}
+	if res.Conflict {
+		return MoveResult{Error: "config.yaml changed on disk meanwhile; try again"}
+	}
+	if !res.Saved {
+		msg := "llama-swap rejected the change"
+		if len(res.Problems) > 0 {
+			msg += ": " + res.Problems[0].Message
+		}
+		return MoveResult{Error: msg}
+	}
+	m.lanes.RestoreAfterReload(prev, "")
+	return MoveResult{Moved: true, Notes: p.Notes}
+}
+
 func (m *ModelsService) previewMove(id string, gpuIndex int, requestedBuild string) (ConfigPreview, error) {
 	fail := func(f string, a ...any) (ConfigPreview, error) {
 		msg := fmt.Sprintf(f, a...)

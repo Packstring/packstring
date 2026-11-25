@@ -64,11 +64,11 @@ func TestStoreRoundTripAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Record(Record{ModelPath: "m.gguf"}); err != nil {
+	if err := s.Record(Record{ModelPath: "m.gguf", Devices: "Vulkan0/Vulkan2", SplitRatio: "60.00/40.00"}); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := Load(path)
-	if err != nil || len(loaded) != 1 || loaded[0].ModelPath != "m.gguf" {
+	if err != nil || len(loaded) != 1 || loaded[0].ModelPath != "m.gguf" || loaded[0].Devices != "Vulkan0/Vulkan2" || loaded[0].SplitRatio != "60.00/40.00" {
 		t.Fatalf("loaded = %+v, err=%v", loaded, err)
 	}
 }
@@ -88,5 +88,42 @@ func TestArgsForCPUMoE(t *testing.T) {
 	args, _ = ArgsFor(`C:\m\Inkling.gguf`, "CUDA0", s)
 	if strings.Contains(strings.Join(args, " "), "-ncmoe") {
 		t.Fatal("-ncmoe passed with 0 CPU layers")
+	}
+}
+
+func TestArgsForSplit(t *testing.T) {
+	s, _ := SettingsForPreset(PresetQuick)
+	args, err := ArgsForSplit("model.gguf", []string{"Vulkan0", "Vulkan2"}, []string{"60/40", "50/50"}, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"-m", "model.gguf", "-dev", "Vulkan0/Vulkan2", "-sm", "layer", "-ts", "60/40,50/50", "-p", "512", "-n", "128", "-r", "3", "-o", "json"}
+	if strings.Join(args, " ") != strings.Join(want, " ") {
+		t.Fatalf("split args = %v, want %v", args, want)
+	}
+}
+
+func TestParseSplit(t *testing.T) {
+	data := []byte(`[
+{"devices":"Vulkan0/Vulkan2","split_mode":"layer","tensor_split":"60.00/40.00","n_prompt":64,"n_gen":0,"avg_ts":7705.6,"stddev_ts":1.2,"backends":"Vulkan"},
+{"devices":"Vulkan0/Vulkan2","split_mode":"layer","tensor_split":"60.00/40.00","n_prompt":0,"n_gen":16,"avg_ts":456.1,"stddev_ts":2.3,"backends":"Vulkan"},
+{"devices":"Vulkan0/Vulkan2","split_mode":"layer","tensor_split":"50.00/50.00","n_prompt":64,"n_gen":0,"avg_ts":9416.1,"stddev_ts":1.4,"backends":"Vulkan"},
+{"devices":"Vulkan0/Vulkan2","split_mode":"layer","tensor_split":"50.00/50.00","n_prompt":0,"n_gen":16,"avg_ts":453.5,"stddev_ts":2.5,"backends":"Vulkan"}
+]`)
+	got, err := ParseSplit(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].TensorSplit != "60.00/40.00" || got[0].Prompt.AvgTS != 7705.6 || got[1].Generation.AvgTS != 453.5 {
+		t.Fatalf("split results = %+v", got)
+	}
+}
+
+func TestFitsFreeVRAM(t *testing.T) {
+	if !FitsFreeVRAM([]int{6000, 4000}, []int{7000, 5000}, 256) {
+		t.Fatal("ratio should fit with the safety margin")
+	}
+	if FitsFreeVRAM([]int{6800, 4000}, []int{7000, 5000}, 256) {
+		t.Fatal("ratio should be skipped when one GPU is too close to full")
 	}
 }
