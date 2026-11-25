@@ -37,6 +37,7 @@ const defaultCtx = 8192
 
 // Fit statuses, best first.
 const (
+	FitLoaded   = "loaded"         // already running there in llama-swap
 	FitNow      = "fits"           // fits in the GPU's free VRAM right now
 	FitWhenFree = "fits-when-free" // fits once other models on the card unload
 	FitOthers   = "other-apps"     // fits the card, but not beside other apps' VRAM
@@ -225,6 +226,7 @@ func (m *ModelsService) Library() LibraryView {
 		}
 	}
 	used := m.modelsInConfig()
+	loaded := m.loadedOn()
 	free := m.freeMiB()
 	other := m.lanes.otherMiB(v.GPUs)
 	totalPool := 0
@@ -265,10 +267,59 @@ func (m *ModelsService) Library() LibraryView {
 		if best == FitTooBig && len(v.GPUs) > 1 && splitNeed <= totalPool {
 			best = FitSplit
 		}
+		// A running model's own VRAM would otherwise count against it
+		// ("fits when free"); say where it's loaded instead.
+		if on, ok := loaded[libraryPathKey(e.Path)]; ok {
+			for i := range lm.Fits {
+				if slices.Contains(on, lm.Fits[i].GPU) {
+					lm.Fits[i].Status = FitLoaded
+				}
+			}
+			best = FitLoaded
+		}
 		lm.Overall = best
 		v.Models = append(v.Models, lm)
 	}
 	return v
+}
+
+func libraryPathKey(p string) string { return strings.ToLower(filepath.Clean(p)) }
+
+// loadedOn maps each running (or loading) model file to the GPUs it's on:
+// one lane's GPU, a split model's GPUs, or none when its GPU is unknown
+// (it's still in the map, so it still shows as loaded).
+func (m *ModelsService) loadedOn() map[string][]int {
+	out := map[string][]int{}
+	if m.lanes == nil {
+		return out
+	}
+	add := func(lm lanes.Model, gpus ...int) {
+		if lm.Cmd.Model == "" || (lm.State != "ready" && lm.State != "starting") {
+			return
+		}
+		k := libraryPathKey(lm.Cmd.Model)
+		if _, ok := out[k]; !ok {
+			out[k] = []int{}
+		}
+		for _, g := range gpus {
+			if !slices.Contains(out[k], g) {
+				out[k] = append(out[k], g)
+			}
+		}
+	}
+	view := m.lanes.Get()
+	for _, lane := range view.Lanes {
+		for _, lm := range lane.Models {
+			add(lm, lane.GPU.Index)
+		}
+	}
+	for _, lm := range view.Split {
+		add(lm, lm.GPUs...)
+	}
+	for _, lm := range view.Unpinned {
+		add(lm)
+	}
+	return out
 }
 
 func preferredFramework(g gpu.GPU) string {
