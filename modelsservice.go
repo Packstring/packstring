@@ -404,11 +404,34 @@ func (m *ModelsService) SetUseLMStudio(on bool) error {
 	return err
 }
 
+// BuildPinned reports whether update suggestions should leave this model on
+// its current llama-server build.
+func (m *ModelsService) BuildPinned(modelID string) bool {
+	set := m.st.get()
+	return slices.Contains(set.PinnedModels, modelID)
+}
+
+// SetBuildPin records the model-specific build update preference.
+func (m *ModelsService) SetBuildPin(modelID string, pinned bool) error {
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return errors.New("model ID is required")
+	}
+	_, err := m.st.update(func(set *Settings) {
+		set.PinnedModels = slices.DeleteFunc(set.PinnedModels, func(id string) bool { return id == modelID })
+		if pinned {
+			set.PinnedModels = append(set.PinnedModels, modelID)
+		}
+	})
+	return err
+}
+
 // ---- Builds ----------------------------------------------------------------
 
 // BackendView is a llama-server build and what it can see.
 type BackendView struct {
 	library.Backend
+	SizeBytes    int64            `json:"sizeBytes"`
 	Checked      bool             `json:"checked"` // --list-devices has run
 	Devices      []devices.Mapped `json:"devices"`
 	GPUs         []int            `json:"gpus"` // discrete GPUs it can use
@@ -441,6 +464,7 @@ func (m *ModelsService) Backends() []BackendView {
 	var todo []*BackendView
 	out := make([]BackendView, 0, len(found))
 	for _, b := range found {
+		size, _ := folderSize(filepath.Dir(b.Path))
 		bv, ok := m.builds[b.Path]
 		// Check again when what the build needs changed, e.g. AMD's HIP SDK
 		// was installed and its PATH is now added: the old "sees no GPUs"
@@ -449,10 +473,11 @@ func (m *ModelsService) Backends() []BackendView {
 			ok = false
 		}
 		if !ok {
-			bv = &BackendView{Backend: b}
+			bv = &BackendView{Backend: b, SizeBytes: size}
 			m.builds[b.Path] = bv
 			todo = append(todo, bv)
 		}
+		bv.SizeBytes = size
 		out = append(out, *bv)
 	}
 	m.mu.Unlock()

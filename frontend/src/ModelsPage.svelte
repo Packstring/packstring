@@ -35,6 +35,11 @@
   let showBuilds = $state(false);
   let presets = $state<Preset[]>([]);
   let configured = $state<ModelSummary[]>([]);
+  let buildPins = $state<Record<string, boolean>>({});
+  let switchOptions = $state<Record<string, BackendView[]>>({});
+  let switchLoading = $state(false);
+  let switchError = $state('');
+  let switchPreview = $state<ConfigPreview | null>(null);
   let showPresets = $state(false);
   let presetName = $state('Chat');
   let presetViewName = $state('Chat');
@@ -69,6 +74,8 @@
   async function loadConfigured() {
     try {
       configured = (await ConfigService.Load()).models ?? [];
+      const pins = await Promise.all(configured.map(async (m) => [m.id, await ModelsService.BuildPinned(m.id)] as const));
+      buildPins = Object.fromEntries(pins);
     } catch {
       // The model library remains useful when config.yaml is not ready yet.
     }
@@ -139,6 +146,63 @@
       await loadBuilds();
     } catch (e) {
       buildError = String(e);
+    }
+  }
+
+  async function askRemoveBuild(b: BackendView) {
+    const folder = b.path.split(/[\\/]/).filter(Boolean).pop() ?? b.path;
+    if (!window.confirm(`Remove ${folder} (${formatBytes(b.sizeBytes)})? No model in config.yaml uses it. The folder goes to the Recycle Bin, so you can restore it from there.`)) return;
+    await removeBuild(b.path);
+  }
+
+  async function loadSwitchOptions(modelIDs: string[]) {
+    switchLoading = true;
+    switchError = '';
+    try {
+      const rows = await Promise.all(modelIDs.map(async (id) => [id, (await ModelsService.CompatibleBuilds(id)) ?? []] as const));
+      switchOptions = Object.fromEntries(rows);
+    } catch (e) {
+      switchError = String(e);
+      switchOptions = {};
+    } finally {
+      switchLoading = false;
+    }
+  }
+
+  async function previewSwitch(modelID: string, path: string) {
+    switchError = '';
+    try {
+      switchPreview = await ModelsService.PreviewSwitchBuild(modelID, path);
+    } catch (e) {
+      switchError = String(e);
+    }
+  }
+
+  async function saveSwitch() {
+    const p = switchPreview;
+    if (!p) return;
+    try {
+      if (!(await guardSave(`Switch ${p.id || 'the model'}'s build`))) return;
+      const r = await ModelsService.SaveSwitchBuild(p.id || '', p);
+      if (!r.switched) {
+        switchError = r.error;
+        return;
+      }
+      switchPreview = null;
+      await Promise.all([loadLibrary(), loadConfigured(), loadBuilds()]);
+      if (selected?.inConfig?.length) await loadSwitchOptions(selected.inConfig);
+    } catch (e) {
+      switchError = String(e);
+    }
+  }
+
+  async function setBuildPin(modelID: string, pinned: boolean) {
+    switchError = '';
+    try {
+      await ModelsService.SetBuildPin(modelID, pinned);
+      buildPins = { ...buildPins, [modelID]: pinned };
+    } catch (e) {
+      switchError = String(e);
     }
   }
   // An older build of the same type, e.g. "b12627" when b12631 is newest.
@@ -250,6 +314,7 @@
     if (selGPUs.length === 2) share = defaultShare();
     backend = '';
     presetName = 'Chat';
+    loadSwitchOptions(m.inConfig ?? []);
   }
 
   function defaultShare() {
@@ -441,6 +506,16 @@
   }
 
   const barPct = (need: number, total: number) => Math.min(100, (need / Math.max(total, 1)) * 100);
+  const formatBytes = (bytes: number) => {
+    if (bytes < 1048576) return `${bytes.toLocaleString()} B`;
+    const units = ['MiB', 'GiB', 'TiB'];
+    let n = bytes / 1048576;
+    let i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
+  };
+  const modelBytes = $derived((lib?.models ?? []).reduce((sum, m) => sum + m.fileMiB * 1048576, 0));
+  const buildBytes = $derived(builds.reduce((sum, b) => sum + b.sizeBytes, 0));
 </script>
 
 <section class="panel">
@@ -497,7 +572,21 @@
           {#each configured as model (model.id)}
             <div class="row between wrap configured-row">
               <span><strong>{model.id}</strong>{#if model.name} <span class="muted small">{model.name}</span>{/if}</span>
-              <button class="link" onclick={() => saveAsPreset(model)}>Save as preset…</button>
+              <div class="row wrap">
+                <button class="link" onclick={() => saveAsPreset(model)}>Save as preset…</button>
+                <label class="small"><input type="checkbox" checked={buildPins[model.id] ?? false} onchange={(e) => setBuildPin(model.id, (e.currentTarget as HTMLInputElement).checked)} /> Keep this build</label>
+              </div>
+              {#if switchOptions[model.id]?.length}
+                <div class="row wrap switch-row small">
+                  <span class="muted">Switch build:</span>
+                  <select aria-label="Switch build for {model.id}" onchange={(e) => previewSwitch(model.id, (e.currentTarget as HTMLSelectElement).value)}>
+                    <option value="">Choose an installed compatible build…</option>
+                    {#each switchOptions[model.id] as b (b.path)}<option value={b.path}>{b.label} · {formatBytes(b.sizeBytes)}</option>{/each}
+                  </select>
+                </div>
+              {:else if switchLoading}
+                <span class="muted small">Checking compatible builds…</span>
+              {/if}
             </div>
           {/each}
         </div>
@@ -515,8 +604,10 @@
       <span class="muted">No model folders yet. Add the folder where your .gguf files are.</span>
     {/each}
   </div>
+  <p class="muted small storage">Storage: {formatBytes(modelBytes)} in model files · {formatBytes(buildBytes)} in llama-server builds · {formatBytes(modelBytes + buildBytes)} total</p>
 
   {#if error}<p class="err">{error}</p>{/if}
+  {#if switchError}<p class="err small">{switchError}</p>{/if}
 
   <p class="muted small fit-note">“Fits when free”: llama-swap will unload its other models to make room. “Close other apps”: it fits the card, but not beside the VRAM other apps (LM Studio, games) are using, which llama-swap can’t free.</p>
 
@@ -689,6 +780,18 @@
     />
   {/if}
 
+  {#if switchPreview}
+    <ConfigDiff
+      original={switchPreview.current}
+      modified={switchPreview.text}
+      title="Review build switch"
+      notes={switchPreview.notes ?? []}
+      warnings={switchPreview.warnings ?? []}
+      busy={busy}
+      onDecision={(save) => (save ? saveSwitch() : (switchPreview = null))}
+    />
+  {/if}
+
   {#if presetDialog}
     <div class="backdrop" role="presentation">
       <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="preset-dialog-title">
@@ -709,7 +812,7 @@
     </div>
   {/if}
 
-  <button class="link" onclick={() => (showBuilds ? (showBuilds = false) : openBuilds())}>llama-server builds ({builds.length}) {showBuilds ? '▴' : '▾'}</button>
+  <button class="link" onclick={() => (showBuilds ? (showBuilds = false) : openBuilds())}>llama-server builds ({builds.length} · {formatBytes(buildBytes)}) {showBuilds ? '▴' : '▾'}</button>
   {#if showBuilds}
     <div class="official">
       <div class="row between wrap">
@@ -752,18 +855,19 @@
     </div>
 
     <table class="builds small">
-      <thead><tr><th>Build</th><th>From</th><th>Devices</th><th></th></tr></thead>
+      <thead><tr><th>Build</th><th>From</th><th>Size</th><th>Devices</th><th></th></tr></thead>
       <tbody>
         {#each builds as b (b.path)}
           <tr title={b.path}>
             <td>{b.label}</td>
             <td>{b.source}</td>
+            <td>{formatBytes(b.sizeBytes)}</td>
             <td>
               {#if !b.checked}<span class="muted">checking…</span>
               {:else if b.error}<span class="err">{b.error}</span>
               {:else}{(b.devices ?? []).map((d) => `${d.name} ${short(gpuBy[d.gpu]) === '?' ? d.description : short(gpuBy[d.gpu])}`).join(', ')}{/if}
             </td>
-            <td>{#if b.source === 'Packstring'}<button class="link" onclick={() => removeBuild(b.path)}>Remove</button>{/if}</td>
+            <td>{#if b.source === 'Packstring'}<button class="link" onclick={() => askRemoveBuild(b)}>Remove</button>{/if}</td>
           </tr>
         {/each}
       </tbody>
@@ -809,6 +913,8 @@
   .option-list code { border: 1px solid var(--border); border-radius: 5px; padding: 3px 6px; background: var(--code-bg); }
   .configured-presets { display: grid; gap: 5px; }
   .configured-row { border-top: 1px solid var(--border); padding-top: 5px; }
+  .switch-row { width: 100%; }
+  .storage { margin-top: -4px; }
   .danger { color: var(--err); }
   .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 50; padding: 16px; }
   .dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; width: min(520px, 100%); display: grid; gap: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.25); }

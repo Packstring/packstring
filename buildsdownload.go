@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -159,24 +160,60 @@ func (m *ModelsService) Downloads() []Download {
 // RemoveBuild deletes a build Packstring downloaded. It refuses while a
 // model in config.yaml still uses it.
 func (m *ModelsService) RemoveBuild(exe string) error {
+	root := buildsRoot()
+	if !slices.ContainsFunc(builds.Installed(root), func(p string) bool {
+		return strings.EqualFold(filepath.Clean(p), filepath.Clean(exe))
+	}) {
+		return errors.New("not a Packstring-installed build")
+	}
 	if d, err := m.loadConfig(); err == nil {
-		ms, _ := configstore.Models(d.Text)
-		g := configstore.GlobalMacros(d.Text)
-		var users []string
-		for _, s := range ms {
-			if c := lanes.Parse(lanes.Expand(s.Cmd, s.ID, s.Macros, g)); strings.EqualFold(filepath.Clean(c.Binary), filepath.Clean(exe)) {
-				users = append(users, s.ID)
-			}
-		}
-		if len(users) > 0 {
+		if users := buildUsers(d.Text, exe); len(users) > 0 {
 			return errors.New("still used by " + strings.Join(users, ", ") + "; remove or move those models first")
 		}
 	}
-	if err := builds.Remove(buildsRoot(), exe); err != nil {
+	dir := filepath.Dir(exe)
+	if err := recycleBuild(dir); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	delete(m.builds, exe)
 	m.mu.Unlock()
 	return nil
+}
+
+// buildUsers returns model IDs whose expanded llama-server command uses exe.
+// Keep this separate so removal and its safety test use the same rule.
+func buildUsers(text, exe string) []string {
+	ms, _ := configstore.Models(text)
+	g := configstore.GlobalMacros(text)
+	var users []string
+	for _, s := range ms {
+		c := lanes.Parse(lanes.Expand(s.Cmd, s.ID, s.Macros, g))
+		if c.LlamaServer && strings.EqualFold(filepath.Clean(c.Binary), filepath.Clean(exe)) {
+			users = append(users, s.ID)
+		}
+	}
+	return users
+}
+
+// folderSize counts regular files without following directory symlinks.
+func folderSize(root string) (int64, error) {
+	var total int64
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total, err
 }

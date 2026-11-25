@@ -139,6 +139,25 @@
     }
   }
 
+  async function resumeDownload(key: string) {
+    actionError = '';
+    try {
+      await ExploreService.ResumeDownload(key);
+      await refreshDownloads();
+    } catch (e) {
+      actionError = String(e);
+    }
+  }
+
+  async function pauseDownload(key: string) {
+    try {
+      await ExploreService.PauseDownload(key);
+      await refreshDownloads();
+    } catch (e) {
+      actionError = String(e);
+    }
+  }
+
   const gpuBy = $derived(Object.fromEntries((detail?.gpus ?? []).map((g) => [g.index, g])) as Record<number, GPU>);
   const short = (g: GPU | undefined) => {
     if (!g) return '?';
@@ -171,12 +190,14 @@
           <div class="row between small">
             <span class="ellipsis"><strong>{d.repo}</strong> · {d.label}</span>
             <span class={d.state === 'failed' ? 'err' : d.state === 'done' ? 'ok' : 'muted'}>
-              {#if d.state === 'running'}{gb(d.done)} / {gb(d.total)} GB{:else if d.state === 'done'}Downloaded{:else}{d.state}{/if}
+              {#if d.state === 'running'}{gb(d.done)} / {gb(d.total)} GB{:else if d.state === 'done'}Downloaded{:else if d.state === 'paused'}Paused{:else}{d.state}{/if}
             </span>
           </div>
           <div class="bar"><div class="fill {d.state}" style="width:{d.total ? (d.done / d.total) * 100 : 0}%"></div></div>
           {#if d.state === 'running'}
-            <div class="row between small muted"><span class="ellipsis">{d.file}</span><button class="link" onclick={() => ExploreService.CancelDownload(d.key)}>Cancel</button></div>
+            <div class="row between small muted"><span class="ellipsis">{d.file}</span><button class="link" onclick={() => pauseDownload(d.key)}>Pause</button></div>
+          {:else if d.state === 'paused'}
+            <div class="row between small muted"><span class="ellipsis">{d.file || 'Partial files kept'}</span><button class="link" onclick={() => resumeDownload(d.key)}>Resume</button></div>
           {:else if d.state === 'done'}
             <div class="small"><button class="link" onclick={() => onOpenModels?.()}>Open in Models to load it onto a GPU</button></div>
           {:else if d.error}
@@ -327,8 +348,8 @@
             {#if detail.inLibrary?.[quant.id]}
               <p class="ok small">Already downloaded: {detail.inLibrary[quant.id]}. <button class="link" onclick={() => onOpenModels?.()}>Load it from Models</button></p>
             {:else}
-              <button class="primary" disabled={jobFor(quant.id)?.state === 'running' || !folder} onclick={download}>
-                {jobFor(quant.id)?.state === 'running' ? 'Downloading…' : `Download ${quant.label} · ${gb(quant.bytes + (withVision && detail.mmproj?.length ? detail.mmproj[0].size : 0))} GB`}
+              <button class="primary" disabled={jobFor(quant.id)?.state === 'running' || !folder} onclick={() => jobFor(quant.id)?.state === 'paused' ? resumeDownload(jobFor(quant.id)!.key) : download()}>
+                {jobFor(quant.id)?.state === 'running' ? 'Downloading…' : jobFor(quant.id)?.state === 'paused' ? 'Resume download' : `Download ${quant.label} · ${gb(quant.bytes + (withVision && detail.mmproj?.length ? detail.mmproj[0].size : 0))} GB`}
               </button>
             {/if}
             {#if actionError}<p class="err small">{actionError}</p>{/if}
