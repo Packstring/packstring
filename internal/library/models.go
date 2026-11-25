@@ -141,6 +141,9 @@ func fileSize(p string) int64 {
 // both count.
 func IsMMProj(p string) bool {
 	name := strings.ToLower(filepath.Base(p))
+	if !strings.Contains(name, "mmproj") {
+		return false // most files: skip splitting the name
+	}
 	for _, part := range strings.FieldsFunc(name, func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
 		if part == "mmproj" {
 			return true

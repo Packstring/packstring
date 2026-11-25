@@ -302,6 +302,9 @@ var (
 // both count, but not a model that merely contains the letters.
 func isMMProj(p string) bool {
 	name := strings.ToLower(path.Base(p))
+	if !strings.Contains(name, "mmproj") {
+		return false // most files: skip splitting the name
+	}
 	for _, part := range strings.FieldsFunc(name, func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
 		if part == "mmproj" {
 			return true
