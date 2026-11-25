@@ -237,11 +237,30 @@ func mixLabel(declared string, bytes map[string]uint64) string {
 		return types[i] < types[j]
 	})
 	top := types[0]
-	if declared != "" && strings.HasPrefix(strings.ToUpper(declared), strings.ToUpper(top)) {
-		return declared // e.g. Q4_K_M whose weights are mostly Q4_K
+	if declared != "" && quantFamily(declared) == quantFamily(top) {
+		// Q4_K_M over mostly Q4_K, IQ3_M over mostly IQ3_S, IQ2_M over IQ2_S.
+		return declared
 	}
 	if len(types) > 1 && bytes[types[1]]*5 >= total {
 		return top + " + " + types[1]
 	}
 	return top
+}
+
+// quantFamily is a type's name up to its bit width: "IQ3_M" and "IQ3_S" ->
+// "IQ3", "Q4_K_M" and "Q4_K" -> "Q4", "Q8_0" -> "Q8", "NVFP4" -> "NVFP4".
+// llama.cpp's mixes (K-quant _S/_M/_L, IQ _M/_XS) store most weights in a
+// type of the same family, so a family match means the file's label is right.
+func quantFamily(s string) string {
+	s = strings.ToUpper(s)
+	for i, r := range s {
+		if r >= '0' && r <= '9' {
+			j := i
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				j++
+			}
+			return s[:j]
+		}
+	}
+	return s
 }

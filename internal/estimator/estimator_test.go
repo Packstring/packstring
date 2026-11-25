@@ -57,6 +57,11 @@ func TestMixLabel(t *testing.T) {
 		{"Q4_K_M keeps its name", "Q4_K_M", map[string]uint64{"Q4_K": 3 * gib, "Q6_K": 1 * gib}, "Q4_K_M"},
 		{"small second type not named", "Q8_0", map[string]uint64{"IQ4_XS": 9 * gib, "Q8_0": 1 * gib}, "IQ4_XS"},
 		{"no tensors", "F16", nil, "F16"},
+		// IQ mixes store most weights in a sibling type of the same width
+		// (seen on a real Qwen3.8-27B IQ3_M file).
+		{"IQ3_M over IQ3_S", "IQ3_M", map[string]uint64{"IQ3_S": 9 * gib, "IQ4_XS": 3 * gib, "Q6_K": 1 * gib}, "IQ3_M"},
+		{"IQ2_M over IQ2_S", "IQ2_M", map[string]uint64{"IQ2_S": 8 * gib, "IQ3_S": 3 * gib}, "IQ2_M"},
+		{"BF16 is not F16", "F16", map[string]uint64{"BF16": 9 * gib}, "BF16"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
