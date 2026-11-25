@@ -107,6 +107,7 @@ func (s *PerfService) trimLocked(model string) {
 	cut := s.now().Add(-perfWindowSize)
 	rows = slicesDeleteBefore(rows, cut)
 	if over := len(rows) - perfMaxRecords; over > 0 {
+		clear(rows[:over]) // don't keep dropped records' strings alive
 		rows = rows[over:]
 	}
 	s.records[model] = rows
@@ -133,6 +134,7 @@ func (s *PerfService) Get() PerfView {
 	defer cancel()
 	seen := map[string]bool{}
 	out := PerfView{}
+	var wg sync.WaitGroup
 	for _, model := range models {
 		if seen[model.ID] {
 			continue
@@ -140,14 +142,31 @@ func (s *PerfService) Get() PerfView {
 		seen[model.ID] = true
 		rows := byID[model.ID]
 		item := PerfModel{ID: model.ID, Name: model.Name, BusySlots: -1, TotalSlots: -1, Series: series(rows, now)}
-		if model.Proxy != "" && model.State == "ready" {
-			item.BusySlots, item.TotalSlots, item.SlotsKnown = slotsInfo(ctx, model.Proxy)
-		}
 		item.LastRequest = lastRequest(rows)
 		item.OneMinute = window(rows, now, time.Minute)
 		item.FifteenMinutes = window(rows, now, perfWindowSize)
 		out.Models = append(out.Models, item)
 	}
+	// Ask each ready model for its slots at once, so one slow model doesn't
+	// add its wait to everyone else's. Each goroutine writes only its own item.
+	for i := range out.Models {
+		proxy, state := "", ""
+		for _, model := range models {
+			if model.ID == out.Models[i].ID {
+				proxy, state = model.Proxy, model.State
+				break
+			}
+		}
+		if proxy == "" || state != "ready" {
+			continue
+		}
+		wg.Add(1)
+		go func(item *PerfModel, proxy string) {
+			defer wg.Done()
+			item.BusySlots, item.TotalSlots, item.SlotsKnown = slotsInfo(ctx, proxy)
+		}(&out.Models[i], proxy)
+	}
+	wg.Wait()
 	if err != nil {
 		out.Error = err.Error()
 	}
@@ -199,6 +218,7 @@ func slicesDeleteBefore(rows []perf.Record, cut time.Time) []perf.Record {
 	for first < len(rows) && rows[first].ArrivedAt.Before(cut) {
 		first++
 	}
+	clear(rows[:first]) // don't keep dropped records' strings alive
 	return rows[first:]
 }
 

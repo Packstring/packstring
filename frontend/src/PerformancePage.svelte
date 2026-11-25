@@ -9,8 +9,11 @@
   let samples: Record<number, Sample> = $state({});
   let error = $state('');
   let firstLoad = $state(true);
+  let refreshing = false; // skip a tick rather than pile up calls when the backend is slow
 
   async function refresh() {
+    if (refreshing) return;
+    refreshing = true;
     try {
       const [next, reading] = await Promise.all([PerfService.Get(), GPUService.Sample()]);
       view = next;
@@ -20,6 +23,7 @@
       error = String(e);
     } finally {
       firstLoad = false;
+      refreshing = false;
     }
   }
 
