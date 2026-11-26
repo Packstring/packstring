@@ -35,6 +35,12 @@ func checkReload(current Config, next *Config) error {
 }
 
 func validateGatewayConfig(cfg GatewayConfig) error {
+	if cfg.SwapDwellSeconds < 0 || cfg.QueueTimeoutSeconds < 0 {
+		return errors.New("LAN gateway scheduling values are invalid")
+	}
+	if cfg.QueueTimeoutSeconds == 0 && cfg.SwapDwellSeconds != 0 {
+		return errors.New("LAN gateway queue timeout is invalid")
+	}
 	if !cfg.Enabled {
 		return nil
 	}

@@ -3,12 +3,25 @@ package langateway
 import (
 	"bufio"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestRequestModelRestoresBody(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "http://lan/v1/chat/completions", strings.NewReader(`{"model":"qwen","messages":[]}`))
+	model, err := requestModel(req)
+	if err != nil || model != "qwen" {
+		t.Fatalf("model = %q, err = %v", model, err)
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil || string(body) != `{"model":"qwen","messages":[]}` {
+		t.Fatalf("restored body = %q, err = %v", body, err)
+	}
+}
 
 func startGateway(t *testing.T, upstream http.Handler, max int64) (*Gateway, *httptest.Server) {
 	t.Helper()

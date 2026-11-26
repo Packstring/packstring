@@ -843,10 +843,30 @@ func (r *runtime) restartGateway(cfg GatewayConfig) error {
 }
 
 func (r *runtime) newGateway(cfg GatewayConfig) (*langateway.Gateway, error) {
+	upstream := "http://" + r.cfg.Listen
+	batch := cfg.BatchSwaps
+	// Gateway files written before scheduling existed have both new duration
+	// fields absent. Preserve the feature's default-on behavior for them.
+	if cfg.SwapDwellSeconds == 0 && cfg.QueueTimeoutSeconds == 0 {
+		batch = true
+	}
 	g, err := langateway.New(langateway.Config{
 		ListenAddress: cfg.Listen,
-		Upstream:      "http://" + r.cfg.Listen,
+		Upstream:      upstream,
 		KeyHashes:     cfg.KeyHashes,
+		Scheduling: &langateway.SchedulerConfig{
+			Source:       &langateway.HTTPConfigSource{Upstream: upstream, ConfigPath: r.cfg.Config},
+			BatchSwaps:   batch,
+			Dwell:        time.Duration(cfg.SwapDwellSeconds) * time.Second,
+			QueueTimeout: time.Duration(cfg.QueueTimeoutSeconds) * time.Second,
+			Log: func(event langateway.SchedulerEvent) {
+				if event.Kind == "hold" {
+					r.logs.add("packstring", "info", fmt.Sprintf("LAN scheduler holding %s while %s is in flight", event.Model, event.WaitingFor), time.Now())
+				} else if event.Kind == "switch" {
+					r.logs.add("packstring", "info", fmt.Sprintf("LAN scheduler switched from %s to %s", event.WaitingFor, event.Model), time.Now())
+				}
+			},
+		},
 		Log: func(entry langateway.RequestLog) {
 			if entry.KeyLabel == "" {
 				return
@@ -889,6 +909,9 @@ func (r *runtime) gatewayStatus() GatewayStatus {
 	}
 	if r.gateway != nil {
 		status.Running = true
+	}
+	if r.gateway != nil {
+		status.Queue = r.gateway.Queue()
 	}
 	status.Hits = append([]GatewayHit(nil), r.gatewayHits...)
 	return status
