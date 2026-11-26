@@ -85,6 +85,9 @@ func (s *LanesService) deviceSource() string {
 }
 
 func (s *LanesService) listDevicesWith(ctx context.Context, binary string, env []string, maxAge time.Duration) ([]devices.Device, error) {
+	if s == nil {
+		return devices.List(ctx, binary, env)
+	}
 	if s.sup != nil {
 		if remote := s.sup.deviceClient(); remote != nil {
 			return s.devs.ListWith(ctx, binary, env, "service", maxAge, func(ctx context.Context, binary string, env []string) ([]devices.Device, error) {
