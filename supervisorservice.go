@@ -301,6 +301,12 @@ func (s *SupervisorService) remoteLinesSince(ctx context.Context, seq int64) ([]
 	return remote.LinesSince(ctx, seq)
 }
 
+func (s *SupervisorService) deviceClient() *service.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.remote
+}
+
 // GetSettings returns the app settings.
 func (s *SupervisorService) GetSettings() Settings { return s.settings.get() }
 

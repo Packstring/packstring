@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -140,6 +141,10 @@ func (r *runtime) handle(req Request) Response {
 			err = errors.New("reload has no configuration")
 		} else {
 			err = r.reload(ctx, *req.Config)
+		}
+	case ActionListDevices:
+		if err = validateDeviceRequest(req.Binary); err == nil {
+			resp.DeviceOutput, err = devices.ListOutput(ctx, req.Binary, req.Env)
 		}
 	default:
 		err = fmt.Errorf("unknown service action %q", req.Action)
