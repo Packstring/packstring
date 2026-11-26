@@ -291,6 +291,16 @@ func (s *SupervisorService) Logs(n int) []string {
 	return sup.Logs(n)
 }
 
+func (s *SupervisorService) remoteLinesSince(ctx context.Context, seq int64) ([]service.LogLine, int64, error) {
+	s.mu.Lock()
+	remote := s.remote
+	s.mu.Unlock()
+	if remote == nil {
+		return nil, seq, service.ErrUnavailable
+	}
+	return remote.LinesSince(ctx, seq)
+}
+
 // GetSettings returns the app settings.
 func (s *SupervisorService) GetSettings() Settings { return s.settings.get() }
 
@@ -456,7 +466,9 @@ func (s *SupervisorService) remoteRefresh() {
 	s.remoteLast, s.remoteHaveLast = info, true
 	s.mu.Unlock()
 	if changed {
-		logSupervisor(info.Status)
+		// The service journals its own lifecycle transitions and LogService
+		// imports them with their original times; logging them here would make
+		// every service start and crash appear twice.
 		s.emit()
 	}
 }

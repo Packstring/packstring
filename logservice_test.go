@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/packstring/packstring/internal/diagnose"
 	"github.com/packstring/packstring/internal/logstore"
+	"github.com/packstring/packstring/internal/service"
 )
 
 func TestNewLinesSkipsReplay(t *testing.T) {
@@ -108,5 +111,59 @@ func TestLogProxyLineTagsModel(t *testing.T) {
 	got := oplog.Since(0, logstore.Filter{})
 	if len(got) != 2 || got[0].Model != "decider-nv" || got[1].Model != "" {
 		t.Errorf("entries = %+v", got)
+	}
+}
+
+func TestServiceProxyLineFeedsCrashDiagnosis(t *testing.T) {
+	old := oplog
+	store := logstore.New(t.TempDir())
+	oplog = store
+	defer func() { store.Close(); oplog = old }()
+
+	at := time.Now()
+	client := service.NewClient(service.TransportFunc(func(_ context.Context, req service.Request) (service.Response, error) {
+		if req.Action != service.ActionLinesSince {
+			t.Fatalf("unexpected service action: %s", req.Action)
+		}
+		return service.Response{Version: service.ProtocolVersion, ID: req.ID, OK: true,
+			Lines: []service.LogLine{{Seq: 1, Time: at, Source: logstore.Proxy, Level: logstore.Warn,
+				Text: "[WARN] <inkling-2-mini-ud-q4-k-xl> upstream process exited unexpectedly"}}, NextSeq: 1}, nil
+	}))
+	l := NewLogService(store, &SupervisorService{remote: client})
+	l.importRemote(context.Background())
+
+	es, err := store.Query(logstore.Filter{})
+	if err != nil || len(es) != 1 || es[0].Model != "inkling-2-mini-ud-q4-k-xl" {
+		t.Fatalf("imported service lines = %+v, %v", es, err)
+	}
+
+	lanes := &LanesService{diag: map[string]diagnose.Diagnosis{}, ready: map[string]time.Time{}}
+	lanes.checkExit("inkling-2-mini-ud-q4-k-xl", at.Add(-time.Minute))
+	lanes.mu.Lock()
+	_, diagnosed := lanes.diag["inkling-2-mini-ud-q4-k-xl"]
+	lanes.mu.Unlock()
+	if !diagnosed {
+		t.Fatal("service proxy crash line did not produce a diagnosis")
+	}
+}
+
+func TestServiceLogImportDeduplicatesReconnectAndGUIRestart(t *testing.T) {
+	store := logstore.New(t.TempDir())
+	defer store.Close()
+	at := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	line := service.LogLine{Seq: 1, Time: at, Source: logstore.Proxy, Level: logstore.Warn, Text: "[WARN] <m> upstream process exited unexpectedly"}
+	client := service.NewClient(service.TransportFunc(func(_ context.Context, req service.Request) (service.Response, error) {
+		return service.Response{Version: service.ProtocolVersion, ID: req.ID, OK: true, Lines: []service.LogLine{line}, NextSeq: 1}, nil
+	}))
+	first := NewLogService(store, &SupervisorService{remote: client})
+	first.importRemote(context.Background())
+	first.importRemote(context.Background())
+	first.loadRemoteKeys()
+	second := NewLogService(store, &SupervisorService{remote: client})
+	second.loadRemoteKeys()
+	second.importRemote(context.Background())
+	entries, err := store.Query(logstore.Filter{Sources: []string{logstore.Proxy}})
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("deduplicated entries = %d, %v; entries: %+v", len(entries), err, entries)
 	}
 }

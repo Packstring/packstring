@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -13,27 +14,42 @@ import (
 )
 
 type runtime struct {
-	mu     sync.Mutex
-	op     sync.Mutex // serializes control operations from multiple pipe clients
-	cfg    Config
-	sup    *supervisor.Supervisor
-	pipe   *pipeServer
-	closed bool
+	mu           sync.Mutex
+	op           sync.Mutex // serializes control operations from multiple pipe clients
+	cfg          Config
+	sup          *supervisor.Supervisor
+	pipe         *pipeServer
+	logs         *lineCapture
+	closed       bool
+	logMu        sync.Mutex
+	lastLogState supervisor.State
 }
 
 func newRuntime(cfg Config) (*runtime, error) {
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
 	}
-	r := &runtime{cfg: cfg}
+	dir, err := dataDir()
+	if err != nil {
+		return nil, err
+	}
+	logs, err := newLineCapture(filepath.Join(dir, "logs"), defaultServiceLogFileBytes)
+	if err != nil {
+		return nil, fmt.Errorf("open service log: %w", err)
+	}
+	r := &runtime{cfg: cfg, logs: logs}
 	r.sup = r.makeSupervisor(cfg)
 	r.pipe = newPipeServer(cfg.UserSID, r.handle)
 	return r, nil
 }
 
 func (r *runtime) makeSupervisor(cfg Config) *supervisor.Supervisor {
-	s := supervisor.New(supervisor.Options{Binary: cfg.Binary, Config: cfg.Config, Listen: cfg.Listen, WatchConfig: true})
+	s := supervisor.New(supervisor.Options{
+		Binary: cfg.Binary, Config: cfg.Config, Listen: cfg.Listen, WatchConfig: true,
+		OnLine: func(line string) { r.logs.add("proxy", "", line, time.Now()) },
+	})
 	s.OnChange(func(st supervisor.Status) {
+		r.logSupervisor(st)
 		if st.State == supervisor.Crashed {
 			go r.restartAfterCrash(s)
 		}
@@ -67,6 +83,7 @@ func (r *runtime) Close() {
 	r.mu.Unlock()
 	p.Close()
 	_ = s.Stop(context.Background())
+	r.logs.close()
 }
 
 func (r *runtime) restartAfterCrash(s *supervisor.Supervisor) {
@@ -104,6 +121,20 @@ func (r *runtime) handle(req Request) Response {
 		r.mu.Lock()
 		resp.Logs = r.sup.Logs(req.Lines)
 		r.mu.Unlock()
+	case ActionLinesSince:
+		seq := int64(req.Lines)
+		if req.Lines < 0 {
+			seq = 0
+		}
+		all := r.logs.since(seq)
+		resp.Lines = responseLines(all)
+		if len(resp.Lines) > 0 {
+			resp.NextSeq = resp.Lines[len(resp.Lines)-1].Seq
+		} else if len(all) == 0 {
+			resp.NextSeq = r.logs.next()
+		} else {
+			resp.NextSeq = seq
+		}
 	case ActionReload:
 		if req.Config == nil {
 			err = errors.New("reload has no configuration")
@@ -118,6 +149,39 @@ func (r *runtime) handle(req Request) Response {
 		resp.Error = err.Error()
 	}
 	return resp
+}
+
+// logSupervisor keeps service lifecycle events in the same journal as proxy
+// output, including the automatic restart after a llama-swap crash.
+func (r *runtime) logSupervisor(st supervisor.Status) {
+	r.logMu.Lock()
+	previous := r.lastLogState
+	if st.State == previous {
+		r.logMu.Unlock()
+		return
+	}
+	r.lastLogState = st.State
+	r.logMu.Unlock()
+
+	text, level := "", "info"
+	switch st.State {
+	case supervisor.Starting:
+		if previous == supervisor.Crashed {
+			text = "llama-swap restarted"
+		} else {
+			text = "llama-swap starting"
+		}
+	case supervisor.Running:
+		text = fmt.Sprintf("llama-swap started (pid %d, %s)", st.PID, st.URL)
+	case supervisor.Stopped:
+		text = "llama-swap stopped"
+	case supervisor.Crashed:
+		level = "error"
+		text = fmt.Sprintf("llama-swap exited with code %d: %s", st.ExitCode, st.Error)
+	}
+	if text != "" {
+		r.logs.add("packstring", level, text, time.Now())
+	}
 }
 
 func (r *runtime) stop(ctx context.Context) error {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/logstore"
+	"github.com/packstring/packstring/internal/service"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -93,22 +94,30 @@ type LogService struct {
 	models   *ModelsService
 
 	mu          sync.Mutex
+	followWG    sync.WaitGroup
 	cancel      context.CancelFunc
 	streams     map[string]*logStream // by logger: model ID or "http"
 	base        string
 	onModelLine func(model, line string, at time.Time)
+	remoteSeq   int64
+	remoteKeys  map[string]struct{}
 }
 
 func NewLogService(store *logstore.Store, sup *SupervisorService) *LogService {
-	return &LogService{store: store, sup: sup, streams: map[string]*logStream{}}
+	return &LogService{store: store, sup: sup, streams: map[string]*logStream{}, remoteKeys: map[string]struct{}{}}
 }
 
 // ServiceStartup starts following llama-swap's per-model log streams.
 func (l *LogService) ServiceStartup(context.Context, application.ServiceOptions) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	l.cancel = cancel
+	l.loadRemoteKeys()
 	logEvent("", logstore.Info, "Packstring started")
-	go l.follow(ctx)
+	l.followWG.Add(1)
+	go func() {
+		defer l.followWG.Done()
+		l.follow(ctx)
+	}()
 	return nil
 }
 
@@ -117,6 +126,7 @@ func (l *LogService) ServiceShutdown() error {
 	if l.cancel != nil {
 		l.cancel()
 	}
+	l.followWG.Wait()
 	logEvent("", logstore.Info, "Packstring quit")
 	l.store.Close()
 	return nil
@@ -126,10 +136,13 @@ func (l *LogService) ServiceShutdown() error {
 // llama-swap runs. Streams for stopped models stay open and simply wait, so
 // a model that fails while loading is caught too.
 func (l *LogService) follow(ctx context.Context) {
-	tick := time.NewTicker(2 * time.Second)
+	// Service crash detection waits 1.5s for logs, so import the service
+	// journal at least once per second.
+	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	flush := 0
 	for {
+		l.importRemote(ctx)
 		l.reconcile(ctx)
 		if flush++; flush%5 == 0 {
 			l.store.Flush() // keep the file current for anyone reading it
@@ -141,6 +154,74 @@ func (l *LogService) follow(ctx context.Context) {
 		case <-tick.C:
 		}
 	}
+}
+
+func (l *LogService) loadRemoteKeys() {
+	es, err := l.store.Query(logstore.Filter{Sources: []string{logstore.Proxy, logstore.Packstring}, Limit: 200000})
+	if err != nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, e := range es {
+		l.remoteKeys[serviceLineKey(e.Source, e.Time, e.Level, e.Text)] = struct{}{}
+	}
+}
+
+// importRemote recovers service output while the GUI was closed, then tails
+// new lines over the same sequence. The key check also covers a GUI restart.
+func (l *LogService) importRemote(ctx context.Context) {
+	if l.sup == nil {
+		return
+	}
+	l.mu.Lock()
+	seq := l.remoteSeq
+	l.mu.Unlock()
+	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	lines, next, err := l.sup.remoteLinesSince(callCtx, seq)
+	if err != nil {
+		return
+	}
+	for _, line := range lines {
+		key := serviceLineKey(line.Source, line.Time, line.Level, line.Text)
+		l.mu.Lock()
+		_, seen := l.remoteKeys[key]
+		if !seen {
+			l.remoteKeys[key] = struct{}{}
+		}
+		l.mu.Unlock()
+		if seen {
+			continue
+		}
+		l.addRemoteLine(line)
+	}
+	l.mu.Lock()
+	if next > l.remoteSeq {
+		l.remoteSeq = next
+	}
+	l.mu.Unlock()
+}
+
+func (l *LogService) addRemoteLine(line service.LogLine) {
+	if line.Source != logstore.Proxy && line.Source != logstore.Packstring {
+		return
+	}
+	e := logstore.Entry{Source: line.Source, Level: line.Level, Time: line.Time, Text: line.Text}
+	if e.Source == logstore.Proxy {
+		if m := proxyModelRE.FindStringSubmatch(line.Text); m != nil {
+			e.Model = m[1]
+		}
+	}
+	l.store.Add(e)
+}
+
+func serviceLineKey(source string, at time.Time, level, text string) string {
+	text = logstore.Redact(strings.TrimRight(text, "\r\n"))
+	if level == "" {
+		level = logstore.DetectLevel(text)
+	}
+	return fmt.Sprintf("%s\x00%d\x00%s\x00%s", source, at.UnixNano(), level, text)
 }
 
 func (l *LogService) reconcile(ctx context.Context) {
