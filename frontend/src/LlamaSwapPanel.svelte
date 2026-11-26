@@ -37,7 +37,10 @@
     });
     UIService.Version().then((v) => (version = v));
     const off = Events.On(SupervisorStatus, (e) => (info = e.data));
-    const t = setInterval(() => showLogs && refreshLogs(), 1500);
+    const t = setInterval(() => {
+      if (showLogs) refreshLogs();
+      if (showSettings) refreshQueue();
+    }, 1500);
     return () => {
       off();
       clearInterval(t);
@@ -55,6 +58,17 @@
       lanError = '';
     } catch (e) {
       lanError = String(e);
+    }
+  }
+
+  // The timer only needs the status (it carries the waiting requests);
+  // refreshing keys or the firewall rule would overwrite fields being edited
+  // and start netsh every few seconds.
+  async function refreshQueue() {
+    try {
+      lanStatus = await LANService.Status();
+    } catch {
+      // keep the last status; refreshLAN reports errors
     }
   }
 
@@ -133,6 +147,30 @@
       await refreshLAN();
     } catch (e) {
       lanError = String(e);
+    }
+  }
+
+  async function saveKeySettings(key: LANKeyInfo) {
+    lanError = '';
+    try {
+      await LANService.SaveKeySettings(key.id, key.priority || 'normal', Number(key.maxInFlight) || 4);
+      await refreshLAN();
+    } catch (e) {
+      lanError = String(e);
+    }
+  }
+
+  async function saveScheduling() {
+    if (!settings) return;
+    lanBusy = true;
+    lanError = '';
+    try {
+      await LANService.SaveScheduling(settings.lanBatchSwaps, Number(settings.lanSwapDwellSeconds) || 0, Number(settings.lanQueueTimeoutSeconds) || 180);
+      await refreshLAN();
+    } catch (e) {
+      lanError = String(e);
+    } finally {
+      lanBusy = false;
     }
   }
 
@@ -256,7 +294,24 @@
         </label>
       </div>
       <div><button disabled={lanBusy} onclick={saveSharing}>Save sharing</button> <span class="muted small">Restarts only the network gateway; loaded models stay loaded.</span></div>
+      <div class="scheduler-box">
+        <div class="row between"><strong>Batch model swaps</strong><label class="check"><input type="checkbox" bind:checked={settings.lanBatchSwaps} /> Keep a model resident while it is busy</label></div>
+        <div class="grid">
+          <label>Minimum dwell (seconds)<input type="number" min="0" bind:value={settings.lanSwapDwellSeconds} /></label>
+          <label>Queue timeout (seconds)<input type="number" min="1" bind:value={settings.lanQueueTimeoutSeconds} /></label>
+        </div>
+        <div><button disabled={lanBusy} onclick={saveScheduling}>Save scheduling</button> <span class="muted small">Queued requests receive HTTP 503 after the timeout.</span></div>
+      </div>
       {#if lanStatus?.running}<p class="small ok">{serviceInstalled ? 'Sharing is on through the Windows service.' : 'Sharing is on.'}</p>{/if}
+
+      {#if lanStatus?.queue?.length}
+        <div class="queue-box">
+          <h4>Waiting requests ({lanStatus.queue.length})</h4>
+          {#each lanStatus.queue as item}
+            <div class="queue-row"><strong>{item.model}</strong><span>{item.keyLabel || 'Unnamed key'}</span><span class="muted">{item.priority} · {item.age}</span></div>
+          {/each}
+        </div>
+      {/if}
 
       <div class="lan-warning"><strong>Home or office network only.</strong> Never expose this port to the internet or use port forwarding.</div>
 
@@ -278,7 +333,14 @@
       {:else}
         <div class="key-list">
           {#each lanKeys as key (key.id)}
-            <div class="key-row"><span><strong>{key.label}</strong> <span class="muted">· ends …{key.last4}</span></span>{#if confirmRevoke === key.id}<span class="row">Revoke? Apps using it lose access. <button class="danger" onclick={() => revokeKey(key)}>Revoke</button> <button onclick={() => (confirmRevoke = '')}>Cancel</button></span>{:else}<button class="danger" onclick={() => (confirmRevoke = key.id)}>Revoke</button>{/if}</div>
+            <div class="key-row">
+              <span><strong>{key.label}</strong> <span class="muted">· ends …{key.last4}</span></span>
+              <span class="key-options">
+                <label>Priority <select bind:value={key.priority} onchange={() => saveKeySettings(key)}><option value="high">high</option><option value="normal">normal</option><option value="low">low</option></select></label>
+                <label>Concurrent <input type="number" min="1" max="100" bind:value={key.maxInFlight} onchange={() => saveKeySettings(key)} /></label>
+              </span>
+              {#if confirmRevoke === key.id}<span class="row">Revoke? Apps using it lose access. <button class="danger" onclick={() => revokeKey(key)}>Revoke</button> <button onclick={() => (confirmRevoke = '')}>Cancel</button></span>{:else}<button class="danger" onclick={() => (confirmRevoke = key.id)}>Revoke</button>{/if}
+            </div>
           {/each}
         </div>
       {/if}
@@ -330,6 +392,9 @@
   input:not([type='checkbox']) { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
   .logs { max-height: 280px; overflow: auto; background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin: 0; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
   .lan-section { display: grid; gap: 12px; border-top: 1px solid var(--border); padding-top: 14px; }
+  .scheduler-box, .queue-box { display: grid; gap: 8px; border: 1px solid var(--border); border-radius: 6px; padding: 9px 10px; }
+  .queue-box h4 { margin: 0; }
+  .queue-row { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(100px, 1fr) auto; gap: 10px; border-top: 1px solid var(--border); padding-top: 5px; font-size: 12px; }
   .lan-section h3, .lan-section h4 { margin: 0; }
   .lan-section p { margin: 2px 0 0; }
   select { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
@@ -337,7 +402,10 @@
   .generated-key { display: grid; gap: 5px; border: 1px solid var(--ok); border-radius: 6px; padding: 9px; }
   .generated-key code { user-select: all; overflow-wrap: anywhere; }
   .key-list { display: grid; gap: 6px; }
-  .key-row { display: flex; justify-content: space-between; gap: 12px; align-items: center; border-bottom: 1px solid var(--border); padding: 5px 0; }
+  .key-row { display: flex; justify-content: space-between; gap: 12px; align-items: center; border-bottom: 1px solid var(--border); padding: 5px 0; flex-wrap: wrap; }
+  .key-options { display: flex; gap: 8px; align-items: center; }
+  .key-options label { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+  .key-options input, .key-options select { width: 88px; padding: 4px 6px; }
   .danger { color: var(--err); }
   .ok { color: var(--ok); }
   .firewall { gap: 10px; }

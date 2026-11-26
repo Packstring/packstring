@@ -63,9 +63,12 @@ type Request struct {
 // GatewayConfig contains only the service-safe LAN gateway settings. Key
 // plaintext never crosses the pipe.
 type GatewayConfig struct {
-	Enabled   bool                 `json:"enabled"`
-	Listen    string               `json:"listen"`
-	KeyHashes []langateway.KeyHash `json:"keyHashes,omitempty"`
+	Enabled             bool                 `json:"enabled"`
+	Listen              string               `json:"listen"`
+	KeyHashes           []langateway.KeyHash `json:"keyHashes,omitempty"`
+	BatchSwaps          bool                 `json:"batchSwaps"`
+	SwapDwellSeconds    int                  `json:"swapDwellSeconds,omitempty"`
+	QueueTimeoutSeconds int                  `json:"queueTimeoutSeconds,omitempty"`
 }
 
 // GatewayHit is label-only request history used by the GUI to keep activity
@@ -77,10 +80,11 @@ type GatewayHit struct {
 }
 
 type GatewayStatus struct {
-	Running bool         `json:"running"`
-	URL     string       `json:"url,omitempty"`
-	Error   string       `json:"error,omitempty"`
-	Hits    []GatewayHit `json:"hits,omitempty"`
+	Running bool                    `json:"running"`
+	URL     string                  `json:"url,omitempty"`
+	Error   string                  `json:"error,omitempty"`
+	Hits    []GatewayHit            `json:"hits,omitempty"`
+	Queue   []langateway.QueueEntry `json:"queue,omitempty"`
 }
 
 // Response is the matching reply. Only fields needed by the action are set.

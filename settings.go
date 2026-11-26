@@ -24,10 +24,13 @@ type Settings struct {
 
 	// LAN sharing keeps llama-swap loopback-only and exposes a small, keyed
 	// gateway on the selected address.
-	LANShare   bool         `json:"lanShare"`
-	LANAddress string       `json:"lanAddress"`
-	LANPort    int          `json:"lanPort"`
-	LANKeys    []LANKeyInfo `json:"lanKeys"`
+	LANShare               bool         `json:"lanShare"`
+	LANAddress             string       `json:"lanAddress"`
+	LANPort                int          `json:"lanPort"`
+	LANKeys                []LANKeyInfo `json:"lanKeys"`
+	LANBatchSwaps          bool         `json:"lanBatchSwaps"`
+	LANSwapDwellSeconds    int          `json:"lanSwapDwellSeconds"`
+	LANQueueTimeoutSeconds int          `json:"lanQueueTimeoutSeconds"`
 
 	// Model library: folders scanned for .gguf files and the user's own
 	// llama-server builds. LM Studio's download folder and builds are added
@@ -68,13 +71,15 @@ type Settings struct {
 
 // LANKeyInfo is metadata only. The key is encrypted outside settings.json.
 type LANKeyInfo struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Last4 string `json:"last4"`
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Last4       string `json:"last4"`
+	Priority    string `json:"priority"`
+	MaxInFlight int    `json:"maxInFlight"`
 }
 
 func defaultSettings() Settings {
-	return Settings{AutoStart: true, RestoreLastModels: true, LANPort: 8081, UseBenchmarkSelection: true}
+	return Settings{AutoStart: true, RestoreLastModels: true, LANPort: 8081, LANBatchSwaps: true, LANSwapDwellSeconds: 120, LANQueueTimeoutSeconds: 180, UseBenchmarkSelection: true}
 }
 
 type settingsStore struct {

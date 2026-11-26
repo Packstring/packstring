@@ -36,9 +36,10 @@ type LANKeyCreated struct {
 }
 
 type LANStatus struct {
-	Running bool   `json:"running"`
-	URL     string `json:"url"`
-	Error   string `json:"error"`
+	Running bool                    `json:"running"`
+	URL     string                  `json:"url"`
+	Error   string                  `json:"error"`
+	Queue   []langateway.QueueEntry `json:"queue,omitempty"`
 }
 
 type LANService struct {
@@ -294,11 +295,20 @@ func (s *LANService) startLocked() error {
 	}
 	sort.Strings(keys)
 	address := net.JoinHostPort(set.LANAddress, fmt.Sprintf("%d", port))
+	upstream := s.sup.info()
+	keySettings := make(map[string]langateway.KeySettings, len(set.LANKeys))
+	for _, info := range set.LANKeys {
+		if key := s.keys[info.ID]; key != "" {
+			keySettings[key] = langateway.KeySettings{Priority: langateway.Priority(info.Priority), MaxInFlight: info.MaxInFlight}
+		}
+	}
 	g, err := langateway.New(langateway.Config{
 		ListenAddress: address,
-		Upstream:      s.sup.info().URL,
+		Upstream:      upstream.URL,
 		Keys:          keys,
 		KeyLabels:     labels,
+		KeySettings:   keySettings,
+		Scheduling:    s.schedulerConfig(set, &langateway.HTTPConfigSource{Upstream: upstream.URL, ConfigPath: upstream.Config}),
 		Log: func(entry langateway.RequestLog) {
 			logEvent("", logstore.Info, "LAN request %s %s %d in %s", entry.ClientIP, entry.Path, entry.Status, entry.Duration.Round(time.Millisecond))
 			if entry.KeyLabel != "" {
@@ -371,7 +381,7 @@ func (s *LANService) applyRemoteLocked() error {
 }
 
 func (s *LANService) gatewayConfigLocked(set Settings) (service.GatewayConfig, error) {
-	cfg := service.GatewayConfig{Enabled: set.LANShare}
+	cfg := service.GatewayConfig{Enabled: set.LANShare, BatchSwaps: set.LANBatchSwaps, SwapDwellSeconds: set.LANSwapDwellSeconds, QueueTimeoutSeconds: set.LANQueueTimeoutSeconds}
 	cfg.Listen = gatewayListen(set)
 	if set.LANShare {
 		if err := validLANAddress(set.LANAddress); err != nil {
@@ -404,9 +414,26 @@ func (s *LANService) gatewayConfigLocked(set Settings) (service.GatewayConfig, e
 			return service.GatewayConfig{}, err
 		}
 		hash.ID = id
+		hash.Priority = langateway.Priority(info.Priority)
+		hash.MaxInFlight = info.MaxInFlight
 		cfg.KeyHashes = append(cfg.KeyHashes, hash)
 	}
 	return cfg, nil
+}
+
+func (s *LANService) schedulerConfig(set Settings, source langateway.RuntimeSource) *langateway.SchedulerConfig {
+	dwell := time.Duration(set.LANSwapDwellSeconds) * time.Second
+	timeout := time.Duration(set.LANQueueTimeoutSeconds) * time.Second
+	return &langateway.SchedulerConfig{
+		Source: source, BatchSwaps: set.LANBatchSwaps, Dwell: dwell, QueueTimeout: timeout,
+		Log: func(event langateway.SchedulerEvent) {
+			if event.Kind == "hold" {
+				logEvent("", logstore.Info, "LAN scheduler holding %s while %s is in flight", event.Model, event.WaitingFor)
+			} else if event.Kind == "switch" {
+				logEvent("", logstore.Info, "LAN scheduler switched from %s to %s", event.WaitingFor, event.Model)
+			}
+		},
+	}
 }
 
 func gatewayListen(set Settings) string {
@@ -449,6 +476,7 @@ func (s *LANService) Status() LANStatus {
 		}
 		s.addGatewayHits(remote.Hits)
 		status.Running, status.Error = remote.Running, remote.Error
+		status.Queue = append([]langateway.QueueEntry(nil), remote.Queue...)
 		if remote.URL != "" {
 			status.URL = remote.URL
 		}
@@ -464,6 +492,7 @@ func (s *LANService) Status() LANStatus {
 	}
 	if s.gateway != nil {
 		status.Running = true
+		status.Queue = s.gateway.Queue()
 	} else if set.LANShare && status.Error == "" {
 		status.Error = "LAN sharing is not running"
 		if s.lastErr != nil {
@@ -558,7 +587,16 @@ func (s *LANService) Interfaces() ([]LANInterface, error) {
 
 func (s *LANService) ListKeys() []LANKeyInfo {
 	set := s.settings.get()
-	return append([]LANKeyInfo(nil), set.LANKeys...)
+	out := append([]LANKeyInfo(nil), set.LANKeys...)
+	for i := range out {
+		if out[i].Priority != string(langateway.PriorityLow) && out[i].Priority != string(langateway.PriorityHigh) {
+			out[i].Priority = string(langateway.PriorityNormal)
+		}
+		if out[i].MaxInFlight <= 0 {
+			out[i].MaxInFlight = langateway.DefaultKeyMaxInFlight
+		}
+	}
+	return out
 }
 
 func (s *LANService) GenerateKey(label string) (LANKeyCreated, error) {
@@ -575,7 +613,7 @@ func (s *LANService) GenerateKey(label string) (LANKeyCreated, error) {
 		return LANKeyCreated{}, err
 	}
 	key := "ps-" + base64.RawURLEncoding.EncodeToString(secretBytes)
-	info := LANKeyInfo{ID: base64.RawURLEncoding.EncodeToString(idBytes), Label: label, Last4: key[len(key)-4:]}
+	info := LANKeyInfo{ID: base64.RawURLEncoding.EncodeToString(idBytes), Label: label, Last4: key[len(key)-4:], Priority: string(langateway.PriorityNormal), MaxInFlight: langateway.DefaultKeyMaxInFlight}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -599,6 +637,64 @@ func (s *LANService) GenerateKey(label string) (LANKeyCreated, error) {
 		}
 	}
 	return LANKeyCreated{Info: info, Key: key}, nil
+}
+
+// SaveKeySettings changes scheduling metadata only; the encrypted key does
+// not need to be rewritten.
+func (s *LANService) SaveKeySettings(id, priority string, maxInFlight int) error {
+	priority = string(langateway.Priority(priority))
+	settings := langateway.KeySettings{Priority: langateway.Priority(priority), MaxInFlight: maxInFlight}
+	settings = normalizeLANKeySettings(settings)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found := false
+	set, err := s.settings.update(func(cur *Settings) {
+		for i := range cur.LANKeys {
+			if cur.LANKeys[i].ID == id {
+				found = true
+				cur.LANKeys[i].Priority = string(settings.Priority)
+				cur.LANKeys[i].MaxInFlight = settings.MaxInFlight
+			}
+		}
+	})
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errors.New("LAN API key not found")
+	}
+	if set.LANShare || s.remoteOwned() {
+		return s.applyLocked()
+	}
+	return nil
+}
+
+func normalizeLANKeySettings(settings langateway.KeySettings) langateway.KeySettings {
+	if settings.Priority != langateway.PriorityLow && settings.Priority != langateway.PriorityHigh {
+		settings.Priority = langateway.PriorityNormal
+	}
+	if settings.MaxInFlight <= 0 {
+		settings.MaxInFlight = langateway.DefaultKeyMaxInFlight
+	}
+	if settings.MaxInFlight > 100 {
+		settings.MaxInFlight = 100
+	}
+	return settings
+}
+
+// SaveScheduling updates queue policy and restarts only the gateway.
+func (s *LANService) SaveScheduling(batch bool, dwellSeconds, timeoutSeconds int) error {
+	if dwellSeconds < 0 || timeoutSeconds < 1 {
+		return errors.New("invalid LAN scheduling values")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.settings.update(func(set *Settings) {
+		set.LANBatchSwaps, set.LANSwapDwellSeconds, set.LANQueueTimeoutSeconds = batch, dwellSeconds, timeoutSeconds
+	}); err != nil {
+		return err
+	}
+	return s.applyLocked()
 }
 
 func (s *LANService) RevokeKey(id string) error {

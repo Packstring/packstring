@@ -3,14 +3,18 @@
 package langateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -25,11 +29,13 @@ const DefaultMaxBodyBytes int64 = 32 << 20
 // KeyHash is the service-safe representation of one LAN key. It contains no
 // secret material: the salt and derived value are enough to verify a key.
 type KeyHash struct {
-	ID    string `json:"id"`
-	Salt  string `json:"salt"`
-	Hash  string `json:"hash"`
-	Label string `json:"label"`
-	Last4 string `json:"last4"`
+	ID          string   `json:"id"`
+	Salt        string   `json:"salt"`
+	Hash        string   `json:"hash"`
+	Label       string   `json:"label"`
+	Last4       string   `json:"last4"`
+	Priority    Priority `json:"priority,omitempty"`
+	MaxInFlight int      `json:"maxInFlight,omitempty"`
 }
 
 // HashKey creates a salted verifier for a LAN key. The plaintext key is only
@@ -56,8 +62,13 @@ func HashKey(key, label, last4 string) (KeyHash, error) {
 // VerifyKey checks a plaintext key against service-safe verifiers. Every
 // configured verifier is evaluated so a key's position is not observable.
 func VerifyKey(key string, hashes []KeyHash) (bool, string) {
+	ok, info := verifyKeyInfo(key, hashes)
+	return ok, info.Label
+}
+
+func verifyKeyInfo(key string, hashes []KeyHash) (bool, authInfo) {
 	matched := 0
-	label := ""
+	var info authInfo
 	for _, verifier := range hashes {
 		salt, saltErr := base64.RawURLEncoding.DecodeString(verifier.Salt)
 		expected, hashErr := base64.RawURLEncoding.DecodeString(verifier.Hash)
@@ -74,10 +85,10 @@ func VerifyKey(key string, hashes []KeyHash) (bool, string) {
 		}
 		matched |= match
 		if match == 1 {
-			label = safeLabel(verifier.Label)
+			info = authInfo{ID: verifier.ID, Label: safeLabel(verifier.Label), Settings: normalizeKeySettings(KeySettings{Priority: verifier.Priority, MaxInFlight: verifier.MaxInFlight})}
 		}
 	}
-	return matched == 1, label
+	return matched == 1, info
 }
 
 // keyMAC is HMAC-SHA256 keyed by the per-key salt.
@@ -97,15 +108,23 @@ type RequestLog struct {
 	Duration time.Duration
 }
 
+type authInfo struct {
+	ID       string
+	Label    string
+	Settings KeySettings
+}
+
 // Config controls one gateway listener.
 type Config struct {
 	ListenAddress string
 	Upstream      string
 	Keys          []string
 	KeyHashes     []KeyHash
-	KeyLabels     map[string]string // key material stays in memory; labels are safe metadata
+	KeyLabels     map[string]string      // key material stays in memory; labels are safe metadata
+	KeySettings   map[string]KeySettings // local-only settings keyed by plaintext
 	MaxBodyBytes  int64
 	Log           func(RequestLog)
+	Scheduling    *SchedulerConfig
 }
 
 // Gateway is an HTTP server that forwards the permitted API routes.
@@ -116,8 +135,10 @@ type Gateway struct {
 	keys         []string
 	keyHashes    []KeyHash
 	keyLabels    map[string]string
+	keySettings  map[string]KeySettings
 	maxBodyBytes int64
 	address      string
+	scheduler    *Scheduler
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -165,7 +186,14 @@ func New(cfg Config) (*Gateway, error) {
 		labels[key] = safeLabel(label)
 	}
 	hashes := append([]KeyHash(nil), cfg.KeyHashes...)
-	g := &Gateway{proxy: p, log: cfg.Log, address: cfg.ListenAddress, keyLabels: labels, keyHashes: hashes}
+	settings := make(map[string]KeySettings, len(cfg.KeySettings))
+	for key, value := range cfg.KeySettings {
+		settings[key] = normalizeKeySettings(value)
+	}
+	g := &Gateway{proxy: p, log: cfg.Log, address: cfg.ListenAddress, keyLabels: labels, keyHashes: hashes, keySettings: settings}
+	if cfg.Scheduling != nil {
+		g.scheduler = NewScheduler(*cfg.Scheduling)
+	}
 	g.server = &http.Server{Handler: http.HandlerFunc(g.handler), ReadHeaderTimeout: 10 * time.Second}
 	// The limit is attached to each request by handler; retaining it here
 	// avoids putting it in a mutable handler closure.
@@ -223,11 +251,23 @@ func (g *Gateway) Addr() string {
 
 // Close stops accepting requests and waits for in-flight requests to finish.
 func (g *Gateway) Close(ctx context.Context) error {
+	if g.scheduler != nil {
+		g.scheduler.Close()
+	}
 	err := g.server.Shutdown(ctx)
 	g.mu.Lock()
 	g.listener = nil
 	g.mu.Unlock()
 	return err
+}
+
+// Queue is the current safe-to-display waiting list. It contains no key
+// material or request bodies.
+func (g *Gateway) Queue() []QueueEntry {
+	if g.scheduler == nil {
+		return nil
+	}
+	return g.scheduler.Queue()
 }
 
 var allowedRoutes = map[string]struct{}{
@@ -255,7 +295,7 @@ func (g *Gateway) handler(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(rec, r)
 		return
 	}
-	ok, matched := authorizedKey(r.Header.Get("Authorization"), g.keys, g.keyLabels, g.keyHashes)
+	ok, matched := g.authorize(r.Header.Get("Authorization"))
 	if !ok {
 		rec.Header().Set("WWW-Authenticate", `Bearer realm="Packstring LAN API"`)
 		http.Error(rec, "authorization required", http.StatusUnauthorized)
@@ -266,7 +306,7 @@ func (g *Gateway) handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(rec, r.Body, g.maxBodyBytes)
-	label = matched
+	label = matched.Label
 	r.Header.Del("Authorization")
 	// Forward exactly the path that was checked: an escaped form such as
 	// "/v1/chat%2Fcompletions" must not reach llama-swap as something else.
@@ -276,7 +316,75 @@ func (g *Gateway) handler(w http.ResponseWriter, r *http.Request) {
 	// shows it as the request's src, "xff:<ip>", which request history uses
 	// to match the request to this log entry's key label.
 	r.Header.Del("X-Forwarded-For")
+	if g.scheduler != nil && r.Method == http.MethodPost {
+		model, err := requestModel(r)
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				http.Error(rec, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			http.Error(rec, "request body must contain a model", http.StatusBadRequest)
+			return
+		}
+		release, err := g.scheduler.Admit(r.Context(), matched.ID, matched.Label, model, matched.Settings)
+		if err != nil {
+			if errors.Is(err, ErrClientCanceled) {
+				return
+			}
+			var queueErr *QueueError
+			if errors.As(err, &queueErr) {
+				rec.Header().Set("Retry-After", retryAfter(queueErr.RetryAfter))
+				rec.Header().Set("Content-Type", "application/json")
+				rec.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = rec.Write([]byte(`{"error":{"message":"model is busy; retry later","type":"server_error"}}`))
+				return
+			}
+			http.Error(rec, "scheduler unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		defer release()
+	}
 	g.proxy.ServeHTTP(rec, r)
+}
+
+func (g *Gateway) authorize(header string) (bool, authInfo) {
+	const prefix = "Bearer "
+	if !strings.HasPrefix(header, prefix) {
+		return false, authInfo{}
+	}
+	key := header[len(prefix):]
+	if ok, label := authorizedKey(header, g.keys, g.keyLabels); ok {
+		// Count in-flight requests per key without keeping the key itself as
+		// the scheduler's identifier.
+		id := sha256.Sum256([]byte(key))
+		return true, authInfo{ID: hex.EncodeToString(id[:8]), Label: label, Settings: g.keySettings[key]}
+	}
+	return verifyKeyInfo(key, g.keyHashes)
+}
+
+func retryAfter(d time.Duration) string {
+	seconds := int(d / time.Second)
+	if seconds < 1 {
+		seconds = 1
+	}
+	return fmt.Sprintf("%d", seconds)
+}
+
+func requestModel(r *http.Request) (string, error) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return "", err
+	}
+	_ = r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var value struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(body, &value); err != nil || strings.TrimSpace(value.Model) == "" {
+		return "", errors.New("missing model")
+	}
+	return strings.TrimSpace(value.Model), nil
 }
 
 func authorized(header string, keys []string) bool {
