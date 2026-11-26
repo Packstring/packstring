@@ -127,9 +127,9 @@ func VersionOf(exe string) string { return plainBackend(exe, "").Version }
 func plainBackend(path, source string) Backend {
 	// Build paths arrive from Windows config files even when this package is
 	// exercised on another OS, so classify them with Windows separators too.
-	normalized := filepath.ToSlash(strings.ReplaceAll(path, `\`, "/"))
-	parent := filepath.Base(filepath.Dir(normalized))
-	low := strings.ToLower(filepath.Dir(normalized))
+	dir := filepath.Dir(strings.ReplaceAll(path, `\`, "/"))
+	parent := filepath.Base(dir)
+	low := strings.ToLower(dir)
 	fw := ""
 	switch {
 	case strings.Contains(low, "cuda"):
