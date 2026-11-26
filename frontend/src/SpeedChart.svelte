@@ -6,7 +6,9 @@
     nowMs,
     label,
     windowMinutes = 15,
-  }: { points: { at: string; value: number }[]; nowMs: number; label: string; windowMinutes?: number } = $props();
+    unit = 'tok/s',
+    empty = 'no requests',
+  }: { points: { at: string; value: number }[]; nowMs: number; label: string; windowMinutes?: number; unit?: string; empty?: string } = $props();
 
   // Plot area inside the viewBox; the margins hold the axis labels.
   const W = 320, H = 130;
@@ -38,7 +40,7 @@
   const fmt = (v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)}k` : `${+v.toFixed(1)}`);
 </script>
 
-<svg viewBox="0 0 {W} {H}" role="img" aria-label="{label} in tokens per second over the last {windowMinutes} minutes">
+<svg viewBox="0 0 {W} {H}" role="img" aria-label="{label} in {unit} over the last {windowMinutes} minutes">
   {#each yTicks as v}
     <line class="grid" x1={left} x2={W - right} y1={y(v)} y2={y(v)} />
     <text class="tick" x={left - 5} y={y(v) + 3} text-anchor="end">{fmt(v)}</text>
@@ -49,14 +51,14 @@
   <line class="axis" x1={left} x2={left} y1={top} y2={top + plotH} />
   <line class="axis" x1={left} x2={W - right} y1={top + plotH} y2={top + plotH} />
   <text class="title" x={left + plotW / 2} y={H - 3} text-anchor="middle">minutes ago</text>
-  <text class="title" transform="translate(10 {top + plotH / 2}) rotate(-90)" text-anchor="middle">tok/s</text>
+  <text class="title" transform="translate(10 {top + plotH / 2}) rotate(-90)" text-anchor="middle">{unit}</text>
 
   {#if shown.length > 1}<path d={path} />{/if}
   {#each shown as p}
-    <circle cx={x(p.t)} cy={y(p.v)} r="2.5"><title>{p.v.toFixed(1)} tok/s</title></circle>
+    <circle cx={x(p.t)} cy={y(p.v)} r="2.5"><title>{p.v.toFixed(1)} {unit}</title></circle>
   {/each}
   {#if shown.length === 0}
-    <text class="tick" x={left + plotW / 2} y={top + plotH / 2} text-anchor="middle">no requests in the last {windowMinutes} minutes</text>
+    <text class="tick" x={left + plotW / 2} y={top + plotH / 2} text-anchor="middle">{empty} in the last {windowMinutes} minutes</text>
   {/if}
 </svg>
 

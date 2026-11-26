@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { GPUService, PerfService } from '../bindings/github.com/packstring/packstring';
   import type { PerfModel, PerfView, PerfWindow } from '../bindings/github.com/packstring/packstring/models';
-  import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
+  import type { GPU, Sample, TelemetryPoint } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import SpeedChart from './SpeedChart.svelte';
 
   let view = $state<PerfView | null>(null);
@@ -49,6 +49,9 @@
 
   const generationPoints = (model: PerfModel) => (model.series ?? []).map((p) => ({ at: String(p.at), value: p.generationTokensPerSecond }));
   const promptPoints = (model: PerfModel) => (model.series ?? []).map((p) => ({ at: String(p.at), value: p.promptTokensPerSecond }));
+  const telemetryPoints = (sample: Sample | undefined, field: keyof TelemetryPoint) =>
+    (sample?.history ?? []).map((p) => ({ at: String(p.at), value: Number(p[field]) || 0 }));
+  const current = (value: number, available = value > 0, suffix = '') => (available ? `${Math.round(value)}${suffix}` : '–');
 </script>
 
 <section class="panel intro">
@@ -168,6 +171,23 @@
             <div class="fill" style="width:{percent(gpu)}%"></div>
           </div>
           <div class="muted small">{sample ? gib(sample.usedMiB) : '–'} / {gib(gpu.totalMiB)} GiB used · {sample ? gib(sample.freeMiB) : '–'} GiB free</div>
+          {#if sample && (sample.tempAvailable || sample.powerAvailable || sample.clocksAvailable || sample.utilAvailable)}
+            <div class="telemetry" aria-label="{gpu.name} live telemetry">
+              <span><small>GPU</small>{current(sample.utilPct, sample.utilAvailable, '%')}</span>
+              <span><small>Temp</small>{current(sample.tempC, sample.tempAvailable, '°C')}{#if sample.hotspotC > 0} / {sample.hotspotC.toFixed(0)}°C hot{/if}</span>
+              <span><small>Power</small>{current(sample.powerW, sample.powerAvailable, ' W')}</span>
+              <span><small>Clocks</small>{sample.clocksAvailable ? `${sample.gpuClockMHz} / ${sample.memoryClockMHz} MHz` : '–'}</span>
+            </div>
+            {#if sample.throttling}<p class="warn small throttle">Possible thermal throttling: clocks are down while the GPU is hot and busy.</p>{/if}
+            <div class="telemetry-charts">
+              <div class="chart"><div class="row between small"><span>Temperature</span><strong>{current(sample.tempC, sample.tempAvailable, '°C')}</strong></div><SpeedChart points={telemetryPoints(sample, 'tempC')} {nowMs} label="GPU temperature" unit="°C" windowMinutes={10} empty="no readings" /></div>
+              <div class="chart"><div class="row between small"><span>Power</span><strong>{current(sample.powerW, sample.powerAvailable, ' W')}</strong></div><SpeedChart points={telemetryPoints(sample, 'powerW')} {nowMs} label="GPU power" unit="W" windowMinutes={10} empty="no readings" /></div>
+              <div class="chart"><div class="row between small"><span>Utilisation</span><strong>{current(sample.utilPct, sample.utilAvailable, '%')}</strong></div><SpeedChart points={telemetryPoints(sample, 'utilPct')} {nowMs} label="GPU utilisation" unit="%" windowMinutes={10} empty="no readings" /></div>
+              <div class="chart"><div class="row between small"><span>GPU clock</span><strong>{sample.clocksAvailable ? `${sample.gpuClockMHz} MHz` : '–'}</strong></div><SpeedChart points={telemetryPoints(sample, 'gpuClockMHz')} {nowMs} label="GPU clock" unit="MHz" windowMinutes={10} empty="no readings" /></div>
+            </div>
+          {:else}
+            <p class="muted small">Temperature, power, clocks and utilisation are not available from this driver.</p>
+          {/if}
         </div>
       {/each}
     </div>
@@ -207,9 +227,16 @@
   .queue-note { border-top: 1px solid var(--border); padding-top: 10px; }
   .gpus { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin-top: 12px; }
   .gpu { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 8px; }
+  .telemetry { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; font-variant-numeric: tabular-nums; }
+  .telemetry span { display: grid; gap: 1px; }
+  .telemetry small { color: var(--muted); font-size: 10px; }
+  .telemetry-charts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
+  .chart { min-width: 0; border: 1px solid var(--border); border-radius: 7px; padding: 5px; }
+  .throttle { margin-top: 0; }
   .bar { height: 10px; border-radius: 5px; background: var(--code-bg); overflow: hidden; }
   .fill { height: 100%; background: var(--accent); transition: width 0.4s; }
   @media (max-width: 700px) {
-    .cards, .windows, .charts { grid-template-columns: 1fr; }
+    .cards, .windows, .charts, .telemetry-charts { grid-template-columns: 1fr; }
+    .telemetry { grid-template-columns: repeat(2, 1fr); }
   }
 </style>
