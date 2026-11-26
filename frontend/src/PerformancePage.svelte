@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { clockText, gatedTitle, isGated } from './clocks';
   import { onMount } from 'svelte';
   import { GPUService, PerfService } from '../bindings/github.com/packstring/packstring';
   import type { PerfModel, PerfView, PerfWindow } from '../bindings/github.com/packstring/packstring/models';
@@ -174,9 +175,9 @@
           {#if sample && (sample.tempAvailable || sample.powerAvailable || sample.clocksAvailable || sample.utilAvailable)}
             <div class="telemetry" aria-label="{gpu.name} live telemetry">
               <span><small>GPU</small>{current(sample.utilPct, sample.utilAvailable, '%')}</span>
-              <span><small>Temp</small>{current(sample.tempC, sample.tempAvailable, '°C')}{#if sample.hotspotC > 0} / {sample.hotspotC.toFixed(0)}°C hot{/if}</span>
+              <span><small>Temp</small>{current(sample.tempC, sample.tempAvailable, '°C')}{#if sample.hotspotC > 0} · hotspot {sample.hotspotC.toFixed(0)}°C{/if}</span>
               <span><small>Power</small>{current(sample.powerW, sample.powerAvailable, ' W')}</span>
-              <span><small>Clocks</small>{sample.clocksAvailable ? `${sample.gpuClockMHz} / ${sample.memoryClockMHz} MHz` : '–'}</span>
+              <span title={sample.clocksAvailable && (isGated(sample.gpuClockMHz) || isGated(sample.memoryClockMHz)) ? gatedTitle : undefined}><small>Clocks</small>{sample.clocksAvailable ? clockText(sample.gpuClockMHz, sample.memoryClockMHz) : '–'}</span>
             </div>
             {#if sample.throttling}<p class="warn small throttle">Possible thermal throttling: clocks are down while the GPU is hot and busy.</p>{/if}
             <div class="telemetry-charts">
