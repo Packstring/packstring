@@ -785,8 +785,7 @@
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: grid; gap: 12px; }
   h2 { font-size: 16px; }
   h3 { font-size: 14px; margin-top: 8px; }
-  .row { display: flex; align-items: center; gap: 8px; }
-  .row { flex-wrap: wrap; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .row button { white-space: nowrap; }
   .row select.move { flex: 1 1 120px; min-width: 0; }
   .between { justify-content: space-between; }
