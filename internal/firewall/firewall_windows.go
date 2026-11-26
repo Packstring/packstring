@@ -45,15 +45,19 @@ var procShellExecuteExW = windows.NewLazySystemDLL("shell32.dll").NewProc("Shell
 // ErrCancelled means the user said no at the UAC prompt.
 var ErrCancelled = errors.New("the administrator prompt was cancelled")
 
-// shellElevated runs netsh as administrator (a UAC prompt) and waits for it,
-// so the caller sees the rule's real state afterwards.
-func shellElevated(args []string) error {
+// RunElevated runs a narrowly selected executable as administrator and waits
+// for it. Service install/uninstall reuses this same UAC path as firewall
+// changes, so the caller sees the real result rather than a detached prompt.
+func RunElevated(fileName string, args []string) error {
 	quoted := make([]string, len(args))
 	for i, arg := range args {
 		quoted[i] = `"` + strings.ReplaceAll(arg, `"`, `\"`) + `"`
 	}
 	verb, _ := windows.UTF16PtrFromString("runas")
-	file, _ := windows.UTF16PtrFromString("netsh.exe")
+	file, err := windows.UTF16PtrFromString(fileName)
+	if err != nil {
+		return err
+	}
 	params, err := windows.UTF16PtrFromString(strings.Join(quoted, " "))
 	if err != nil {
 		return err
@@ -90,10 +94,13 @@ func shellElevated(args []string) error {
 		return err
 	}
 	if code != 0 {
-		return fmt.Errorf("netsh failed (exit code %d)", code)
+		return fmt.Errorf("%s failed (exit code %d)", fileName, code)
 	}
 	return nil
 }
+
+// shellElevated runs netsh as administrator for the firewall APIs below.
+func shellElevated(args []string) error { return RunElevated("netsh.exe", args) }
 
 func Add(port int) error {
 	args, err := AddArgs(port)

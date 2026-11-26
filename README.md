@@ -38,6 +38,7 @@ Packstring treats *"this model runs on the 4070 with CUDA, that one on the 7900 
 
 **llama-swap and config**
 - Finds `llama-swap.exe` (PATH, winget, `%LOCALAPPDATA%\Programs\llama-swap`, or a path you set), creates a starter `config.yaml` in `%APPDATA%\Packstring`, and runs it with hot reload. Start, stop and restart from the window or the tray, and view its live log. It runs inside a Windows Job Object, so llama-swap and every model it started shut down with Packstring, even if Packstring crashes.
+- Optional Windows service mode installs an admin-only copy of the executable as an automatic, crash-restarting service. It runs as its own low-rights virtual account (`NT SERVICE\PackstringLlamaSwap`), which Windows creates and removes with the service, so there is no account to set up. Install grants that account read access to the llama-swap, build and model folders the config uses; the GUI adds folders as the config changes. The GUI becomes a named-pipe client, so llama-swap keeps serving after the GUI closes or the user logs out. Installation asks for administrator permission once; GPU visibility from session 0 still needs checking on the target machine.
 - A YAML editor for `config.yaml`, checked against llama-swap's schema (v274) as you type, with autocomplete and hover docs. Saves are checked with `llama-swap -validate`, backed up (last 10) and written safely. Changes made in another editor are picked up.
 
 **Window**
@@ -47,7 +48,6 @@ Packstring treats *"this model runs on the 4070 with CUDA, that one on the 7900 
 ## Known limitations
 
 - **Logs live in memory only** (the last 2,000 lines) and are lost when Packstring restarts. A failed model shows llama-swap's error, but not yet a plain diagnosis.
-- **No service mode**: models stop when you quit Packstring.
 - **LAN access isn't managed**: llama-swap listens on `127.0.0.1:8080` by default and has no authentication of its own.
 - **Splitting one model across two cards** is supported but hasn't been fully tested end to end yet.
 - **No flag checking**: Packstring doesn't yet warn about `llama-server` flags a build doesn't support.
@@ -96,6 +96,7 @@ internal/library         find GGUF models and llama.cpp builds, diagnose missing
 internal/builds          official llama.cpp release downloads
 internal/hf              Hugging Face search, details, README, downloads
 internal/supervisor      run llama-swap as a child process (Job Object, health, logs)
+internal/service         optional Windows service, named-pipe protocol and client state
 internal/procs           process tree and command lines (for other apps' VRAM)
 internal/secret          DPAPI-encrypted storage (HF token)
 internal/flags           llama-server --help parser (not started, good first issue)

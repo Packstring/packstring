@@ -10,6 +10,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"github.com/packstring/packstring/internal/logstore"
+	"github.com/packstring/packstring/internal/service"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -20,6 +21,24 @@ var assets embed.FS
 const appName = "Packstring"
 
 func main() {
+	if service.HasArg(os.Args, "--service") {
+		if err := service.Run(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if service.HasArg(os.Args, "--install-service") {
+		if err := service.InstallFromArgs(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if service.HasArg(os.Args, "--uninstall-service") {
+		if err := service.UninstallFromArgs(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	settings, err := loadSettings()
 	if err != nil {
 		log.Printf("settings: %v (using defaults)", err)

@@ -23,6 +23,7 @@
   const swState = $derived(info?.state ?? 'stopped');
   const canStart = $derived(!!info?.binary && (swState === 'stopped' || swState === 'crashed'));
   const running = $derived(swState === 'running');
+  const serviceInstalled = $derived(info?.serviceInstalled ?? false);
 
   async function refreshLogs() {
     logs = (await SupervisorService.Logs(300)) ?? [];
@@ -78,6 +79,16 @@
       generatedKey = '';
       showSettings = false;
     }
+  }
+
+  async function installService() {
+    await run(SupervisorService.InstallService);
+    if (!actionError) info = await SupervisorService.Info();
+  }
+
+  async function uninstallService() {
+    await run(SupervisorService.UninstallService);
+    if (!actionError) info = await SupervisorService.Info();
   }
 
   let newKeyLabel = $state('');
@@ -199,7 +210,20 @@
         Local listen address (loopback only)
         <input bind:value={settings.listen} placeholder="127.0.0.1:8080" />
       </label>
-      <label class="check"><input type="checkbox" bind:checked={settings.autoStart} /> Start llama-swap when Packstring opens</label>
+      {#if serviceInstalled}
+        <div class="service-box">
+          <strong>Windows service mode is on.</strong>
+          <span class="muted small">llama-swap keeps serving after Packstring closes and starts at boot. It runs as its own low-rights Windows account, which can read only the llama-swap, build and model folders your config uses.</span>
+          <button disabled={busy} onclick={uninstallService}>Uninstall Windows service</button>
+        </div>
+      {:else}
+        <label class="check"><input type="checkbox" bind:checked={settings.autoStart} /> Start llama-swap when Packstring opens</label>
+        <div class="service-box">
+          <strong>Run llama-swap unattended</strong>
+          <span class="muted small">Install a Windows service to keep llama-swap running after Packstring closes or you log out. Windows asks for administrator permission once.</span>
+          <button disabled={busy || !info?.binary} onclick={installService}>Install Windows service</button>
+        </div>
+      {/if}
       <label class="check"><input type="checkbox" bind:checked={settings.useBenchmarkSelection} /> Use comparable benchmark results to choose builds</label>
       <p class="muted small">When off, Packstring uses CUDA for NVIDIA, ROCm for AMD, and Vulkan as the fallback.</p>
       <div><button disabled={busy} onclick={save}>Save</button></div>
@@ -313,4 +337,5 @@
   .danger { color: var(--err); }
   .ok { color: var(--ok); }
   .firewall { gap: 10px; }
+  .service-box { display: grid; gap: 5px; grid-column: 1 / -1; border: 1px solid var(--border); border-radius: 6px; padding: 9px 10px; }
 </style>
