@@ -44,7 +44,7 @@ func (m *ModelsService) PreviewFixDevice(id string) (ConfigPreview, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	ds, err := m.lanes.devs.Refresh(ctx, c.Binary, library.ExpandEnv(s.Env))
+	ds, err := m.lanes.refreshDevices(ctx, c.Binary, library.ExpandEnv(s.Env))
 	if err != nil {
 		return ConfigPreview{}, fmt.Errorf("couldn't map %s's devices: %v", id, err)
 	}

@@ -1,6 +1,9 @@
 package devices
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/packstring/packstring/internal/gpu"
@@ -141,5 +144,36 @@ func TestCompareRealReorderAcrossReboot(t *testing.T) {
 	// Nothing changed (same lists, new boot): no warnings at all.
 	if again := Compare(gpusAfter, mapped, map[string]gpu.Identity{"Vulkan1": gpu.IdentityOf(gpusAfter[1])}); len(again) != 0 {
 		t.Fatalf("unchanged mapping warned: %+v", again)
+	}
+}
+
+func TestCacheSeparatesProbeContexts(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "llama-server.exe")
+	if err := os.WriteFile(binary, []byte("build"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var guiCalls, serviceCalls int
+	c := &Cache{}
+	probe := func(calls *int, ds []Device) ListFunc {
+		return func(context.Context, string, []string) ([]Device, error) {
+			(*calls)++
+			return ds, nil
+		}
+	}
+	gui := []Device{{Name: "Vulkan0", Backend: "Vulkan", Description: "desktop"}}
+	service := []Device{{Name: "Vulkan2", Backend: "Vulkan", Description: "service"}}
+	if _, err := c.ListWith(context.Background(), binary, nil, "gui", -1, probe(&guiCalls, gui)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListWith(context.Background(), binary, nil, "service", -1, probe(&serviceCalls, service)); err != nil {
+		t.Fatal(err)
+	}
+	gotGUI, _ := c.ListWith(context.Background(), binary, nil, "gui", -1, probe(&guiCalls, gui))
+	gotService, _ := c.ListWith(context.Background(), binary, nil, "service", -1, probe(&serviceCalls, service))
+	if gotGUI[0].Description != "desktop" || gotService[0].Description != "service" {
+		t.Fatalf("cache mixed contexts: gui=%+v service=%+v", gotGUI, gotService)
+	}
+	if guiCalls != 1 || serviceCalls != 1 {
+		t.Fatalf("cache did not reuse each context: gui calls=%d service calls=%d", guiCalls, serviceCalls)
 	}
 }
