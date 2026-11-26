@@ -229,6 +229,10 @@ func InstallFromArgs(args []string) error {
 		return fmt.Errorf("let the service read llama-swap, builds and models: %w", err)
 	}
 	c := mgr.Config{
+		// CreateService fills in the type when it is 0, but UpdateConfig
+		// passes it to ChangeServiceConfig as is, and 0 fails with "The
+		// parameter is incorrect", so reinstalling over a service failed.
+		ServiceType:      windows.SERVICE_WIN32_OWN_PROCESS,
 		StartType:        mgr.StartAutomatic,
 		ErrorControl:     mgr.ErrorNormal,
 		BinaryPathName:   exe,
