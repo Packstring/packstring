@@ -4,7 +4,8 @@
 export const gatedBelowMHz = 100;
 
 export function isGated(mhz: number): boolean {
-  return mhz < gatedBelowMHz;
+  // 0 is a real gated reading; null or a negative error value is not.
+  return typeof mhz === 'number' && mhz >= 0 && mhz < gatedBelowMHz;
 }
 
 // "2750 / 2487 MHz", "13 / 10 MHz · gated", "2750 / 14 MHz · memory gated".
