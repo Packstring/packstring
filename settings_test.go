@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+
+	"github.com/packstring/packstring/internal/gpu"
 )
 
 // Concurrent changes to different settings must all survive. With the old
@@ -67,6 +69,23 @@ func TestBenchmarkSelectionSettingPersists(t *testing.T) {
 	}
 }
 
+func TestDeviceIdentitiesPersistByModelAndDeviceName(t *testing.T) {
+	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json"), s: defaultSettings()}
+	want := gpu.Identity{Name: "NVIDIA GeForce RTX 4070 Ti SUPER", UUID: "GPU-4070"}
+	if _, err := st.update(func(s *Settings) {
+		s.DeviceIdentities = map[string]map[string]gpu.Identity{"chat": {"Vulkan2": want}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	again := &settingsStore{path: st.path}
+	if err := again.load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := again.get().DeviceIdentities["chat"]["Vulkan2"]; got != want {
+		t.Fatalf("identity = %+v, want %+v", got, want)
+	}
+}
+
 func TestExploreFiltersPersist(t *testing.T) {
 	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json"), s: defaultSettings()}
 	if _, err := st.update(func(s *Settings) {
@@ -115,5 +134,28 @@ func TestProfilesSaveReplaceListDelete(t *testing.T) {
 	}
 	if got := svc.List(); len(got) != 0 {
 		t.Fatalf("profiles after delete = %+v", got)
+	}
+}
+
+// update must not write into maps a get() caller still holds.
+func TestSettingsUpdateCopiesDeviceIdentities(t *testing.T) {
+	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json")}
+	if _, err := st.update(func(s *Settings) {
+		s.DeviceIdentities = map[string]map[string]gpu.Identity{"m": {"Vulkan0": {Name: "AMD Radeon RX 7900 XTX"}}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	held := st.get().DeviceIdentities
+	if _, err := st.update(func(s *Settings) {
+		s.DeviceIdentities["m"]["Vulkan1"] = gpu.Identity{Name: "NVIDIA GeForce RTX 4070 Ti SUPER"}
+		s.DeviceIdentities["n"] = map[string]gpu.Identity{}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(held) != 1 || len(held["m"]) != 1 {
+		t.Fatalf("held snapshot changed: %v", held)
+	}
+	if got := st.get().DeviceIdentities; len(got) != 2 || len(got["m"]) != 2 {
+		t.Fatalf("update lost: %v", got)
 	}
 }

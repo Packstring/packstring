@@ -31,10 +31,11 @@ import (
 // LanesService backs the GPU lanes view: which models sit on which GPU, and
 // whether each is loaded.
 type LanesService struct {
-	sup   *SupervisorService
-	gpus  *GPUService
-	devs  devices.Cache
-	flags flagcatalogue.Cache
+	sup      *SupervisorService
+	gpus     *GPUService
+	settings *settingsStore
+	devs     devices.Cache
+	flags    flagcatalogue.Cache
 
 	mu       sync.Mutex
 	gpuList  []gpu.GPU
@@ -70,12 +71,15 @@ type LanesView struct {
 }
 
 func (s *LanesService) gpuInfo() []gpu.GPU {
+	if s == nil { // ModelsService without lanes (tests, a failed start)
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.gpuList == nil {
-		if l, err := s.gpus.List(); err == nil {
-			s.gpuList = l
-		}
+	// DXGI adapter indexes can change while the app is open. Keep the last
+	// good list if a driver query fails, but don't pin a successful list forever.
+	if l, err := s.gpus.List(); err == nil {
+		s.gpuList = l
 	}
 	return s.gpuList
 }
@@ -107,6 +111,9 @@ func (s *LanesService) Get() LanesView {
 		FileMiB: lanes.FileMiB,
 		Pools:   configstore.CapacityPools(d.Text),
 	}
+	if s.settings != nil {
+		in.Remembered = s.settings.get().DeviceIdentities
+	}
 	unknownFlags := map[string][]string{}
 	for _, m := range models {
 		c := lanes.Parse(lanes.Expand(m.Cmd, m.ID, m.Macros, global))
@@ -122,7 +129,7 @@ func (s *LanesService) Get() LanesView {
 		if _, done := in.Devices[c.Binary]; done || in.DeviceErrors[c.Binary] != "" {
 			continue
 		}
-		if ds, err := s.devs.List(context.Background(), c.Binary, library.ExpandEnv(m.Env)); err != nil {
+		if ds, err := s.devs.ListFresh(context.Background(), c.Binary, library.ExpandEnv(m.Env), time.Minute); err != nil {
 			in.DeviceErrors[c.Binary] = err.Error()
 		} else {
 			in.Devices[c.Binary] = devices.Match(gpus, ds)
@@ -157,6 +164,7 @@ func (s *LanesService) Get() LanesView {
 	s.mu.Unlock()
 
 	out.View = lanes.Build(in)
+	s.rememberSeen(models, global, in.Devices, gpus)
 	s.addCalibration(&out.View, models, global)
 	addLoadInfo(&out.View, loadInfo)
 	for i := range out.View.Lanes {
@@ -171,6 +179,112 @@ func (s *LanesService) Get() LanesView {
 		addUnknownFlagNote(&out.View.Unpinned[i], unknownFlags)
 	}
 	return out
+}
+
+// rememberSeen fills identities for models from before this feature. Existing
+// entries are never replaced here: a changed mapping must remain a warning.
+func (s *LanesService) rememberSeen(models []configstore.ModelSummary, global map[string]string, all map[string][]devices.Mapped, gpus []gpu.GPU) {
+	if s.settings == nil {
+		return
+	}
+	old := s.settings.get().DeviceIdentities
+	byIndex := map[int]gpu.GPU{}
+	for _, g := range gpus {
+		byIndex[g.Index] = g
+	}
+	// Work out the additions first and write settings only if there are any:
+	// this runs on every 2 s lanes refresh, and a device that can't be mapped
+	// right now (build error) must not cause a settings write each time.
+	add := map[string]map[string]gpu.Identity{}
+	for _, model := range models {
+		c := lanes.Parse(lanes.Expand(model.Cmd, model.ID, model.Macros, global))
+		mapped := all[c.Binary]
+		if len(mapped) == 0 || len(c.Devices) == 0 {
+			continue
+		}
+		byName := map[string]devices.Mapped{}
+		for _, d := range mapped {
+			byName[d.Name] = d
+		}
+		for _, name := range c.Devices {
+			if _, ok := old[model.ID][name]; ok {
+				continue
+			}
+			d, ok := byName[name]
+			g, okGPU := byIndex[d.GPU]
+			if !ok || d.GPU < 0 || !okGPU {
+				continue
+			}
+			if add[model.ID] == nil {
+				add[model.ID] = map[string]gpu.Identity{}
+			}
+			add[model.ID][name] = gpu.IdentityOf(g)
+		}
+	}
+	if len(add) == 0 {
+		return
+	}
+	_, _ = s.settings.update(func(set *Settings) {
+		if set.DeviceIdentities == nil {
+			set.DeviceIdentities = map[string]map[string]gpu.Identity{}
+		}
+		for id, names := range add {
+			seen := set.DeviceIdentities[id]
+			if seen == nil {
+				seen = map[string]gpu.Identity{}
+			}
+			for name, identity := range names {
+				if _, ok := seen[name]; !ok { // never replace: a change must warn
+					seen[name] = identity
+				}
+			}
+			set.DeviceIdentities[id] = seen
+		}
+	})
+}
+
+// rememberModelDevices records a successful config placement using the
+// current adapter identities. It does not change config.yaml.
+func (s *LanesService) rememberModelDevices(modelID, rawCmd string, macros, env map[string]string, environ []string) {
+	if s.settings == nil || modelID == "" {
+		return
+	}
+	c := lanes.Parse(lanes.Expand(rawCmd, modelID, macros, env))
+	if !c.LlamaServer || len(c.Devices) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ds, err := s.devs.Refresh(ctx, c.Binary, library.ExpandEnv(environ))
+	if err != nil {
+		logEvent(modelID, logstore.Warn, "could not remember GPU identities: %v", err)
+		return
+	}
+	gpus := s.gpuInfo()
+	mapped := devices.Match(gpus, ds)
+	byName := map[string]devices.Mapped{}
+	byIndex := map[int]gpu.GPU{}
+	for _, g := range gpus {
+		byIndex[g.Index] = g
+	}
+	for _, d := range mapped {
+		byName[d.Name] = d
+	}
+	ids := map[string]gpu.Identity{}
+	for _, name := range c.Devices {
+		d, ok := byName[name]
+		g, okGPU := byIndex[d.GPU]
+		if !ok || d.GPU < 0 || !okGPU {
+			return
+		}
+		ids[name] = gpu.IdentityOf(g)
+	}
+	_, _ = s.settings.update(func(set *Settings) {
+		if set.DeviceIdentities == nil {
+			set.DeviceIdentities = map[string]map[string]gpu.Identity{}
+		}
+		set.DeviceIdentities[modelID] = ids
+	})
 }
 
 type loadInfo struct {

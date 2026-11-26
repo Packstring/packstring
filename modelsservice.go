@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -55,14 +56,15 @@ type ModelsService struct {
 	lanes   *LanesService
 	presets *PresetsService
 
-	mu         sync.Mutex
-	info       map[string]infoEntry // path -> cached GGUF info + default estimate
-	builds     map[string]*BackendView
-	benchStore *bench.Store
-	checked    bool // background --list-devices run started
-	latest     *builds.Release
-	latestAt   time.Time
-	downloads  map[string]*Download
+	mu             sync.Mutex
+	info           map[string]infoEntry // path -> cached GGUF info + default estimate
+	builds         map[string]*BackendView
+	benchStore     *bench.Store
+	checked        bool   // background --list-devices run started
+	gpuFingerprint string // includes the current adapter indexes
+	latest         *builds.Release
+	latestAt       time.Time
+	downloads      map[string]*Download
 }
 
 type infoEntry struct {
@@ -73,6 +75,9 @@ type infoEntry struct {
 }
 
 func NewModelsService(st *settingsStore, sup *SupervisorService, cfg *ConfigService, l *LanesService, ps *PresetsService) *ModelsService {
+	if l != nil && l.settings == nil {
+		l.settings = st
+	}
 	return &ModelsService{st: st, sup: sup, cfg: cfg, lanes: l, presets: ps, info: map[string]infoEntry{},
 		builds: map[string]*BackendView{}, downloads: map[string]*Download{}}
 }
@@ -207,13 +212,13 @@ func (m *ModelsService) Recommendations(modelPath string) []placement.Recommenda
 	return out
 }
 
-
 func (m *ModelsService) calibratedGPUs(modelPath string) map[int]bool {
 	out := map[int]bool{}
 	if m.lanes == nil || m.lanes.cal == nil {
 		return out
 	}
 	views := m.Backends()
+	all := m.lanes.gpuInfo()
 	for _, r := range m.lanes.cal.Records() {
 		if libraryPathKey(r.Model) != libraryPathKey(modelPath) {
 			continue
@@ -222,9 +227,17 @@ func (m *ModelsService) calibratedGPUs(modelPath string) map[int]bool {
 			if !strings.EqualFold(filepath.Clean(b.Path), filepath.Clean(r.Build)) {
 				continue
 			}
-			for _, name := range r.Devices {
+			for i, name := range r.Devices {
 				for _, d := range b.Devices {
-					if d.Name == name && d.GPU >= 0 {
+					if d.Name != name || d.GPU < 0 {
+						continue
+					}
+					if len(r.DeviceIdentities) > i {
+						if g, ok := gpuByIndex(all, d.GPU); ok && gpu.SameIdentity(gpu.IdentityOf(g), r.DeviceIdentities[i]) {
+							out[d.GPU] = true
+						}
+					} else {
+						// Legacy benchmark/calibration files remain readable by name.
 						out[d.GPU] = true
 					}
 				}
@@ -642,6 +655,8 @@ type BackendView struct {
 // one with --list-devices in the background; call again to see results.
 func (m *ModelsService) Backends() []BackendView {
 	set := m.st.get()
+	gpus := m.lanes.gpuInfo()
+	fingerprint := gpuFingerprint(gpus)
 	var inConfig []string
 	if d, err := m.loadConfig(); err == nil {
 		ms, _ := configstore.Models(d.Text)
@@ -655,6 +670,17 @@ func (m *ModelsService) Backends() []BackendView {
 	found := library.FindBackends(builds.Installed(buildsRoot()), set.Backends, inConfig, !set.SkipLMStudio)
 
 	m.mu.Lock()
+	gpuChanged := m.gpuFingerprint != "" && m.gpuFingerprint != fingerprint
+	if gpuChanged {
+		// A DXGI reorder invalidates every cached build-to-GPU index mapping.
+		for _, bv := range m.builds {
+			bv.Checked = false
+			bv.Error = ""
+			bv.Devices = nil
+			bv.GPUs = nil
+		}
+	}
+	m.gpuFingerprint = fingerprint
 	var todo []*BackendView
 	out := make([]BackendView, 0, len(found))
 	for _, b := range found {
@@ -669,9 +695,11 @@ func (m *ModelsService) Backends() []BackendView {
 		if ok && bv.Checked && strings.Join(bv.Env, "\x00") != strings.Join(b.Env, "\x00") {
 			ok = false
 		}
-		if !ok {
-			bv = &BackendView{Backend: b, SizeBytes: size, BenchPath: benchPath(b.Path)}
-			m.builds[b.Path] = bv
+		if !ok || (gpuChanged && !bv.Checked) {
+			if !ok {
+				bv = &BackendView{Backend: b, SizeBytes: size, BenchPath: benchPath(b.Path)}
+				m.builds[b.Path] = bv
+			}
 			todo = append(todo, bv)
 		}
 		bv.SizeBytes = size
@@ -682,6 +710,16 @@ func (m *ModelsService) Backends() []BackendView {
 		go m.check(todo)
 	}
 	return out
+}
+
+func gpuFingerprint(gpus []gpu.GPU) string {
+	copyOf := append([]gpu.GPU(nil), gpus...)
+	sort.Slice(copyOf, func(i, j int) bool { return copyOf[i].Index < copyOf[j].Index })
+	var b strings.Builder
+	for _, g := range copyOf {
+		fmt.Fprintf(&b, "%d/%s/%s/%s/%s;", g.Index, g.Name, g.LUID, g.UUID, g.PCI)
+	}
+	return b.String()
 }
 
 func (m *ModelsService) check(todo []*BackendView) {
@@ -695,7 +733,7 @@ func (m *ModelsService) check(todo []*BackendView) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			env := library.ExpandEnv(bv.Env)
-			ds, err := m.lanes.devs.List(context.Background(), bv.Path, env)
+			ds, err := m.lanes.devs.Refresh(context.Background(), bv.Path, env)
 			cat, flagErr := m.lanes.flags.List(context.Background(), bv.Path, env)
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -1148,6 +1186,7 @@ func (m *ModelsService) SaveAdd(p ConfigPreview, load bool) AddResult {
 		return AddResult{Error: "llama-swap rejected the change", Problems: res.Problems}
 	}
 	out := AddResult{Saved: true, ID: p.ID, Problems: res.Problems}
+	m.rememberModelFromConfig(p.ID, p.Text)
 	logEvent(p.ID, logstore.Info, "Added %s to config.yaml", p.ID)
 	// llama-swap reloads config.yaml and stops every model while doing so;
 	// bring back what was running, plus the new model if asked.

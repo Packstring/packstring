@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/packstring/packstring/internal/gpu"
 )
 
 func sample(at time.Time, estimated, measured int, backend string) Record {
@@ -86,6 +88,21 @@ func TestMatchUsesNewestExactRecord(t *testing.T) {
 	key.Ctx++
 	if _, ok := Match([]Record{old}, key); ok {
 		t.Fatal("matched different context")
+	}
+}
+
+func TestMatchRequiresStableIdentityWhenKeyHasOne(t *testing.T) {
+	record := sample(time.Unix(1, 0), 100, 110, "Vulkan")
+	record.DeviceIdentities = []gpu.Identity{{Name: "NVIDIA GeForce RTX 4070 Ti SUPER", UUID: "GPU-old"}}
+	key := record.Key()
+	key.DeviceIdentities = append([]gpu.Identity(nil), key.DeviceIdentities...)
+	key.DeviceIdentities[0].UUID = "GPU-new"
+	if _, ok := Match([]Record{record}, key); ok {
+		t.Fatal("matched calibration for a different physical GPU")
+	}
+	legacy := sample(time.Unix(2, 0), 100, 110, "Vulkan")
+	if _, ok := Match([]Record{legacy}, key); ok {
+		t.Fatal("matched a legacy index/name record when stable identity was available")
 	}
 }
 

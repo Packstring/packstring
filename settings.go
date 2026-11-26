@@ -3,11 +3,13 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
 	"sync"
 
+	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -53,6 +55,10 @@ type Settings struct {
 	// not replace llama-swap groups, which control what stays resident there.
 	Profiles  []Profile              `json:"profiles"`
 	Schedules []ProfileScheduleEntry `json:"schedules"`
+
+	// DeviceIdentities remembers what each explicit model device meant when it
+	// was placed. The nested keys are model ID, then llama.cpp device name.
+	DeviceIdentities map[string]map[string]gpu.Identity `json:"deviceIdentities,omitempty"`
 
 	// Explore remembers the last search filters so returning to the tab is quick.
 	ExploreTask    string `json:"exploreTask"`
@@ -121,11 +127,26 @@ func (st *settingsStore) update(fn func(*Settings)) (Settings, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	s := st.s
+	// Copy-on-write for the maps: get hands out st.s by value, which shares
+	// them, so fn writing into them in place would race with readers (a
+	// fatal concurrent map read and write).
+	s.DeviceIdentities = cloneDeviceIdentities(s.DeviceIdentities)
 	fn(&s)
 	if err := st.writeLocked(s); err != nil {
 		return st.s, err
 	}
 	return s, nil
+}
+
+func cloneDeviceIdentities(m map[string]map[string]gpu.Identity) map[string]map[string]gpu.Identity {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]map[string]gpu.Identity, len(m))
+	for id, names := range m {
+		out[id] = maps.Clone(names)
+	}
+	return out
 }
 
 func (st *settingsStore) writeLocked(s Settings) error {

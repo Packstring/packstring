@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // GPU is a static description of one device.
@@ -24,9 +25,62 @@ type GPU struct {
 	Vendor     string `json:"vendor"`     // nvidia | amd | intel | other
 	LUID       string `json:"luid"`       // Windows adapter LUID; joins DXGI and perf counters
 	UUID       string `json:"uuid"`       // vendor UUID when available
+	PCI        string `json:"pci"`        // PCI bus identity when a provider can supply it
 	PCIBus     int    `json:"pciBus"`     // PCI bus number when a vendor API reports it
 	TotalMiB   int    `json:"totalMiB"`   // dedicated VRAM
 	Integrated bool   `json:"integrated"` // iGPU: excluded from placement by default
+}
+
+// Identity is the part of an adapter description that survives device-order
+// changes: the name, plus the NVIDIA UUID or PCI location where a provider
+// has them. The Windows LUID is deliberately not part of it: Windows assigns
+// a new LUID to every adapter at each boot (and on a driver reset), so a
+// remembered LUID would call every model "moved" after a restart. On the
+// 3-GPU machine the Windows provider reports neither UUID nor PCI, so the
+// name decides; two identical cards can only be told apart once a stable
+// PCI location is filled in.
+type Identity struct {
+	Name string `json:"name"`
+	UUID string `json:"uuid,omitempty"`
+	PCI  string `json:"pci,omitempty"`
+}
+
+func IdentityOf(g GPU) Identity {
+	return Identity{Name: g.Name, UUID: g.UUID, PCI: g.PCI}
+}
+
+// SameIdentity compares a saved adapter with a current one without using its
+// volatile Packstring index. Names cover providers that cannot expose an id.
+func SameIdentity(a, b Identity) bool {
+	if normalizeName(a.Name) != normalizeName(b.Name) {
+		return false
+	}
+	if a.UUID != "" && b.UUID != "" {
+		return strings.EqualFold(a.UUID, b.UUID)
+	}
+	if a.PCI != "" && b.PCI != "" {
+		return strings.EqualFold(a.PCI, b.PCI)
+	}
+	return normalizeName(a.Name) != ""
+}
+
+func normalizeName(s string) string {
+	s = strings.ToLower(s)
+	for _, junk := range []string{"(tm)", "(r)", "™", "®"} {
+		s = strings.ReplaceAll(s, junk, " ")
+	}
+	var b strings.Builder
+	space := false
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			space = false
+		} else if !space {
+			b.WriteByte(' ')
+			space = true
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // Sample is a point-in-time reading for one device. Fields a provider can't

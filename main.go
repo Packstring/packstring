@@ -50,6 +50,7 @@ func main() {
 	logSvc := NewLogService(oplog, sup)
 	gpus := &GPUService{}
 	lanesSvc := NewLanesService(sup, gpus)
+	lanesSvc.settings = settings
 	perfSvc := NewPerfService(sup)
 	historySvc := NewHistoryService(settings, sup)
 	historySvc.keyLabel = lanSvc.KeyLabelFor
