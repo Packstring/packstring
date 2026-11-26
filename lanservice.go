@@ -332,9 +332,13 @@ func (s *LANService) applyRemoteLocked() error {
 		s.lastErr = service.ErrUnavailable
 		return service.ErrUnavailable
 	}
+	// The service answers gateway changes quickly; don't let a stuck pipe
+	// freeze the GUI.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	if set.LANShare && s.loadErr != nil {
 		err := fmt.Errorf("read encrypted LAN API keys: %w", s.loadErr)
-		_, pushErr := client.ApplyGateway(context.Background(), &service.GatewayConfig{Listen: gatewayListen(set)})
+		_, pushErr := client.ApplyGateway(ctx, &service.GatewayConfig{Listen: gatewayListen(set)})
 		if pushErr != nil {
 			err = pushErr
 		}
@@ -349,14 +353,14 @@ func (s *LANService) applyRemoteLocked() error {
 	if set.LANShare && len(cfg.KeyHashes) == 0 {
 		err := errors.New("LAN sharing needs at least one API key")
 		cfg.Enabled = false // revoke must not leave the old service key active
-		_, pushErr := client.ApplyGateway(context.Background(), &cfg)
+		_, pushErr := client.ApplyGateway(ctx, &cfg)
 		if pushErr != nil {
 			err = pushErr
 		}
 		s.lastErr = err
 		return err
 	}
-	status, err := client.ApplyGateway(context.Background(), &cfg)
+	status, err := client.ApplyGateway(ctx, &cfg)
 	if err != nil {
 		s.lastErr = err
 		return err
@@ -435,7 +439,10 @@ func (s *LANService) Status() LANStatus {
 			status.Error = service.ErrUnavailable.Error()
 			return status
 		}
-		remote, err := client.GatewayStatus(context.Background())
+		// Polled in the background: a hung service must not block shutdown.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		remote, err := client.GatewayStatus(ctx)
 		if err != nil {
 			status.Error = err.Error()
 			return status
