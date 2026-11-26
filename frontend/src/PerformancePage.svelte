@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { clockText, gatedTitle, isGated } from './clocks';
+  import { clockText, gatedLabel, gatedTitle } from './clocks';
   import { onMount } from 'svelte';
   import { GPUService, PerfService } from '../bindings/github.com/packstring/packstring';
   import type { PerfModel, PerfView, PerfWindow } from '../bindings/github.com/packstring/packstring/models';
@@ -175,9 +175,9 @@
           {#if sample && (sample.tempAvailable || sample.powerAvailable || sample.clocksAvailable || sample.utilAvailable)}
             <div class="telemetry" aria-label="{gpu.name} live telemetry">
               <span><small>GPU</small>{current(sample.utilPct, sample.utilAvailable, '%')}</span>
-              <span><small>Temp</small>{current(sample.tempC, sample.tempAvailable, '°C')}{#if sample.hotspotC > 0} · hotspot {sample.hotspotC.toFixed(0)}°C{/if}</span>
+              <span><small>Temp</small><span>{current(sample.tempC, sample.tempAvailable, '°C')}{#if sample.hotspotC > 0}<span class="tag sub" title="Hotspot (junction) temperature: the hottest point on the GPU chip">hotspot {sample.hotspotC.toFixed(0)}°C</span>{/if}</span></span>
               <span><small>Power</small>{current(sample.powerW, sample.powerAvailable, ' W')}</span>
-              <span title={sample.clocksAvailable && (isGated(sample.gpuClockMHz) || isGated(sample.memoryClockMHz)) ? gatedTitle : undefined}><small>Clocks</small>{sample.clocksAvailable ? clockText(sample.gpuClockMHz, sample.memoryClockMHz) : '–'}</span>
+              <span><small>Clocks</small><span>{#if sample.clocksAvailable}{clockText(sample.gpuClockMHz, sample.memoryClockMHz)}{#if gatedLabel(sample.gpuClockMHz, sample.memoryClockMHz)}<span class="tag sub" title={gatedTitle}>{gatedLabel(sample.gpuClockMHz, sample.memoryClockMHz)}</span>{/if}{:else}–{/if}</span></span>
             </div>
             {#if sample.throttling}<p class="warn small throttle">Possible thermal throttling: clocks are down while the GPU is hot and busy.</p>{/if}
             <div class="telemetry-charts">
@@ -210,6 +210,7 @@
   .model-card { display: grid; gap: 14px; }
   .title { align-items: flex-start; }
   .tag { color: var(--accent); border: 1px solid currentColor; border-radius: 999px; padding: 2px 8px; font-size: 11px; white-space: nowrap; }
+  .tag.sub { color: var(--muted); margin-left: 6px; font-size: 10px; padding: 1px 6px; text-transform: uppercase; vertical-align: 1px; }
   .last { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; }
   .last strong { width: 100%; }
   .now { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 7px; font-variant-numeric: tabular-nums; }
@@ -229,7 +230,7 @@
   .gpus { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin-top: 12px; }
   .gpu { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 8px; }
   .telemetry { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; font-variant-numeric: tabular-nums; }
-  .telemetry span { display: grid; gap: 1px; }
+  .telemetry > span { display: grid; gap: 1px; }
   .telemetry small { color: var(--muted); font-size: 10px; }
   .telemetry-charts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
   .chart { min-width: 0; border: 1px solid var(--border); border-radius: 7px; padding: 5px; }

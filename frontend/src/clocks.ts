@@ -8,15 +8,19 @@ export function isGated(mhz: number): boolean {
   return typeof mhz === 'number' && mhz >= 0 && mhz < gatedBelowMHz;
 }
 
-// "2750 / 2487 MHz", "13 / 10 MHz · gated", "2750 / 14 MHz · memory gated".
+// "2750 / 2487 MHz"
 export function clockText(gpuMHz: number, memoryMHz: number): string {
-  const text = `${gpuMHz} / ${memoryMHz} MHz`;
+  return `${gpuMHz} / ${memoryMHz} MHz`;
+}
+
+// The tag shown next to the clocks: "gated", "core gated", "memory gated" or "".
+export function gatedLabel(gpuMHz: number, memoryMHz: number): string {
   const core = isGated(gpuMHz);
   const memory = isGated(memoryMHz);
-  if (core && memory) return `${text} · gated`;
-  if (core) return `${text} · core gated`;
-  if (memory) return `${text} · memory gated`;
-  return text;
+  if (core && memory) return 'gated';
+  if (core) return 'core gated';
+  if (memory) return 'memory gated';
+  return '';
 }
 
 export const gatedTitle = `Gated: under ${gatedBelowMHz} MHz, the GPU has switched the clock (almost) off while idle.`;

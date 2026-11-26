@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { clockText, gatedTitle, isGated } from './clocks';
+  import { clockText, gatedLabel, gatedTitle } from './clocks';
   import { onMount } from 'svelte';
   import { GPUService, LanesService, ModelsService, ProfilesService } from '../bindings/github.com/packstring/packstring';
   import type { LanesView } from '../bindings/github.com/packstring/packstring/models';
@@ -711,9 +711,9 @@
             {#if s && (s.tempAvailable || s.powerAvailable || s.clocksAvailable || s.utilAvailable)}
               <div class="telemetry" aria-label="{l.gpu.name} live telemetry">
                 <div><small>Load</small><span>{s.utilAvailable ? `${s.utilPct}%` : '–'}</span></div>
-                <div title={s.hotspotC > 0 ? `Hotspot ${s.hotspotC}°C` : undefined}><small>Temp</small><span>{s.tempAvailable ? `${s.tempC}°C` : '–'}{#if s.hotspotC > 0}<em> · hotspot {s.hotspotC}°</em>{/if}</span></div>
+                <div title={s.hotspotC > 0 ? `Hotspot ${s.hotspotC}°C` : undefined}><small>Temp</small><span>{s.tempAvailable ? `${s.tempC}°C` : '–'}{#if s.hotspotC > 0}<span class="tag sub">hotspot {s.hotspotC}°</span>{/if}</span></div>
                 <div><small>Power</small><span>{s.powerAvailable ? `${s.powerW.toFixed(0)} W` : '–'}</span></div>
-                <div title={s.clocksAvailable && (isGated(s.gpuClockMHz) || isGated(s.memoryClockMHz)) ? `GPU core / memory clock. ${gatedTitle}` : 'GPU core / memory clock'}><small>Clocks</small><span>{s.clocksAvailable ? clockText(s.gpuClockMHz, s.memoryClockMHz) : '–'}</span></div>
+                <div title="GPU core / memory clock"><small>Clocks</small><span>{#if s.clocksAvailable}{clockText(s.gpuClockMHz, s.memoryClockMHz)}{#if gatedLabel(s.gpuClockMHz, s.memoryClockMHz)}<span class="tag sub" title={gatedTitle}>{gatedLabel(s.gpuClockMHz, s.memoryClockMHz)}</span>{/if}{:else}–{/if}</span></div>
               </div>
               {#if s.throttling}<p class="warn small throttle">Possible thermal throttling: clocks are down while hot and busy.</p>{/if}
             {/if}
@@ -812,7 +812,6 @@
   .telemetry > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
   .telemetry small { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; }
   .telemetry span { white-space: nowrap; }
-  .telemetry em { color: var(--muted); font-style: normal; font-size: 11px; }
   .throttle { margin: 0; }
   .capacity-warning { overflow-wrap: anywhere; }
   .empty { padding: 12px 0; text-align: center; }
@@ -825,6 +824,7 @@
   .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; text-transform: uppercase; white-space: nowrap; }
   .tag.amd { color: var(--amd); }
   .tag.nvidia { color: var(--nvidia); }
+  .tag.sub { color: var(--muted); margin-left: 6px; font-size: 10px; padding: 1px 6px; vertical-align: 1px; }
   .bar { height: 8px; border-radius: 4px; background: var(--code-bg); overflow: hidden; }
   .fill { height: 100%; background: var(--accent); transition: width 0.4s; }
 
