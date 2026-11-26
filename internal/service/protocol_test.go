@@ -35,6 +35,21 @@ func TestResponseOmitsRestoreFieldsWhenIdle(t *testing.T) {
 	}
 }
 
+func TestGatewayMessageRoundTrip(t *testing.T) {
+	in := Request{Version: ProtocolVersion, ID: "8", Action: ActionGateway, Gateway: &GatewayConfig{Enabled: true, Listen: "192.168.1.2:8081"}}
+	b, err := EncodeMessage(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out Request
+	if err := DecodeMessage(bytes.TrimSuffix(b, []byte{'\n'}), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Action != ActionGateway || out.Gateway == nil || !out.Gateway.Enabled || out.Gateway.Listen != in.Gateway.Listen {
+		t.Fatalf("gateway round trip mismatch: %#v", out)
+	}
+}
+
 func TestReadWriteMessage(t *testing.T) {
 	var b bytes.Buffer
 	if err := WriteMessage(&b, Response{Version: ProtocolVersion, ID: "1", OK: true}); err != nil {
@@ -78,6 +93,48 @@ func TestClientCopiesRestoreStatus(t *testing.T) {
 	status, err := c.Status(context.Background())
 	if err != nil || status.RestoreState != "restored" || status.RestoreMessage != "Restored 2 models" || status.RestoreCount != 2 {
 		t.Fatalf("status = %#v, err = %v", status, err)
+	}
+}
+
+func TestClientLinesSinceUsesSequenceAndReturnsLines(t *testing.T) {
+	var got Request
+	c := NewClient(TransportFunc(func(_ context.Context, req Request) (Response, error) {
+		got = req
+		return Response{Version: ProtocolVersion, ID: req.ID, OK: true,
+			Lines: []LogLine{{Seq: 8, Source: "proxy", Text: "line"}}, NextSeq: 8}, nil
+	}))
+	lines, next, err := c.LinesSince(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != ActionLinesSince || got.Lines != 7 || len(lines) != 1 || next != 8 {
+		t.Fatalf("request/response = %+v, %+v, %d", got, lines, next)
+	}
+}
+
+func TestClientListDevices(t *testing.T) {
+	c := NewClient(TransportFunc(func(_ context.Context, req Request) (Response, error) {
+		if req.Action != ActionListDevices || req.Binary != `C:\builds\llama-server.exe` || len(req.Env) != 1 || req.Env[0] != "PATH=C:\\hip" {
+			t.Fatalf("unexpected request: %+v", req)
+		}
+		return Response{Version: ProtocolVersion, ID: req.ID, OK: true, DeviceOutput: "raw listing"}, nil
+	}))
+	out, err := c.ListDevices(context.Background(), `C:\builds\llama-server.exe`, []string{"PATH=C:\\hip"})
+	if err != nil || out != "raw listing" {
+		t.Fatalf("listing = %q, %v", out, err)
+	}
+}
+
+func TestValidateDeviceRequest(t *testing.T) {
+	for _, path := range []string{`C:\builds\llama-server.exe`, `c:/builds/LLAMA-SERVER.EXE`} {
+		if err := validateDeviceRequest(path); err != nil {
+			t.Errorf("valid path %q rejected: %v", path, err)
+		}
+	}
+	for _, path := range []string{`llama-server.exe`, `C:\builds\other.exe`, `C:\builds\llama-server`} {
+		if err := validateDeviceRequest(path); err == nil {
+			t.Errorf("invalid path %q accepted", path)
+		}
 	}
 }
 

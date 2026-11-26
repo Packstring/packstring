@@ -58,7 +58,7 @@ func (m *ModelsService) switchModel(id string) (configstore.Doc, configstore.Mod
 	// --list-devices can hang on a driver problem; don't let it block the UI.
 	listCtx, cancelList := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelList()
-	ds, err := m.lanes.devs.List(listCtx, c.Binary, library.ExpandEnv(s.Env))
+	ds, err := m.lanes.listDevices(listCtx, c.Binary, library.ExpandEnv(s.Env))
 	if err != nil {
 		return configstore.Doc{}, configstore.ModelSummary{}, lanes.Cmd{}, nil, -1, "", nil, fmt.Errorf("couldn't map %s's device: %v", id, err)
 	}
@@ -102,6 +102,9 @@ func (m *ModelsService) PreviewSwitchBuild(id, buildPath string) (ConfigPreview,
 	}
 	i := slices.IndexFunc(options, func(b BackendView) bool { return strings.EqualFold(filepath.Clean(b.Path), filepath.Clean(buildPath)) })
 	if i < 0 {
+		if target, ok := m.backend(buildPath); ok && target.Error != "" {
+			return ConfigPreview{}, fmt.Errorf("%s", target.Error)
+		}
 		return ConfigPreview{}, fmt.Errorf("that build is not compatible with %s", id)
 	}
 	target := options[i]
@@ -247,6 +250,16 @@ func deviceOn(ms []devices.Mapped, gpuIndex int, preferBackend string) string {
 	return name
 }
 
+func deviceNamesFor(ms []devices.Mapped, gpuIndexes []int, backend string) []string {
+	out := make([]string, 0, len(gpuIndexes))
+	for _, index := range gpuIndexes {
+		if name := deviceOn(ms, index, backend); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // isLMStudioVendorPath matches the PATH entry Packstring adds for LM
 // Studio's CUDA builds, which must go when the model changes build.
 func isLMStudioVendorPath(e string) bool {
@@ -321,22 +334,29 @@ func (m *ModelsService) PreviewSplit(id string, gpuIndexes, split []int, buildPa
 			break
 		}
 	}
-	if build == nil || !build.Checked || build.Error != "" {
+	if build != nil && build.Error != "" {
+		return ConfigPreview{}, fmt.Errorf("%s", build.Error)
+	}
+	if build == nil || !build.Checked {
 		return ConfigPreview{}, fmt.Errorf("the selected build is unavailable")
 	}
 	if !strings.EqualFold(build.Framework, "Vulkan") {
 		return ConfigPreview{}, fmt.Errorf("split models need a Vulkan build")
 	}
-	var devices []string
-	for _, g := range selected {
-		name := deviceOn(build.Devices, g.Index, "Vulkan")
-		if name == "" {
-			return ConfigPreview{}, fmt.Errorf("%s cannot use %s", build.Label, g.Name)
+	indexes := make([]int, len(selected))
+	for i, g := range selected {
+		indexes[i] = g.Index
+	}
+	deviceNames := deviceNamesFor(build.Devices, indexes, "Vulkan")
+	if len(deviceNames) != len(selected) {
+		for _, g := range selected {
+			if deviceOn(build.Devices, g.Index, "Vulkan") == "" {
+				return ConfigPreview{}, fmt.Errorf("%s cannot use %s", build.Label, g.Name)
+			}
 		}
-		devices = append(devices, name)
 	}
 
-	newCmd, err := lanes.Retarget(s.Cmd, strings.Join(devices, ","), build.Path)
+	newCmd, err := lanes.Retarget(s.Cmd, strings.Join(deviceNames, ","), build.Path)
 	if err != nil {
 		return ConfigPreview{}, err
 	}
@@ -399,7 +419,7 @@ func (m *ModelsService) PreviewSplit(id string, gpuIndexes, split []int, buildPa
 	if text, err = configstore.ReplaceEntry(text, []string{"models", id, "capacities"}, caps); err != nil {
 		return ConfigPreview{}, fmt.Errorf("couldn't update capacities: %w", err)
 	}
-	notes = append(notes, fmt.Sprintf("split across %s as %d/%d", strings.Join(devices, "/"), split[0], split[1]))
+	notes = append(notes, fmt.Sprintf("split across %s as %d/%d", strings.Join(deviceNames, "/"), split[0], split[1]))
 	if !strings.EqualFold(filepath.Clean(c.Binary), filepath.Clean(build.Path)) {
 		notes = append(notes, "switched to "+build.Label)
 	}
@@ -472,8 +492,10 @@ func (m *ModelsService) previewMove(id string, gpuIndex int, requestedBuild stri
 	}
 	dev, newBin := "", ""
 	var newEnv []string
-	if ds, err := m.lanes.devs.List(context.Background(), c.Binary, library.ExpandEnv(s.Env)); err == nil {
+	if ds, err := m.lanes.listDevices(context.Background(), c.Binary, library.ExpandEnv(s.Env)); err == nil {
 		dev = deviceOn(devices.Match(all, ds), target.Index, curBackend)
+	} else if m.lanes.serviceMode() {
+		return fail("%v", err)
 	}
 	// Switch build when the current one can't use the target GPU, or when a
 	// build of the target's preferred kind is installed (CUDA for NVIDIA,
@@ -486,6 +508,9 @@ func (m *ModelsService) previewMove(id string, gpuIndex int, requestedBuild stri
 		want := filepath.Clean(requestedBuild)
 		for i := range views {
 			if strings.EqualFold(filepath.Clean(views[i].Path), want) {
+				if views[i].Error != "" {
+					return fail("%v", views[i].Error)
+				}
 				if views[i].Checked && views[i].Error == "" && slices.Contains(views[i].GPUs, target.Index) {
 					pick = &views[i]
 				}
@@ -497,6 +522,13 @@ func (m *ModelsService) previewMove(id string, gpuIndex int, requestedBuild stri
 		}
 	} else {
 		pick, buildReason = m.selectBuildForGPUs(views, c.Model, []gpu.GPU{target}, benchPresetForSelection(), cpuMoEFromArgs(c.Args))
+		if pick == nil && m.lanes.serviceMode() {
+			for _, view := range views {
+				if strings.Contains(view.Error, "device names couldn't be confirmed from the service") {
+					return fail("%v", view.Error)
+				}
+			}
+		}
 	}
 	switchBuild := requestedBuild != "" || dev == ""
 	if pick != nil && dev != "" && pick.Framework != strings.TrimRight(dev, "0123456789") &&

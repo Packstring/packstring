@@ -256,7 +256,7 @@
         </label>
       </div>
       <div><button disabled={lanBusy} onclick={saveSharing}>Save sharing</button> <span class="muted small">Restarts only the network gateway; loaded models stay loaded.</span></div>
-      {#if lanStatus?.running}<p class="small ok">Sharing is on.</p>{/if}
+      {#if lanStatus?.running}<p class="small ok">{serviceInstalled ? 'Sharing is on through the Windows service.' : 'Sharing is on.'}</p>{/if}
 
       <div class="lan-warning"><strong>Home or office network only.</strong> Never expose this port to the internet or use port forwarding.</div>
 

@@ -59,6 +59,7 @@ type ModelsService struct {
 	mu             sync.Mutex
 	info           map[string]infoEntry // path -> cached GGUF info + default estimate
 	builds         map[string]*BackendView
+	deviceSource   string // "gui" or "service"; mapped build results are source-specific
 	benchStore     *bench.Store
 	checked        bool   // background --list-devices run started
 	gpuFingerprint string // includes the current adapter indexes
@@ -671,7 +672,9 @@ func (m *ModelsService) Backends() []BackendView {
 
 	m.mu.Lock()
 	gpuChanged := m.gpuFingerprint != "" && m.gpuFingerprint != fingerprint
-	if gpuChanged {
+	source := m.lanes.deviceSource()
+	sourceChanged := m.deviceSource != "" && m.deviceSource != source
+	if gpuChanged || sourceChanged {
 		// A DXGI reorder invalidates every cached build-to-GPU index mapping.
 		for _, bv := range m.builds {
 			bv.Checked = false
@@ -680,6 +683,7 @@ func (m *ModelsService) Backends() []BackendView {
 			bv.GPUs = nil
 		}
 	}
+	m.deviceSource = source
 	m.gpuFingerprint = fingerprint
 	var todo []*BackendView
 	out := make([]BackendView, 0, len(found))
@@ -695,7 +699,7 @@ func (m *ModelsService) Backends() []BackendView {
 		if ok && bv.Checked && strings.Join(bv.Env, "\x00") != strings.Join(b.Env, "\x00") {
 			ok = false
 		}
-		if !ok || (gpuChanged && !bv.Checked) {
+		if !ok || ((gpuChanged || sourceChanged) && !bv.Checked) {
 			if !ok {
 				bv = &BackendView{Backend: b, SizeBytes: size, BenchPath: benchPath(b.Path)}
 				m.builds[b.Path] = bv
@@ -707,7 +711,7 @@ func (m *ModelsService) Backends() []BackendView {
 	}
 	m.mu.Unlock()
 	if len(todo) > 0 {
-		go m.check(todo)
+		go m.check(todo, source)
 	}
 	return out
 }
@@ -722,7 +726,7 @@ func gpuFingerprint(gpus []gpu.GPU) string {
 	return b.String()
 }
 
-func (m *ModelsService) check(todo []*BackendView) {
+func (m *ModelsService) check(todo []*BackendView, source string) {
 	gpus := m.lanes.gpuInfo()
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
@@ -733,10 +737,13 @@ func (m *ModelsService) check(todo []*BackendView) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			env := library.ExpandEnv(bv.Env)
-			ds, err := m.lanes.devs.Refresh(context.Background(), bv.Path, env)
+			ds, err := m.lanes.refreshDevices(context.Background(), bv.Path, env)
 			cat, flagErr := m.lanes.flags.List(context.Background(), bv.Path, env)
 			m.mu.Lock()
 			defer m.mu.Unlock()
+			if m.deviceSource != source {
+				return
+			}
 			bv.FlagsChecked = true
 			bv.Flags, bv.FlagCount = cat, len(cat)
 			if flagErr != nil {
@@ -781,6 +788,16 @@ func (m *ModelsService) check(todo []*BackendView) {
 }
 
 func (m *ModelsService) backend(path string) (BackendView, bool) {
+	// An explicit backend in the placement form can be read before the Models
+	// tab polls again. Refresh the source marker so service and GUI mappings
+	// cannot cross that boundary.
+	source := m.lanes.deviceSource()
+	m.mu.Lock()
+	stale := m.deviceSource != source
+	m.mu.Unlock()
+	if stale {
+		m.Backends()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	bv, ok := m.builds[path]
@@ -924,6 +941,14 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 		}
 		var selected *BackendView
 		selected, p.BuildReason = m.selectBuildForGPUs(views, r.Model, selectedGPUs(all, r.GPUs), benchPresetForSelection(), cpuMoE)
+		if selected == nil && m.lanes.serviceMode() {
+			for _, view := range views {
+				if strings.Contains(view.Error, "device names couldn't be confirmed from the service") {
+					issue("error", view.Error)
+					return p
+				}
+			}
+		}
 		if selected != nil {
 			bv, ok = *selected, true
 			r.Backend = selected.Path

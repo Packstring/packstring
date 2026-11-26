@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"sync/atomic"
+	"time"
 
+	"github.com/packstring/packstring/internal/langateway"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -31,6 +33,9 @@ const (
 	ActionLogs        Action = "logs"
 	ActionReload      Action = "reload"
 	ActionSyncRunning Action = "sync-running"
+	ActionLinesSince  Action = "lines-since"
+	ActionListDevices Action = "list-devices"
+	ActionGateway     Action = "gateway"
 )
 
 // Config is the service-owned launch configuration. These are resolved paths,
@@ -45,11 +50,37 @@ type Config struct {
 
 // Request is a single newline-delimited JSON message.
 type Request struct {
-	Version int     `json:"version"`
-	ID      string  `json:"id"`
-	Action  Action  `json:"action"`
-	Lines   int     `json:"lines,omitempty"`
-	Config  *Config `json:"config,omitempty"`
+	Version int            `json:"version"`
+	ID      string         `json:"id"`
+	Action  Action         `json:"action"`
+	Lines   int            `json:"lines,omitempty"`
+	Config  *Config        `json:"config,omitempty"`
+	Binary  string         `json:"binary,omitempty"`
+	Env     []string       `json:"env,omitempty"`
+	Gateway *GatewayConfig `json:"gateway,omitempty"`
+}
+
+// GatewayConfig contains only the service-safe LAN gateway settings. Key
+// plaintext never crosses the pipe.
+type GatewayConfig struct {
+	Enabled   bool                 `json:"enabled"`
+	Listen    string               `json:"listen"`
+	KeyHashes []langateway.KeyHash `json:"keyHashes,omitempty"`
+}
+
+// GatewayHit is label-only request history used by the GUI to keep activity
+// history useful while the service owns the listener.
+type GatewayHit struct {
+	ClientIP string    `json:"clientIp"`
+	Label    string    `json:"label"`
+	At       time.Time `json:"at"`
+}
+
+type GatewayStatus struct {
+	Running bool         `json:"running"`
+	URL     string       `json:"url,omitempty"`
+	Error   string       `json:"error,omitempty"`
+	Hits    []GatewayHit `json:"hits,omitempty"`
 }
 
 // Response is the matching reply. Only fields needed by the action are set.
@@ -60,9 +91,23 @@ type Response struct {
 	Error          string             `json:"error,omitempty"`
 	Status         *supervisor.Status `json:"status,omitempty"`
 	Logs           []string           `json:"logs,omitempty"`
+	DeviceOutput   string             `json:"deviceOutput,omitempty"`
+	Lines          []LogLine          `json:"lines,omitempty"`
+	NextSeq        int64              `json:"nextSeq,omitempty"`
+	Gateway        *GatewayStatus     `json:"gateway,omitempty"`
 	RestoreState   string             `json:"restoreState,omitempty"`
 	RestoreMessage string             `json:"restoreMessage,omitempty"`
 	RestoreCount   int                `json:"restoreCount,omitempty"`
+}
+
+// LogLine is a durable llama-swap or service event with its service sequence.
+// The GUI uses the original time when it imports the line into its own store.
+type LogLine struct {
+	Seq    int64     `json:"seq"`
+	Time   time.Time `json:"time"`
+	Source string    `json:"source"`
+	Level  string    `json:"level,omitempty"`
+	Text   string    `json:"text"`
 }
 
 // ErrUnavailable means the installed service process did not accept a pipe
@@ -146,6 +191,13 @@ func (c *Client) call(ctx context.Context, action Action, lines int, cfg *Config
 		return Response{}, ErrUnavailable
 	}
 	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: action, Lines: lines, Config: cfg}
+	return c.callRequest(ctx, req)
+}
+
+func (c *Client) callRequest(ctx context.Context, req Request) (Response, error) {
+	if c == nil || c.transport == nil {
+		return Response{}, ErrUnavailable
+	}
 	resp, err := c.transport.Call(ctx, req)
 	if err != nil {
 		return Response{}, err
@@ -196,6 +248,19 @@ func (c *Client) Logs(ctx context.Context, n int) ([]string, error) {
 	return r.Logs, nil
 }
 
+// LinesSince returns durable service lines after seq. Request.Lines carries
+// the sequence for compatibility with the existing request shape.
+func (c *Client) LinesSince(ctx context.Context, seq int64) ([]LogLine, int64, error) {
+	if seq < 0 || uint64(seq) > uint64(^uint(0)>>1) {
+		return nil, seq, errors.New("service log sequence is out of range")
+	}
+	r, err := c.call(ctx, ActionLinesSince, int(seq), nil)
+	if err != nil {
+		return nil, seq, err
+	}
+	return r.Lines, r.NextSeq, nil
+}
+
 func (c *Client) Reload(ctx context.Context, cfg Config) error {
 	_, err := c.call(ctx, ActionReload, 0, &cfg)
 	return err
@@ -206,4 +271,58 @@ func (c *Client) Reload(ctx context.Context, cfg Config) error {
 func (c *Client) SyncRunning(ctx context.Context) error {
 	_, err := c.call(ctx, ActionSyncRunning, 0, nil)
 	return err
+}
+
+// ApplyGateway sends gateway settings and returns the service's real listener
+// status. A nil config only asks for the current status.
+func (c *Client) ApplyGateway(ctx context.Context, cfg *GatewayConfig) (GatewayStatus, error) {
+	var r Response
+	var err error
+	if cfg == nil {
+		r, err = c.call(ctx, ActionGateway, 0, nil)
+	} else {
+		if c == nil || c.transport == nil {
+			return GatewayStatus{}, ErrUnavailable
+		}
+		req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionGateway, Gateway: cfg}
+		resp, callErr := c.transport.Call(ctx, req)
+		if callErr != nil {
+			return GatewayStatus{}, callErr
+		}
+		if resp.Version != ProtocolVersion || resp.ID != req.ID {
+			return GatewayStatus{}, errors.New("invalid service response")
+		}
+		if !resp.OK {
+			if resp.Error == "" {
+				resp.Error = "service command failed"
+			}
+			return GatewayStatus{}, errors.New(resp.Error)
+		}
+		r = resp
+	}
+	if err != nil {
+		return GatewayStatus{}, err
+	}
+	if r.Gateway == nil {
+		return GatewayStatus{}, errors.New("service response has no gateway status")
+	}
+	return *r.Gateway, nil
+}
+
+func (c *Client) GatewayStatus(ctx context.Context) (GatewayStatus, error) {
+	return c.ApplyGateway(ctx, nil)
+}
+
+// ListDevices asks the service for the raw llama-server device listing. The
+// caller parses it so GUI and service probes share the same parser.
+func (c *Client) ListDevices(ctx context.Context, binary string, env []string) (string, error) {
+	if c == nil || c.transport == nil {
+		return "", ErrUnavailable
+	}
+	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionListDevices, Binary: binary, Env: env}
+	r, err := c.callRequest(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	return r.DeviceOutput, nil
 }

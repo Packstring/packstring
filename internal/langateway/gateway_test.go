@@ -198,3 +198,21 @@ func TestKeyLabelIsSafeForwardedMetadata(t *testing.T) {
 		t.Fatalf("safe label length = %d, want 128", len(got))
 	}
 }
+
+func TestHashedKeyVerification(t *testing.T) {
+	hash, err := HashKey("ps-secret", " laptop\nname ", "cret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash.ID = "key-1"
+	if ok, label := VerifyKey("ps-wrong", []KeyHash{hash}); ok || label != "" {
+		t.Fatalf("wrong key accepted: %v, %q", ok, label)
+	}
+	if ok, label := VerifyKey("ps-secret", []KeyHash{hash}); !ok || label != "laptopname" {
+		t.Fatalf("hashed key = %v, %q", ok, label)
+	}
+	ok, label := authorizedKey("Bearer ps-secret", nil, nil, []KeyHash{hash})
+	if !ok || label != "laptopname" {
+		t.Fatalf("gateway authorization = %v, %q", ok, label)
+	}
+}

@@ -47,7 +47,7 @@ func (s *LanesService) stableCalibrationKey(m configstore.ModelSummary, global m
 		return key, false
 	}
 	gpus := s.gpuInfo()
-	ds, err := s.devs.List(context.Background(), key.Build, library.ExpandEnv(m.Env))
+	ds, err := s.listDevices(context.Background(), key.Build, library.ExpandEnv(m.Env))
 	if err != nil {
 		return key, true
 	}
@@ -255,7 +255,7 @@ func (s *LanesService) calibrateWhenReady(id string, readyAt time.Time) {
 		return
 	}
 	gpus := s.gpuInfo()
-	ds, err := s.devs.List(context.Background(), key.Build, library.ExpandEnv(target.Env))
+	ds, err := s.listDevices(context.Background(), key.Build, library.ExpandEnv(target.Env))
 	if err != nil {
 		s.calibrationSkip(id, "device mapping unavailable: "+err.Error())
 		return
