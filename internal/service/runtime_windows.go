@@ -4,11 +4,18 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -19,13 +26,34 @@ type runtime struct {
 	sup    *supervisor.Supervisor
 	pipe   *pipeServer
 	closed bool
+
+	restoreMu          sync.Mutex
+	remembered         []string
+	restore            RestoreState
+	crashes            []time.Time
+	restoring          bool
+	preserveRemembered bool
+	restoreGeneration  uint64
+	pollCancel         context.CancelFunc
+	pollWG             sync.WaitGroup
+	restoreRun         sync.Mutex
+	restoreCancel      context.CancelFunc
+	persistMu          sync.Mutex
+	rememberedVersion  uint64
 }
 
 func newRuntime(cfg Config) (*runtime, error) {
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
 	}
-	r := &runtime{cfg: cfg}
+	r := &runtime{cfg: cfg, restore: RestoreState{State: RestoreIdle}}
+	if path, err := rememberedModelsPath(); err == nil {
+		if saved, loadErr := LoadRememberedModels(path); loadErr != nil {
+			r.restore = RestoreState{State: RestoreFailed, Message: loadErr.Error()}
+		} else {
+			r.remembered = saved
+		}
+	}
 	r.sup = r.makeSupervisor(cfg)
 	r.pipe = newPipeServer(cfg.UserSID, r.handle)
 	return r, nil
@@ -35,6 +63,8 @@ func (r *runtime) makeSupervisor(cfg Config) *supervisor.Supervisor {
 	s := supervisor.New(supervisor.Options{Binary: cfg.Binary, Config: cfg.Config, Listen: cfg.Listen, WatchConfig: true})
 	s.OnChange(func(st supervisor.Status) {
 		if st.State == supervisor.Crashed {
+			r.noteCrash()
+			r.beginRestore()
 			go r.restartAfterCrash(s)
 		}
 	})
@@ -42,6 +72,25 @@ func (r *runtime) makeSupervisor(cfg Config) *supervisor.Supervisor {
 }
 
 func (r *runtime) Start(ctx context.Context) error {
+	if err := r.startSupervisor(ctx); err != nil {
+		return err
+	}
+	r.startPolling(ctx)
+	return nil
+}
+
+// startInitial is separate from a user-requested Start: only the service
+// process's first start is a cold start and may restore persisted models.
+func (r *runtime) startInitial(ctx context.Context) error {
+	if err := r.startSupervisor(ctx); err != nil {
+		return err
+	}
+	r.restoreModels(ctx, true, false)
+	r.startPolling(ctx)
+	return nil
+}
+
+func (r *runtime) startSupervisor(ctx context.Context) error {
 	r.op.Lock()
 	defer r.op.Unlock()
 	r.mu.Lock()
@@ -65,7 +114,17 @@ func (r *runtime) Close() {
 	r.closed = true
 	s, p := r.sup, r.pipe
 	r.mu.Unlock()
+	r.restoreMu.Lock()
+	pollCancel := r.pollCancel
+	r.pollCancel = nil
+	r.restoreGeneration++
+	r.restoreMu.Unlock()
 	p.Close()
+	if pollCancel != nil {
+		pollCancel()
+		r.pollWG.Wait()
+	}
+	r.cancelRestore()
 	_ = s.Stop(context.Background())
 }
 
@@ -74,14 +133,26 @@ func (r *runtime) restartAfterCrash(s *supervisor.Supervisor) {
 	defer timer.Stop()
 	<-timer.C
 	r.op.Lock()
-	defer r.op.Unlock()
 	r.mu.Lock()
 	if r.closed || r.sup != s {
 		r.mu.Unlock()
+		r.op.Unlock()
 		return
 	}
 	r.mu.Unlock()
-	_ = s.Start(context.Background())
+	if err := s.Start(context.Background()); err != nil {
+		r.op.Unlock()
+		r.setRestore(RestoreState{State: RestoreFailed, Message: "llama-swap restart failed: " + err.Error()})
+		return
+	}
+	r.op.Unlock()
+	r.restoreModels(context.Background(), false, true)
+	r.mu.Lock()
+	stillRunning := !r.closed && r.sup == s && s.Status().State == supervisor.Running
+	r.mu.Unlock()
+	if stillRunning {
+		r.startPolling(context.Background())
+	}
 }
 
 func (r *runtime) handle(req Request) Response {
@@ -100,6 +171,7 @@ func (r *runtime) handle(req Request) Response {
 		st := r.sup.Status()
 		r.mu.Unlock()
 		resp.Status = &st
+		r.addRestoreResponse(&resp)
 	case ActionLogs:
 		r.mu.Lock()
 		resp.Logs = r.sup.Logs(req.Lines)
@@ -110,6 +182,8 @@ func (r *runtime) handle(req Request) Response {
 		} else {
 			err = r.reload(ctx, *req.Config)
 		}
+	case ActionSyncRunning:
+		err = r.syncRunning(ctx)
 	default:
 		err = fmt.Errorf("unknown service action %q", req.Action)
 	}
@@ -123,19 +197,28 @@ func (r *runtime) handle(req Request) Response {
 func (r *runtime) stop(ctx context.Context) error {
 	r.op.Lock()
 	defer r.op.Unlock()
+	r.cancelRestore()
 	r.mu.Lock()
 	s := r.sup
 	r.mu.Unlock()
-	return s.Stop(ctx)
+	err := s.Stop(ctx)
+	r.clearRemembered()
+	return err
 }
 
 func (r *runtime) restart(ctx context.Context) error {
 	r.op.Lock()
 	defer r.op.Unlock()
+	r.cancelRestore()
 	r.mu.Lock()
 	s := r.sup
 	r.mu.Unlock()
-	return s.Restart(ctx)
+	r.clearRemembered()
+	err := s.Restart(ctx)
+	if err == nil {
+		r.startPolling(ctx)
+	}
+	return err
 }
 
 func (r *runtime) reload(ctx context.Context, cfg Config) error {
@@ -163,12 +246,25 @@ func (r *runtime) reload(ctx context.Context, cfg Config) error {
 	old := r.sup
 	wasRunning := old.Status().State == supervisor.Running || old.Status().State == supervisor.Starting
 	r.mu.Unlock()
+	if wasRunning {
+		// Capture before the config write can make llama-swap reload and empty
+		// /running. The GUI will restore this reviewed set after the reload.
+		r.pollOnce(ctx)
+	}
 	if err := saveConfig(cfg); err != nil {
 		return err
 	}
+	r.cancelRestore()
+	r.restoreMu.Lock()
+	r.preserveRemembered = true
+	r.restoreMu.Unlock()
 	if err := old.Close(ctx); err != nil {
+		r.restoreMu.Lock()
+		r.preserveRemembered = false
+		r.restoreMu.Unlock()
 		return err
 	}
+	r.filterRemembered(cfg.Config)
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -180,7 +276,374 @@ func (r *runtime) reload(ctx context.Context, cfg Config) error {
 	r.cfg, r.sup = cfg, next
 	r.mu.Unlock()
 	if wasRunning {
-		return next.Start(ctx)
+		if err := next.Start(ctx); err != nil {
+			return err
+		}
+		r.startPolling(ctx)
 	}
+	return nil
+}
+
+func (r *runtime) addRestoreResponse(resp *Response) {
+	r.restoreMu.Lock()
+	defer r.restoreMu.Unlock()
+	resp.RestoreState = r.restore.State
+	resp.RestoreMessage = r.restore.Message
+	resp.RestoreCount = r.restore.Count
+}
+
+func (r *runtime) setRestore(st RestoreState) {
+	r.restoreMu.Lock()
+	r.restore = st
+	r.restoreMu.Unlock()
+}
+
+func (r *runtime) beginRestore() {
+	r.restoreMu.Lock()
+	r.restoreGeneration++
+	r.restoring = true
+	r.restore = RestoreState{State: RestoreRestoring, Message: "waiting for llama-swap to become healthy"}
+	r.restoreMu.Unlock()
+}
+
+func (r *runtime) noteCrash() {
+	now := time.Now()
+	r.restoreMu.Lock()
+	cutoff := now.Add(-defaultCrashWindow)
+	kept := r.crashes[:0]
+	for _, at := range r.crashes {
+		if !at.Before(cutoff) {
+			kept = append(kept, at)
+		}
+	}
+	r.crashes = append(kept, now)
+	r.restoreMu.Unlock()
+}
+
+func (r *runtime) startPolling(parent context.Context) {
+	r.restoreMu.Lock()
+	if r.pollCancel != nil {
+		r.restoreMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(parent)
+	r.pollCancel = cancel
+	r.pollWG.Add(1)
+	r.restoreMu.Unlock()
+	go func() {
+		defer r.pollWG.Done()
+		tick := time.NewTicker(3 * time.Second)
+		defer tick.Stop()
+		r.pollOnce(ctx)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				r.pollOnce(ctx)
+			}
+		}
+	}()
+}
+
+func (r *runtime) pollOnce(ctx context.Context) {
+	_ = r.syncRunning(ctx)
+}
+
+func (r *runtime) syncRunning(ctx context.Context) error {
+	r.mu.Lock()
+	st := r.sup.Status()
+	r.mu.Unlock()
+	if st.State != supervisor.Running {
+		return errors.New("llama-swap isn't running")
+	}
+	ids, err := r.running(ctx, st.URL)
+	if err != nil {
+		return err
+	}
+	r.observeRunning(ids)
+	return nil
+}
+
+func (r *runtime) running(ctx context.Context, base string) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/running", nil)
+	if err != nil {
+		return nil, err
+	}
+	requestCtx, cancel := context.WithTimeout(req.Context(), 3*time.Second)
+	defer cancel()
+	req = req.WithContext(requestCtx)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("llama-swap /running: %s", resp.Status)
+	}
+	var body struct {
+		Running []struct {
+			Model string `json:"model"`
+			State string `json:"state"`
+		} `json:"running"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(body.Running))
+	for _, model := range body.Running {
+		if model.Model != "" && (model.State == "ready" || model.State == "starting") {
+			ids = append(ids, model.Model)
+		}
+	}
+	return ids, nil
+}
+
+func (r *runtime) observeRunning(ids []string) {
+	r.restoreMu.Lock()
+	if r.restoring || (r.preserveRemembered && len(ids) == 0) {
+		r.restoreMu.Unlock()
+		return
+	}
+	r.preserveRemembered = false
+	old := append([]string(nil), r.remembered...)
+	current := map[string]bool{}
+	for _, id := range ids {
+		current[id] = true
+	}
+	ordered := make([]string, 0, len(ids))
+	for _, id := range old {
+		if current[id] {
+			ordered = append(ordered, id)
+			delete(current, id)
+		}
+	}
+	for _, id := range ids {
+		if current[id] {
+			ordered = append(ordered, id)
+			delete(current, id)
+		}
+	}
+	// The poll runs every few seconds; only touch running.json on a change.
+	if slices.Equal(old, ordered) {
+		r.restoreMu.Unlock()
+		return
+	}
+	r.remembered = ordered
+	r.rememberedVersion++
+	version := r.rememberedVersion
+	r.restoreMu.Unlock()
+	r.persistRemembered(ordered, version)
+}
+
+func (r *runtime) clearRemembered() {
+	r.cancelRestore()
+	r.restoreMu.Lock()
+	r.remembered = nil
+	r.preserveRemembered = false
+	r.restoring = false
+	r.restoreGeneration++
+	r.restore = RestoreState{State: RestoreSkipped, Message: "models were not restored after a planned stop"}
+	r.rememberedVersion++
+	version := r.rememberedVersion
+	r.restoreMu.Unlock()
+	r.persistRemembered(nil, version)
+}
+
+func (r *runtime) filterRemembered(path string) {
+	configured, err := r.configuredModels(path)
+	if err != nil {
+		return
+	}
+	r.restoreMu.Lock()
+	filtered := make([]string, 0, len(r.remembered))
+	for _, id := range r.remembered {
+		if configured[id] {
+			filtered = append(filtered, id)
+		}
+	}
+	r.remembered = filtered
+	r.rememberedVersion++
+	version := r.rememberedVersion
+	r.restoreMu.Unlock()
+	r.persistRemembered(filtered, version)
+}
+
+func (r *runtime) cancelRestore() {
+	r.restoreMu.Lock()
+	cancel := r.restoreCancel
+	r.restoreMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	r.restoreRun.Lock()
+	r.restoreRun.Unlock()
+}
+
+func (r *runtime) persistRemembered(ids []string, version uint64) {
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
+	r.restoreMu.Lock()
+	current := r.rememberedVersion
+	r.restoreMu.Unlock()
+	if version != current {
+		return
+	}
+	path, err := rememberedModelsPath()
+	if err != nil {
+		return
+	}
+	if err := SaveRememberedModels(path, ids); err != nil {
+		r.setRestore(RestoreState{State: RestoreFailed, Message: "couldn't save remembered models: " + err.Error()})
+	}
+}
+
+func (r *runtime) restoreModels(ctx context.Context, cold, unexpected bool) {
+	r.restoreRun.Lock()
+	defer r.restoreRun.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	r.restoreMu.Lock()
+	r.restoreCancel = cancel
+	generation := r.restoreGeneration
+	r.restoreMu.Unlock()
+	defer func() {
+		cancel()
+		r.restoreMu.Lock()
+		r.restoreCancel = nil
+		r.restoreMu.Unlock()
+	}()
+	r.restoreMu.Lock()
+	remembered := append([]string(nil), r.remembered...)
+	crashes := append([]time.Time(nil), r.crashes...)
+	r.restoreMu.Unlock()
+	if !r.restoreCurrent(generation) {
+		return
+	}
+	cfg := r.config()
+	configured, err := r.configuredModels(cfg.Config)
+	if err != nil {
+		r.finishRestore(generation, RestoreState{State: RestoreFailed, Message: "couldn't read config.yaml for restore: " + err.Error()})
+		return
+	}
+	if !r.restoreCurrent(generation) {
+		return
+	}
+	plan := PlanRestore(RestorePlanInput{
+		Remembered: remembered, Configured: configured, RestoreLastModels: cfg.RestoreLastModels,
+		ColdStart: cold, UnexpectedExit: unexpected,
+		CrashTimes: crashes, Now: time.Now(), CrashLimit: defaultCrashLimit, CrashWindow: defaultCrashWindow,
+	})
+	if !plan.Allowed {
+		state := RestoreSkipped
+		if unexpected && CrashLoopBlocked(crashes, time.Now(), defaultCrashLimit, defaultCrashWindow) {
+			state = RestoreBlocked
+		}
+		if !cfg.RestoreLastModels {
+			r.restoreMu.Lock()
+			r.preserveRemembered = true
+			r.restoreMu.Unlock()
+		}
+		r.finishRestore(generation, RestoreState{State: state, Message: plan.Reason})
+		return
+	}
+
+	label := "after llama-swap started"
+	if unexpected {
+		label = "after llama-swap restarted"
+	}
+	r.setRestore(RestoreState{State: RestoreRestoring, Message: "Restoring remembered models " + label})
+	loaded := 0
+	var failures []string
+	for _, id := range plan.IDs {
+		if !r.restoreCurrent(generation) {
+			return
+		}
+		if err := r.loadModel(ctx, id); err != nil {
+			failures = append(failures, id+": "+err.Error())
+			continue
+		}
+		loaded++
+	}
+	message := fmt.Sprintf("Restored %d models %s", loaded, label)
+	if len(plan.Skipped) > 0 {
+		message += fmt.Sprintf("; skipped %d no longer in config.yaml", len(plan.Skipped))
+	}
+	if len(failures) > 0 {
+		message += "; failed: " + failures[0]
+		for _, failure := range failures[1:] {
+			message += ", " + failure
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	state := RestoreRestored
+	if loaded == 0 && len(failures) > 0 {
+		state = RestoreFailed
+	}
+	r.finishRestore(generation, RestoreState{State: state, Message: message, Count: loaded})
+}
+
+func (r *runtime) restoreCurrent(generation uint64) bool {
+	r.restoreMu.Lock()
+	defer r.restoreMu.Unlock()
+	return r.restoreGeneration == generation
+}
+
+func (r *runtime) finishRestore(generation uint64, st RestoreState) {
+	r.restoreMu.Lock()
+	if r.restoreGeneration != generation {
+		r.restoreMu.Unlock()
+		return
+	}
+	r.restoring = false
+	r.preserveRemembered = st.State == RestoreBlocked || st.State == RestoreSkipped
+	r.restore = st
+	r.restoreMu.Unlock()
+}
+
+func (r *runtime) config() Config {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cfg
+}
+
+func (r *runtime) configuredModels(path string) (map[string]bool, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	models, err := configstore.Models(string(b))
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(models))
+	for _, model := range models {
+		out[model.ID] = true
+	}
+	return out, nil
+}
+
+func (r *runtime) loadModel(parent context.Context, id string) error {
+	r.mu.Lock()
+	base := r.sup.Status().URL
+	r.mu.Unlock()
+	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
+	defer cancel()
+	u := base + "/upstream/" + url.PathEscape(id) + "/health"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("llama-swap: %s: %s", resp.Status, string(body))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 	return nil
 }

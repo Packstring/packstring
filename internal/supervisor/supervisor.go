@@ -43,12 +43,15 @@ const DefaultListen = "127.0.0.1:8080"
 
 // Status is a snapshot for the UI and tray.
 type Status struct {
-	State     State     `json:"state"`
-	PID       int       `json:"pid"`
-	URL       string    `json:"url"`
-	Error     string    `json:"error"`
-	ExitCode  int       `json:"exitCode"`
-	StartedAt time.Time `json:"startedAt"`
+	State          State     `json:"state"`
+	PID            int       `json:"pid"`
+	URL            string    `json:"url"`
+	Error          string    `json:"error"`
+	ExitCode       int       `json:"exitCode"`
+	StartedAt      time.Time `json:"startedAt"`
+	RestoreState   string    `json:"restoreState,omitempty"`
+	RestoreMessage string    `json:"restoreMessage,omitempty"`
+	RestoreCount   int       `json:"restoreCount,omitempty"`
 }
 
 // Controller is what the app talks to; service mode will implement it too.

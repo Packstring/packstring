@@ -738,6 +738,9 @@ func (s *LanesService) Unload(id string) error {
 		logEvent(id, logstore.Error, "Unloading %s failed: %v", id, err)
 		return err
 	}
+	if s.sup != nil {
+		s.sup.syncServiceModels()
+	}
 	return nil
 }
 
