@@ -1,0 +1,195 @@
+// Package service contains the small control protocol used by the optional
+// Windows llama-swap service. The wire format is platform independent so it
+// can be tested without a Windows machine.
+package service
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sync/atomic"
+
+	"github.com/packstring/packstring/internal/supervisor"
+)
+
+const (
+	ProtocolVersion = 1
+	maxMessageSize  = 1024 * 1024
+)
+
+// Action is one request the GUI can send to the service.
+type Action string
+
+const (
+	ActionStart   Action = "start"
+	ActionStop    Action = "stop"
+	ActionRestart Action = "restart"
+	ActionStatus  Action = "status"
+	ActionLogs    Action = "logs"
+	ActionReload  Action = "reload"
+)
+
+// Config is the service-owned launch configuration. These are resolved paths,
+// not environment-relative defaults: the service account has its own profile.
+type Config struct {
+	Binary  string `json:"binary"`
+	Config  string `json:"config"`
+	Listen  string `json:"listen"`
+	UserSID string `json:"userSid"`
+}
+
+// Request is a single newline-delimited JSON message.
+type Request struct {
+	Version int     `json:"version"`
+	ID      string  `json:"id"`
+	Action  Action  `json:"action"`
+	Lines   int     `json:"lines,omitempty"`
+	Config  *Config `json:"config,omitempty"`
+}
+
+// Response is the matching reply. Only fields needed by the action are set.
+type Response struct {
+	Version int                `json:"version"`
+	ID      string             `json:"id"`
+	OK      bool               `json:"ok"`
+	Error   string             `json:"error,omitempty"`
+	Status  *supervisor.Status `json:"status,omitempty"`
+	Logs    []string           `json:"logs,omitempty"`
+}
+
+// ErrUnavailable means the installed service process did not accept a pipe
+// connection. It is distinct from a command failure returned by the service.
+var ErrUnavailable = errors.New("service unavailable")
+
+// EncodeMessage encodes one complete wire message.
+func EncodeMessage(v any) ([]byte, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	if len(b)+1 > maxMessageSize {
+		return nil, fmt.Errorf("service message is too large")
+	}
+	return append(b, '\n'), nil
+}
+
+// DecodeMessage decodes one complete wire message.
+func DecodeMessage(b []byte, v any) error {
+	if len(b) == 0 || len(b) > maxMessageSize {
+		return errors.New("invalid service message size")
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("decode service message: %w", err)
+	}
+	return nil
+}
+
+// ReadMessage reads one newline-delimited message from r.
+func ReadMessage(r *bufio.Reader, v any) error {
+	var b []byte
+	for {
+		part, err := r.ReadSlice('\n')
+		b = append(b, part...)
+		if len(b) > maxMessageSize {
+			return errors.New("invalid service message size")
+		}
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return err
+		}
+	}
+	return DecodeMessage(b[:len(b)-1], v)
+}
+
+// WriteMessage writes one complete wire message.
+func WriteMessage(w io.Writer, v any) error {
+	b, err := EncodeMessage(v)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(b)
+	return err
+}
+
+// Transport is implemented by the Windows named-pipe adapter and by tests.
+type Transport interface {
+	Call(context.Context, Request) (Response, error)
+}
+
+// TransportFunc adapts a function to Transport.
+type TransportFunc func(context.Context, Request) (Response, error)
+
+func (f TransportFunc) Call(ctx context.Context, req Request) (Response, error) {
+	return f(ctx, req)
+}
+
+// Client is the pure request/response client used by the GUI.
+type Client struct {
+	transport Transport
+	sequence  atomic.Uint64
+}
+
+func NewClient(t Transport) *Client { return &Client{transport: t} }
+
+func (c *Client) call(ctx context.Context, action Action, lines int, cfg *Config) (Response, error) {
+	if c == nil || c.transport == nil {
+		return Response{}, ErrUnavailable
+	}
+	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: action, Lines: lines, Config: cfg}
+	resp, err := c.transport.Call(ctx, req)
+	if err != nil {
+		return Response{}, err
+	}
+	if resp.Version != ProtocolVersion || resp.ID != req.ID {
+		return Response{}, errors.New("invalid service response")
+	}
+	if !resp.OK {
+		if resp.Error == "" {
+			resp.Error = "service command failed"
+		}
+		return Response{}, errors.New(resp.Error)
+	}
+	return resp, nil
+}
+
+func (c *Client) Status(ctx context.Context) (supervisor.Status, error) {
+	r, err := c.call(ctx, ActionStatus, 0, nil)
+	if err != nil {
+		return supervisor.Status{}, err
+	}
+	if r.Status == nil {
+		return supervisor.Status{}, errors.New("service response has no status")
+	}
+	return *r.Status, nil
+}
+
+func (c *Client) Start(ctx context.Context) error {
+	_, err := c.call(ctx, ActionStart, 0, nil)
+	return err
+}
+func (c *Client) Stop(ctx context.Context) error {
+	_, err := c.call(ctx, ActionStop, 0, nil)
+	return err
+}
+func (c *Client) Restart(ctx context.Context) error {
+	_, err := c.call(ctx, ActionRestart, 0, nil)
+	return err
+}
+
+func (c *Client) Logs(ctx context.Context, n int) ([]string, error) {
+	r, err := c.call(ctx, ActionLogs, n, nil)
+	if err != nil {
+		return nil, err
+	}
+	return r.Logs, nil
+}
+
+func (c *Client) Reload(ctx context.Context, cfg Config) error {
+	_, err := c.call(ctx, ActionReload, 0, &cfg)
+	return err
+}

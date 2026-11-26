@@ -2,7 +2,8 @@
 
 package firewall
 
-func Add(int) error         { return ErrUnsupported }
-func Remove() error         { return ErrUnsupported }
-func SetPort(int) error     { return ErrUnsupported }
-func Exists() (bool, error) { return false, ErrUnsupported }
+func RunElevated(string, []string) error { return ErrUnsupported }
+func Add(int) error                      { return ErrUnsupported }
+func Remove() error                      { return ErrUnsupported }
+func SetPort(int) error                  { return ErrUnsupported }
+func Exists() (bool, error)              { return false, ErrUnsupported }
