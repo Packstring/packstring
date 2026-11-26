@@ -229,9 +229,12 @@ func InstallFromArgs(args []string) error {
 		return fmt.Errorf("let the service read llama-swap, builds and models: %w", err)
 	}
 	c := mgr.Config{
+		// CreateService fills in the type when it is 0, but UpdateConfig
+		// passes it to ChangeServiceConfig as is, and 0 fails with "The
+		// parameter is incorrect", so reinstalling over a service failed.
+		ServiceType:      windows.SERVICE_WIN32_OWN_PROCESS,
 		StartType:        mgr.StartAutomatic,
 		ErrorControl:     mgr.ErrorNormal,
-		BinaryPathName:   exe,
 		DisplayName:      ServiceDisplayName,
 		Description:      "Keeps Packstring's llama-swap available without the GUI.",
 		DelayedAutoStart: true,
@@ -248,6 +251,8 @@ func InstallFromArgs(args []string) error {
 			return err
 		}
 		// An older install (LocalSystem, exe elsewhere): bring it in line.
+		// CreateService builds and quotes the command line itself from exe and
+		// its args; UpdateConfig takes it verbatim, so quote it here.
 		c.BinaryPathName = `"` + exe + `" --service`
 		if err := s.UpdateConfig(c); err != nil {
 			s.Close()
