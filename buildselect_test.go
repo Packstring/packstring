@@ -58,6 +58,15 @@ func TestSelectBuildWithoutRecordsUsesRules(t *testing.T) {
 	}
 }
 
+func TestSelectBuildForIntelPrefersVulkanOverSYCL(t *testing.T) {
+	vulkan := testBuild("vulkan", "Vulkan", 2)
+	sycl := testBuild("sycl", "SYCL", 2)
+	got, reason := selectBuild([]BackendView{sycl, vulkan}, nil, inklingPath, gpu.GPU{Index: 2, Vendor: "intel"}, bench.PresetQuick, 0, true)
+	if got == nil || got.Framework != "Vulkan" || reason != "rule: Vulkan for Intel" {
+		t.Fatalf("selected %+v for %q; want Vulkan for Intel", got, reason)
+	}
+}
+
 func TestSelectBuildUsesPromptAsTieBreakWithinGenerationStddev(t *testing.T) {
 	first := testBuild(`C:\builds\first\llama-server.exe`, "ROCm", 0)
 	second := testBuild(`C:\builds\second\llama-server.exe`, "Vulkan", 0)

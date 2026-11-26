@@ -125,8 +125,11 @@ func VersionOf(exe string) string { return plainBackend(exe, "").Version }
 // the framework from its folder name (llama.cpp release zips are named like
 // llama-b11393-bin-win-vulkan-x64). --list-devices settles it later.
 func plainBackend(path, source string) Backend {
-	parent := filepath.Base(filepath.Dir(path))
-	low := strings.ToLower(filepath.Dir(path))
+	// Build paths arrive from Windows config files even when this package is
+	// exercised on another OS, so classify them with Windows separators too.
+	dir := filepath.Dir(strings.ReplaceAll(path, `\`, "/"))
+	parent := filepath.Base(dir)
+	low := strings.ToLower(dir)
 	fw := ""
 	switch {
 	case strings.Contains(low, "cuda"):
@@ -135,6 +138,8 @@ func plainBackend(path, source string) Backend {
 		fw = "Vulkan"
 	case strings.Contains(low, "hip") || strings.Contains(low, "rocm"):
 		fw = "ROCm"
+	case strings.Contains(low, "sycl"):
+		fw = "SYCL"
 	}
 	ver := ""
 	if m := buildRE.FindStringSubmatch(parent); m != nil {
@@ -172,6 +177,9 @@ func FindBackends(managed, extra, inConfig []string, withLMStudio bool) []Backen
 		if b.Framework == "ROCm" && hipBin != "" {
 			b.Env = []string{"PATH=" + hipBin + ";${env.PATH}"}
 		}
+		// The official SYCL zip bundles Intel's oneAPI runtime DLLs (sycl,
+		// MKL, TBB, Unified Runtime) beside the exe, so unlike ROCm it needs
+		// nothing on PATH; only the Intel graphics driver's Level Zero loader.
 		add(b)
 	}
 	for _, p := range extra {
@@ -211,6 +219,8 @@ func managedLabel(kind string) string {
 		return "CUDA " + strings.TrimPrefix(kind, "cuda-")
 	case strings.HasPrefix(kind, "rocm-"):
 		return "ROCm " + strings.TrimPrefix(kind, "rocm-")
+	case kind == "sycl":
+		return "SYCL (oneAPI)"
 	case kind == "cpu":
 		return "CPU"
 	}

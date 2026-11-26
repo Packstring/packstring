@@ -97,6 +97,20 @@ func TestManagedBackend(t *testing.T) {
 	}
 }
 
+func TestManagedSYCLBackendNeedsNoPath(t *testing.T) {
+	root := t.TempDir()
+	exe := filepath.Join(root, "b12627-sycl", "llama-server.exe")
+	write(t, exe, 1)
+	got := FindBackends([]string{exe}, nil, nil, false)
+	if len(got) != 1 || got[0].Framework != "SYCL" || got[0].Label != "llama.cpp b12627 SYCL (oneAPI)" {
+		t.Fatalf("backend = %+v", got)
+	}
+	// The release zip bundles the oneAPI runtime, so no PATH entry is added.
+	if len(got[0].Env) != 0 {
+		t.Errorf("env = %q, want none", got[0].Env)
+	}
+}
+
 func TestExpandEnv(t *testing.T) {
 	t.Setenv("PACKSTRING_TEST", "x;y")
 	if got := ExpandEnv([]string{"PATH=a;${env.PACKSTRING_TEST}"}); got[0] != "PATH=a;x;y" {

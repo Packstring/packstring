@@ -303,6 +303,7 @@
   });
 
   const gpus = $derived(lib?.gpus ?? []);
+  const hasIntelGPU = $derived(gpus.some((g) => g.vendor === 'intel'));
   const gpuBy = $derived(Object.fromEntries(gpus.map((g) => [g.index, g])) as Record<number, GPU>);
   const short = (g: GPU | undefined) => {
     if (!g) return '?';
@@ -310,6 +311,12 @@
     return m ? m[1] : g.name;
   };
   const gib = (mib: number) => (mib / 1024).toFixed(1);
+  const flavorHint = (framework: string) => {
+    if (!hasIntelGPU) return '';
+    if (framework === 'Vulkan') return 'Recommended for Intel GPUs';
+    if (framework === 'SYCL') return 'Alternative for Intel GPUs';
+    return '';
+  };
 
   const fitRank: Record<string, number> = { loaded: -1, fits: 0, 'fits-when-free': 1, 'other-apps': 2, split: 3, 'too-big': 4 };
   const fitText: Record<string, string> = {
@@ -1599,11 +1606,13 @@
           {#each release.flavors ?? [] as f (f.id)}
             {@const d = dl(f.id)}
             {@const have = installedPath(f.id)}
+            {@const hint = flavorHint(f.framework)}
             <div class="flavor">
               <div class="row between">
                 <strong>{f.label}</strong>
                 <span class="muted small">{f.totalMiB.toLocaleString()} MiB</span>
               </div>
+              {#if hint}<span class="ok small">{hint}</span>{/if}
               <span class="muted small">{f.for}</span>
               {#if have}
                 <span class="ok small">Installed</span>

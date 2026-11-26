@@ -778,6 +778,8 @@ func (m *ModelsService) check(todo []*BackendView, source string) {
 				}
 				if why := library.Explain(library.MissingDLLs(bv.Path, extra)); why != "" {
 					bv.Error = "sees no GPUs: " + why
+				} else if strings.EqualFold(bv.Framework, "SYCL") {
+					bv.Error = "sees no GPUs: SYCL needs an Intel GPU and a recent Intel graphics driver; a Vulkan build works without one"
 				} else {
 					bv.Error = "sees no GPUs"
 				}
