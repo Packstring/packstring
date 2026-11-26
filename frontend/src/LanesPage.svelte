@@ -707,6 +707,15 @@
                 · {#each l.devices as d, i}{i ? ', ' : ''}<code title={d.description}>{d.name}</code>{#if !d.sure}<span class="warn" title="Matched by order: identical cards">?</span>{/if}{/each}
               {/if}
             </div>
+            {#if s && (s.tempAvailable || s.powerAvailable || s.clocksAvailable || s.utilAvailable)}
+              <div class="telemetry" aria-label="{l.gpu.name} live telemetry">
+                <span><small>GPU</small>{s.utilAvailable ? `${s.utilPct}%` : '–'}</span>
+                <span><small>Temp</small>{s.tempAvailable ? `${s.tempC}°C` : '–'}{#if s.hotspotC > 0}<em> / {s.hotspotC}°C hot</em>{/if}</span>
+                <span><small>Power</small>{s.powerAvailable ? `${s.powerW.toFixed(0)} W` : '–'}</span>
+                <span><small>Clocks</small>{s.clocksAvailable ? `${s.gpuClockMHz} / ${s.memoryClockMHz} MHz` : '–'}</span>
+              </div>
+              {#if s.throttling}<p class="warn small throttle">Possible thermal throttling: clocks are down while hot and busy.</p>{/if}
+            {/if}
             {#if l.otherWarn}
               <p class="warn small capacity-warning">
                 Other apps are using {gib(otherMiB)} GiB on this card: only {gib(l.realFreeMiB)} GiB is really free for models, but the pool lets llama-swap plan {gib(l.poolMiB)} GiB. Loads may fail or spill into system RAM.
@@ -796,6 +805,11 @@
      unbreakable content (a long model name), which pushed everything past the edge. */
   .lane { min-width: 0; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 8px; align-content: start; background: var(--bg); }
   .lane-head { display: grid; gap: 6px; padding-bottom: 4px; min-width: 0; }
+  .telemetry { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .telemetry span { display: grid; gap: 1px; min-width: 0; }
+  .telemetry small { color: var(--muted); font-size: 10px; }
+  .telemetry em { color: var(--muted); font-style: normal; font-size: 11px; }
+  .throttle { margin: 0; }
   .capacity-warning { overflow-wrap: anywhere; }
   .empty { padding: 12px 0; text-align: center; }
   .others { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 12px; color: var(--muted); }

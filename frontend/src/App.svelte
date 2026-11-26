@@ -9,15 +9,16 @@
   import SaveGuard from './SaveGuard.svelte';
   import LogsPage from './LogsPage.svelte';
   import PerformancePage from './PerformancePage.svelte';
+  import HistoryPage from './HistoryPage.svelte';
   import { ConfigService, GPUService, UIService } from '../bindings/github.com/packstring/packstring';
   import type { ConfigRejection } from '../bindings/github.com/packstring/packstring/models';
   import { ConfigRejected } from '../bindings/events';
   import { guardSave } from './saveGuardState.svelte';
 
-  // "#config" / "#overview" / "#models" / "#explore" / "#logs" / "#performance" in the URL opens that tab directly; GPU lanes is home.
-  type Tab = 'lanes' | 'models' | 'explore' | 'overview' | 'config' | 'logs' | 'performance';
+  // "#config" / "#overview" / "#models" / "#explore" / "#logs" / "#performance" / "#history" opens that tab directly; GPU lanes is home.
+  type Tab = 'lanes' | 'models' | 'explore' | 'overview' | 'config' | 'logs' | 'performance' | 'history';
   const hashTab = location.hash.slice(1);
-  const startTab: Tab = (['config', 'overview', 'models', 'explore', 'logs', 'performance'] as const).find((t) => t === hashTab) ?? 'lanes';
+  const startTab: Tab = (['config', 'overview', 'models', 'explore', 'logs', 'performance', 'history'] as const).find((t) => t === hashTab) ?? 'lanes';
   let exploreMounted = $state(startTab === 'explore');
   let tab = $state<Tab>(startTab);
   let configMounted = $state(startTab === 'config');
@@ -126,12 +127,13 @@
   const gib = (mib: number) => (mib / 1024).toFixed(1);
 </script>
 
-<main class:wide={tab === 'config' || tab === 'models' || tab === 'explore' || tab === 'logs'}>
+<main class:wide={tab === 'config' || tab === 'models' || tab === 'explore' || tab === 'logs' || tab === 'history'}>
   <header>
     <h1>Packstring</h1>
     <nav>
       <button class:active={tab === 'lanes'} onclick={() => (tab = 'lanes')}>GPU lanes</button>
       <button class:active={tab === 'performance'} onclick={() => (tab = 'performance')}>Performance</button>
+      <button class:active={tab === 'history'} onclick={() => (tab = 'history')}>History</button>
       <button class:active={tab === 'models'} onclick={() => openModels(null)}>Models</button>
       <button class:active={tab === 'explore'} onclick={() => { tab = 'explore'; exploreMounted = true; }}>Explore</button>
       <button class:active={tab === 'overview'} onclick={() => (tab = 'overview')}>llama-swap</button>
@@ -151,6 +153,9 @@
   {/if}
   {#if tab === 'performance'}
     <div class="tab"><PerformancePage /></div>
+  {/if}
+  {#if tab === 'history'}
+    <div class="tab"><HistoryPage /></div>
   {/if}
   {#if tab === 'logs'}
     {#key logsKey}<div class="tab"><LogsPage initialModel={logsModel} /></div>{/key}

@@ -226,6 +226,7 @@ func (s *SupervisorService) SaveSettings(set Settings) error {
 	}
 	_, err := s.settings.update(func(cur *Settings) {
 		cur.LlamaSwapPath, cur.ConfigPath, cur.Listen, cur.AutoStart = set.LlamaSwapPath, set.ConfigPath, set.Listen, set.AutoStart
+		cur.ShowHistoryBodies = set.ShowHistoryBodies
 	})
 	s.rebuild() // even if saving failed: the old supervisor is closed
 	if err != nil {

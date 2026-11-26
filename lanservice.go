@@ -49,6 +49,69 @@ type LANService struct {
 	keys    map[string]string
 	loadErr error
 	lastErr error // why the last start failed, if it did
+
+	hits lanHits // recent authorized requests, for request history's key labels
+}
+
+// lanHit is one authorized LAN request that had a key label.
+type lanHit struct {
+	ip    string
+	label string
+	at    time.Time // when the gateway finished the request
+}
+
+// lanHits remembers the last few hundred labelled LAN requests so request
+// history can name the key behind a llama-swap activity row. llama-swap v274
+// doesn't put session headers in activity metadata; it shows gateway traffic
+// as src "xff:<client ip>" with a finish time, which is matched here.
+type lanHits struct {
+	mu   sync.Mutex
+	list []lanHit
+}
+
+const lanHitsKept = 500
+
+func (h *lanHits) add(hit lanHit) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.list = append(h.list, hit)
+	if len(h.list) > lanHitsKept {
+		h.list = append([]lanHit(nil), h.list[len(h.list)-lanHitsKept:]...)
+	}
+}
+
+// labelFor returns the label of the request from ip that finished closest to
+// at, within 3 s (llama-swap's timestamp is rounded down to the second).
+func (h *lanHits) labelFor(ip string, at time.Time) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	best, bestGap := "", 3*time.Second
+	for _, hit := range h.list {
+		if hit.ip != ip {
+			continue
+		}
+		gap := hit.at.Sub(at)
+		if gap < 0 {
+			gap = -gap
+		}
+		if gap <= bestGap {
+			best, bestGap = hit.label, gap
+		}
+	}
+	return best
+}
+
+// KeyLabelFor names the LAN key behind a llama-swap activity src such as
+// "xff:192.168.1.50", or "" for local and unlabelled requests.
+func (s *LANService) KeyLabelFor(src string, finished time.Time) string {
+	ip, ok := strings.CutPrefix(src, "xff:")
+	if !ok || ip == "" {
+		return ""
+	}
+	if i := strings.IndexByte(ip, ','); i >= 0 { // defensive: first hop only
+		ip = strings.TrimSpace(ip[:i])
+	}
+	return s.hits.labelFor(ip, finished)
 }
 
 func lanKeysFile() secret.File {
@@ -181,6 +244,12 @@ func (s *LANService) startLocked() error {
 		return fmt.Errorf("invalid LAN port %d", port)
 	}
 	keys := make([]string, 0, len(s.keys))
+	labels := make(map[string]string, len(set.LANKeys))
+	for _, info := range set.LANKeys {
+		if key := s.keys[info.ID]; key != "" && info.Label != "" {
+			labels[key] = info.Label
+		}
+	}
 	for _, key := range s.keys {
 		keys = append(keys, key)
 	}
@@ -190,8 +259,12 @@ func (s *LANService) startLocked() error {
 		ListenAddress: address,
 		Upstream:      s.sup.info().URL,
 		Keys:          keys,
+		KeyLabels:     labels,
 		Log: func(entry langateway.RequestLog) {
 			logEvent("", logstore.Info, "LAN request %s %s %d in %s", entry.ClientIP, entry.Path, entry.Status, entry.Duration.Round(time.Millisecond))
+			if entry.KeyLabel != "" {
+				s.hits.add(lanHit{ip: entry.ClientIP, label: entry.KeyLabel, at: time.Now()})
+			}
 		},
 	})
 	if err != nil {

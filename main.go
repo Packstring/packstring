@@ -33,6 +33,8 @@ func main() {
 	lanesSvc := NewLanesService(sup, gpus)
 	lanesSvc.settings = settings
 	perfSvc := NewPerfService(sup)
+	historySvc := NewHistoryService(settings, sup)
+	historySvc.keyLabel = lanSvc.KeyLabelFor
 	logSvc.onModelLine = func(model, line string, at time.Time) {
 		lanesSvc.acceptLogLine(model, line, at)
 		perfSvc.acceptLogLine(model, line, at)
@@ -58,6 +60,7 @@ func main() {
 			application.NewService(gpus),
 			application.NewService(lanesSvc),
 			application.NewService(perfSvc),
+			application.NewService(historySvc),
 			application.NewService(modelsSvc),
 			application.NewService(profilesSvc),
 			application.NewService(benchSvc),
