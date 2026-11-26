@@ -235,7 +235,6 @@ func InstallFromArgs(args []string) error {
 		ServiceType:      windows.SERVICE_WIN32_OWN_PROCESS,
 		StartType:        mgr.StartAutomatic,
 		ErrorControl:     mgr.ErrorNormal,
-		BinaryPathName:   exe,
 		DisplayName:      ServiceDisplayName,
 		Description:      "Keeps Packstring's llama-swap available without the GUI.",
 		DelayedAutoStart: true,
@@ -252,6 +251,8 @@ func InstallFromArgs(args []string) error {
 			return err
 		}
 		// An older install (LocalSystem, exe elsewhere): bring it in line.
+		// CreateService builds and quotes the command line itself from exe and
+		// its args; UpdateConfig takes it verbatim, so quote it here.
 		c.BinaryPathName = `"` + exe + `" --service`
 		if err := s.UpdateConfig(c); err != nil {
 			s.Close()
