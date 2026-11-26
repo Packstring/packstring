@@ -205,7 +205,9 @@ must never grant admin access.
 Proposed first pairing:
 
 1. The local GUI starts pairing and asks the service to create a short-lived,
-   high-entropy one-time code. It displays the host name/address, a QR code,
+   high-entropy one-time code and open a pairing window: for its lifetime the
+   admin listener also binds the selected private interface, but serves only
+   the pairing endpoint until a device is paired. It displays the host name/address, a QR code,
    expiry, and the SHA-256 fingerprint of the service's admin TLS certificate.
 2. The remote browser opens the HTTPS admin URL, verifies the fingerprint (or
    the local user confirms the one-time browser certificate exception), and
@@ -221,7 +223,12 @@ Proposed first pairing:
    tokens are invalidated. For a desktop client, the same record is used with
    a pinned certificate and a protected device credential. WebAuthn/passkeys
    should be offered during pairing and required for control actions once the
-   browser flow is stable.
+   browser flow is stable, but only where they can work: browsers refuse
+   WebAuthn on a raw IP address, so passkeys need the admin UI served under a
+   host name (for example a local DNS name) with a certificate the browser
+   trusts. On a plain-IP setup, control re-authentication falls back to a
+   per-device PIN, checked by the service with rate limiting and stored only
+   as a slow salted hash.
 
 The initial recommendation is that view-only pairing may use the one-time
 code plus the device cookie, while control pairing requires a local approval
@@ -241,8 +248,10 @@ turn it into LocalSystem or grant it `SeImpersonatePrivilege`.
 ### Network boundary and browser protections
 
 - The admin listener is a separate port from the inference gateway and from
-  llama-swap's loopback port. It defaults to loopback until local pairing
-  enables a selected private IPv4 interface.
+  llama-swap's loopback port. It defaults to loopback. A local pairing window
+  binds the selected private IPv4 interface for the pairing endpoint only; the
+  full admin API is served there only after the first device is paired and
+  the local user enables it.
 - If a firewall rule is needed, it is a separate, narrow private-profile,
   local-subnet rule. `internal/firewall.AddArgs` is the model: private profile,
   TCP only, and `remoteip=localsubnet`. Adding/removing it is local/UAC-only.
@@ -284,7 +293,7 @@ without revealing whether a device ID exists.
 | Threat | Required response |
 |---|---|
 | Another LAN device scans or attacks the host | Private binding/firewall, TLS, pairing, rate limits, no unauthenticated metadata |
-| A phone is stolen | Short sessions, passkey for control, device-specific revocation, local “revoke all” |
+| A phone is stolen | Short sessions, passkey (or device PIN on plain-IP setups) for control, device-specific revocation, local “revoke all” |
 | A paired client is compromised | Treat its scope as compromised; revoke that device; audit makes actions visible; do not give it arbitrary command/config access |
 | CSRF or XSS in the browser | SameSite cookies, CSRF/Origin checks, strict CSP, escaped logs, no token in storage/URL |
 | Replay of a pairing code or mutation | TLS, single-use expiring code, nonce/request ID, idempotency, rotating refresh tokens |

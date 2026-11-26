@@ -206,9 +206,13 @@ That property does not transfer to a TCP listener.
 
 Recommend one-time pairing followed by mutual TLS:
 
-1. A new agent binds only to loopback. The user runs a local/SSH setup command
-   or asks the host to display a short-lived pairing code and its certificate
-   fingerprint.
+1. A new agent binds only to loopback. To pair, the user opens a short pairing
+   window locally (or with a setup command over SSH): the host shows a
+   short-lived pairing code and its certificate fingerprint and, for that
+   window only, also listens on the selected private interface, serving
+   nothing but the enrollment endpoint. A headless host can instead be paired
+   through an SSH port forward to its loopback listener, with no LAN exposure
+   at all.
 2. The GUI creates a controller key pair and opens a temporary enrollment
    request using the code. The code is single-use, expires quickly, and is
    invalid after a successful enrollment or three failed attempts.
@@ -216,8 +220,8 @@ Recommend one-time pairing followed by mutual TLS:
    fingerprint, role, creation time, and last use. The GUI pins the agent
    certificate or a small host CA fingerprint; later connections require
    mTLS and the pinned identity.
-4. Only then may the owner enable the agent's private-network listener and
-   firewall rule.
+4. The pairing window closes. Only then may the owner enable the agent's
+   full private-network listener and firewall rule.
 
 The same mTLS/controller mechanism must be used by #30's remote
 administration UI. There must not be a second “remote admin key” feature that
@@ -326,8 +330,10 @@ it exists, it must have these rules:
 - A down or stale host is shown in the admin catalog as unavailable. The
   standard inference list may omit unavailable models for compatibility with
   ordinary clients, while the extended catalog explains why.
-- A known model on a down host returns `503` with a short retry hint. It does
-  not silently load a similarly named model elsewhere.
+- A known model on a down host returns `503` with a `Retry-After` header and an
+  OpenAI-style JSON error body (`{"error": {"message": ..., "type": ...,
+  "code": ...}}`), since many clients fail on plain-text errors. It does not
+  silently load a similarly named model elsewhere.
 - Each downstream hop uses the federation agent's scoped mTLS identity or
   host-local inference credential. The end-user inference key is not an admin
   credential and is not accepted by the downstream admin API.
