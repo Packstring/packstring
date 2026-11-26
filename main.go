@@ -17,6 +17,13 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+// appIcon is the tray and window icon, drawn per size by build/icon/make_icon.py.
+// Release builds also carry build/windows/icon.ico as the exe resource; this
+// copy covers the tray (which has no default of ours) and dev builds.
+//
+//go:embed build/windows/tray.ico
+var appIcon []byte
+
 // appName is the display name shown in the title bar and tray.
 const appName = "Packstring"
 
@@ -72,6 +79,7 @@ func main() {
 	app := application.New(application.Options{
 		Name:        appName,
 		Description: "Windows desktop GUI for llama-swap",
+		Icon:        appIcon,
 		Services: []application.Service{
 			application.NewService(sup),
 			application.NewService(lanSvc),
@@ -126,6 +134,8 @@ func main() {
 	})
 
 	tray := app.SystemTray.New()
+	tray.SetIcon(appIcon)
+	tray.SetDarkModeIcon(appIcon)
 	menu := app.NewMenu()
 	status := menu.Add("llama-swap: stopped").SetEnabled(false)
 	menu.AddSeparator()

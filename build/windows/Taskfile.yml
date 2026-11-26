@@ -46,7 +46,8 @@ tasks:
             ref: .DEV
           VERSION:
             ref: .VERSION
-      - task: common:generate:icons
+      # No common:generate:icons: windows/icon.ico is drawn per size by
+      # build/icon/make_icon.py, so small sizes stay crisp.
     preconditions:
       - sh: '{{if eq .OBFUSCATED "true"}}command -v garble >/dev/null 2>&1{{else}}true{{end}}'
         msg: "garble is required for obfuscated builds. Install it with: go install mvdan.cc/garble@v0.16.0 (requires Go 1.24+). See https://github.com/burrowers/garble/releases for version/toolchain compatibility."
@@ -76,7 +77,8 @@ tasks:
             ref: .OBFUSCATED
           VERSION:
             ref: .VERSION
-      - task: common:generate:icons
+      # No common:generate:icons: windows/icon.ico is drawn per size by
+      # build/icon/make_icon.py, so small sizes stay crisp.
     preconditions:
       - sh: docker info > /dev/null 2>&1
         msg: "Docker is required for CGO cross-compilation. Please install Docker."
