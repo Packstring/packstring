@@ -24,12 +24,13 @@ const (
 type Action string
 
 const (
-	ActionStart   Action = "start"
-	ActionStop    Action = "stop"
-	ActionRestart Action = "restart"
-	ActionStatus  Action = "status"
-	ActionLogs    Action = "logs"
-	ActionReload  Action = "reload"
+	ActionStart       Action = "start"
+	ActionStop        Action = "stop"
+	ActionRestart     Action = "restart"
+	ActionStatus      Action = "status"
+	ActionLogs        Action = "logs"
+	ActionReload      Action = "reload"
+	ActionListDevices Action = "list-devices"
 )
 
 // Config is the service-owned launch configuration. These are resolved paths,
@@ -43,21 +44,24 @@ type Config struct {
 
 // Request is a single newline-delimited JSON message.
 type Request struct {
-	Version int     `json:"version"`
-	ID      string  `json:"id"`
-	Action  Action  `json:"action"`
-	Lines   int     `json:"lines,omitempty"`
-	Config  *Config `json:"config,omitempty"`
+	Version int      `json:"version"`
+	ID      string   `json:"id"`
+	Action  Action   `json:"action"`
+	Lines   int      `json:"lines,omitempty"`
+	Config  *Config  `json:"config,omitempty"`
+	Binary  string   `json:"binary,omitempty"`
+	Env     []string `json:"env,omitempty"`
 }
 
 // Response is the matching reply. Only fields needed by the action are set.
 type Response struct {
-	Version int                `json:"version"`
-	ID      string             `json:"id"`
-	OK      bool               `json:"ok"`
-	Error   string             `json:"error,omitempty"`
-	Status  *supervisor.Status `json:"status,omitempty"`
-	Logs    []string           `json:"logs,omitempty"`
+	Version      int                `json:"version"`
+	ID           string             `json:"id"`
+	OK           bool               `json:"ok"`
+	Error        string             `json:"error,omitempty"`
+	Status       *supervisor.Status `json:"status,omitempty"`
+	Logs         []string           `json:"logs,omitempty"`
+	DeviceOutput string             `json:"deviceOutput,omitempty"`
 }
 
 // ErrUnavailable means the installed service process did not accept a pipe
@@ -141,6 +145,13 @@ func (c *Client) call(ctx context.Context, action Action, lines int, cfg *Config
 		return Response{}, ErrUnavailable
 	}
 	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: action, Lines: lines, Config: cfg}
+	return c.callRequest(ctx, req)
+}
+
+func (c *Client) callRequest(ctx context.Context, req Request) (Response, error) {
+	if c == nil || c.transport == nil {
+		return Response{}, ErrUnavailable
+	}
 	resp, err := c.transport.Call(ctx, req)
 	if err != nil {
 		return Response{}, err
@@ -192,4 +203,18 @@ func (c *Client) Logs(ctx context.Context, n int) ([]string, error) {
 func (c *Client) Reload(ctx context.Context, cfg Config) error {
 	_, err := c.call(ctx, ActionReload, 0, &cfg)
 	return err
+}
+
+// ListDevices asks the service for the raw llama-server device listing. The
+// caller parses it so GUI and service probes share the same parser.
+func (c *Client) ListDevices(ctx context.Context, binary string, env []string) (string, error) {
+	if c == nil || c.transport == nil {
+		return "", ErrUnavailable
+	}
+	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionListDevices, Binary: binary, Env: env}
+	r, err := c.callRequest(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	return r.DeviceOutput, nil
 }

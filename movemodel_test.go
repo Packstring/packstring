@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/packstring/packstring/internal/devices"
@@ -49,6 +50,23 @@ func TestDeviceOn(t *testing.T) {
 	}
 	if got := deviceOn(ms, 0, ""); got != "CUDA0" {
 		t.Errorf("got %s", got)
+	}
+}
+
+func TestSplitDeviceNamesFollowListingContext(t *testing.T) {
+	gpus := []gpu.GPU{
+		{Index: 0, Name: "NVIDIA GeForce RTX 4070 Ti SUPER", Vendor: "nvidia"},
+		{Index: 1, Name: "AMD Radeon RX 7900 XTX", Vendor: "amd"},
+		{Index: 2, Name: "AMD Radeon(TM) Graphics", Vendor: "amd", Integrated: true},
+	}
+	desktop := devices.Parse("  Vulkan0: AMD Radeon RX 7900 XTX (24560 MiB, 21238 MiB free)\n  Vulkan1: NVIDIA GeForce RTX 4070 Ti SUPER (16061 MiB, 15293 MiB free)\n  Vulkan2: AMD Radeon(TM) Graphics (48526 MiB, 46100 MiB free)\n")
+	service := devices.Parse("  Vulkan0: NVIDIA GeForce RTX 4070 Ti SUPER (16061 MiB, 15293 MiB free)\n  Vulkan1: AMD Radeon(TM) Graphics (48526 MiB, 46100 MiB free)\n  Vulkan2: AMD Radeon RX 7900 XTX (24560 MiB, 21238 MiB free)\n")
+	wantGPUOrder := []int{1, 0} // 7900 XTX, then 4070
+	if got := deviceNamesFor(devices.Match(gpus, service), wantGPUOrder, "Vulkan"); !slices.Equal(got, []string{"Vulkan2", "Vulkan0"}) {
+		t.Fatalf("service names = %v, want Vulkan2,Vulkan0", got)
+	}
+	if got := deviceNamesFor(devices.Match(gpus, desktop), wantGPUOrder, "Vulkan"); !slices.Equal(got, []string{"Vulkan0", "Vulkan1"}) {
+		t.Fatalf("desktop names = %v, want Vulkan0,Vulkan1", got)
 	}
 }
 

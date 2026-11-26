@@ -291,6 +291,12 @@ func (s *SupervisorService) Logs(n int) []string {
 	return sup.Logs(n)
 }
 
+func (s *SupervisorService) deviceClient() *service.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.remote
+}
+
 // GetSettings returns the app settings.
 func (s *SupervisorService) GetSettings() Settings { return s.settings.get() }
 

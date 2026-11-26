@@ -148,7 +148,7 @@ func (m *ModelsService) tuneGPUs(c lanes.Cmd, env []string) []int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	ds, err := m.lanes.devs.List(ctx, c.Binary, library.ExpandEnv(env))
+	ds, err := m.lanes.listDevices(ctx, c.Binary, library.ExpandEnv(env))
 	if err != nil {
 		return nil
 	}

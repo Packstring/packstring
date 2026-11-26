@@ -61,6 +61,48 @@ func NewLanesService(sup *SupervisorService, gpus *GPUService) *LanesService {
 	return s
 }
 
+func (s *LanesService) listDevices(ctx context.Context, binary string, env []string) ([]devices.Device, error) {
+	return s.listDevicesWith(ctx, binary, env, -1)
+}
+
+func (s *LanesService) listDevicesFresh(ctx context.Context, binary string, env []string, maxAge time.Duration) ([]devices.Device, error) {
+	return s.listDevicesWith(ctx, binary, env, maxAge)
+}
+
+func (s *LanesService) refreshDevices(ctx context.Context, binary string, env []string) ([]devices.Device, error) {
+	return s.listDevicesWith(ctx, binary, env, 0)
+}
+
+func (s *LanesService) serviceMode() bool {
+	return s != nil && s.sup != nil && s.sup.deviceClient() != nil
+}
+
+func (s *LanesService) deviceSource() string {
+	if s.serviceMode() {
+		return "service"
+	}
+	return "gui"
+}
+
+func (s *LanesService) listDevicesWith(ctx context.Context, binary string, env []string, maxAge time.Duration) ([]devices.Device, error) {
+	if s.sup != nil {
+		if remote := s.sup.deviceClient(); remote != nil {
+			return s.devs.ListWith(ctx, binary, env, "service", maxAge, func(ctx context.Context, binary string, env []string) ([]devices.Device, error) {
+				raw, err := remote.ListDevices(ctx, binary, env)
+				if err != nil {
+					return nil, fmt.Errorf("device names couldn't be confirmed from the service: %w", err)
+				}
+				ds := devices.Parse(raw)
+				if len(ds) == 0 {
+					return nil, fmt.Errorf("device names couldn't be confirmed from the service: --list-devices returned no devices")
+				}
+				return ds, nil
+			})
+		}
+	}
+	return s.devs.ListWith(ctx, binary, env, "gui", maxAge, devices.List)
+}
+
 // LanesView is lanes.View plus llama-swap's state.
 type LanesView struct {
 	lanes.View
@@ -129,7 +171,7 @@ func (s *LanesService) Get() LanesView {
 		if _, done := in.Devices[c.Binary]; done || in.DeviceErrors[c.Binary] != "" {
 			continue
 		}
-		if ds, err := s.devs.ListFresh(context.Background(), c.Binary, library.ExpandEnv(m.Env), time.Minute); err != nil {
+		if ds, err := s.listDevicesFresh(context.Background(), c.Binary, library.ExpandEnv(m.Env), time.Minute); err != nil {
 			in.DeviceErrors[c.Binary] = err.Error()
 		} else {
 			in.Devices[c.Binary] = devices.Match(gpus, ds)
@@ -255,7 +297,7 @@ func (s *LanesService) rememberModelDevices(modelID, rawCmd string, macros, env 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	ds, err := s.devs.Refresh(ctx, c.Binary, library.ExpandEnv(environ))
+	ds, err := s.refreshDevices(ctx, c.Binary, library.ExpandEnv(environ))
 	if err != nil {
 		logEvent(modelID, logstore.Warn, "could not remember GPU identities: %v", err)
 		return
