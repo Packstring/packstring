@@ -43,7 +43,7 @@ type Asset struct {
 type Flavor struct {
 	ID        string  `json:"id"`        // e.g. "vulkan", "cuda-12.4", "rocm-10.0"
 	Label     string  `json:"label"`     // e.g. "CUDA 12.4"
-	Framework string  `json:"framework"` // Vulkan | CUDA | ROCm | CPU
+	Framework string  `json:"framework"` // Vulkan | CUDA | ROCm | SYCL | CPU
 	For       string  `json:"for"`       // who it's for, shown in the UI
 	Assets    []Asset `json:"assets"`
 	TotalMiB  int     `json:"totalMiB"`
@@ -140,7 +140,7 @@ func parse(r ghRelease) Release {
 		}
 		rel.Flavors = append(rel.Flavors, *f)
 	}
-	order := map[string]int{"Vulkan": 0, "CUDA": 1, "ROCm": 2, "CPU": 3}
+	order := map[string]int{"Vulkan": 0, "CUDA": 1, "ROCm": 2, "SYCL": 3, "CPU": 4}
 	sort.Slice(rel.Flavors, func(i, j int) bool {
 		a, b := rel.Flavors[i], rel.Flavors[j]
 		if order[a.Framework] != order[b.Framework] {
@@ -152,7 +152,7 @@ func parse(r ghRelease) Release {
 }
 
 // describe maps the zip's build type to a flavor. Types Packstring doesn't
-// offer (SYCL, OpenVINO, ...) return nil.
+// offer (OpenVINO, ...) return nil.
 func describe(kind string) *Flavor {
 	switch {
 	case kind == "vulkan":
@@ -170,6 +170,9 @@ func describe(kind string) *Flavor {
 		v := strings.TrimPrefix(strings.TrimPrefix(kind, "rocm-"), "hip-")
 		return &Flavor{ID: kind, Label: "ROCm (HIP) " + v, Framework: "ROCm",
 			For: "AMD Radeon; an alternative to Vulkan. Needs AMD's HIP SDK installed (for hipBLAS/rocBLAS)"}
+	case kind == "sycl":
+		return &Flavor{ID: kind, Label: "SYCL (oneAPI)", Framework: "SYCL",
+			For: "Intel Arc and integrated graphics; an alternative to Vulkan. Comes with Intel's oneAPI runtime; needs a recent Intel graphics driver"}
 	case kind == "cpu":
 		return &Flavor{ID: kind, Label: "CPU only", Framework: "CPU", For: "no GPU"}
 	}

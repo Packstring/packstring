@@ -1,4 +1,4 @@
-// Package devices maps llama.cpp device names (Vulkan0, CUDA0, ROCm0...) to
+// Package devices maps llama.cpp device names (Vulkan0, CUDA0, ROCm0, SYCL0...) to
 // physical GPUs.
 //
 // Device numbering is per backend and per build, and it does not follow the

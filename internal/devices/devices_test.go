@@ -40,6 +40,31 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParseAndMatchSYCLIntelDevices(t *testing.T) {
+	gpus := []gpu.GPU{
+		{Index: 0, Name: "NVIDIA GeForce RTX 4070 Ti SUPER", Vendor: "nvidia", TotalMiB: 16048},
+		{Index: 1, Name: "AMD Radeon RX 7900 XTX", Vendor: "amd", TotalMiB: 24560},
+		{Index: 2, Name: "Intel(R) Arc(TM) A770 Graphics", Vendor: "intel", TotalMiB: 16384},
+		{Index: 3, Name: "Intel(R) Graphics", Vendor: "intel", TotalMiB: 512, Integrated: true},
+	}
+	out := `Available devices:
+  SYCL0: Intel(R) Arc(TM) A770 Graphics (16368 MiB, 15000 MiB free)
+  SYCL1: Intel(R) Graphics (512 MiB, 500 MiB free)
+  Vulkan0: AMD Radeon RX 7900 XTX (24560 MiB, 24000 MiB free)
+  CUDA0: NVIDIA GeForce RTX 4070 Ti SUPER (16061 MiB, 15000 MiB free)`
+	ds := Parse(out)
+	if len(ds) != 4 || ds[0].Backend != "SYCL" || ds[1].Name != "SYCL1" {
+		t.Fatalf("parsed devices = %+v", ds)
+	}
+	mapped := Match(gpus, ds)
+	want := map[string]int{"SYCL0": 2, "SYCL1": 3, "Vulkan0": 1, "CUDA0": 0}
+	for _, d := range mapped {
+		if d.GPU != want[d.Name] || !d.Sure {
+			t.Errorf("%s -> gpu %d sure=%v, want gpu %d sure", d.Name, d.GPU, d.Sure, want[d.Name])
+		}
+	}
+}
+
 func TestMatchDevMachine(t *testing.T) {
 	m := Match(devGPUs, Parse(devMachine))
 	want := map[string]int{"Vulkan0": 1, "Vulkan1": 2, "Vulkan2": 0}

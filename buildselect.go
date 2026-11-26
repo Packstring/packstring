@@ -236,6 +236,8 @@ func vendorName(g gpu.GPU) string {
 		return "NVIDIA"
 	case "amd":
 		return "AMD"
+	case "intel":
+		return "Intel"
 	default:
 		return "this GPU"
 	}

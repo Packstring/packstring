@@ -122,6 +122,25 @@ func TestBuildNoIGPULaneWhenUnused(t *testing.T) {
 	}
 }
 
+func TestBuildShowsPinnedIntelIntegratedGPU(t *testing.T) {
+	gpus := []gpu.GPU{
+		{Index: 0, Name: "Intel(R) Arc(TM) A770 Graphics", Vendor: "intel", TotalMiB: 16384},
+		{Index: 1, Name: "Intel(R) Graphics", Vendor: "intel", TotalMiB: 512, Integrated: true},
+	}
+	ds := devices.Parse("  SYCL0: Intel(R) Arc(TM) A770 Graphics (16368 MiB, 15000 MiB free)\n  SYCL1: Intel(R) Graphics (512 MiB, 500 MiB free)")
+	v := Build(Input{
+		Models:  []configstore.ModelSummary{{ID: "desktop", Cmd: "llama-server.exe -m desktop.gguf --device SYCL1"}},
+		GPUs:    gpus,
+		Devices: map[string][]devices.Mapped{"llama-server.exe": devices.Match(gpus, ds)},
+	})
+	if len(v.Lanes) != 2 || v.Lanes[1].GPU.Index != 1 || !v.Lanes[1].GPU.Integrated {
+		t.Fatalf("lanes = %+v, want the pinned Intel iGPU", v.Lanes)
+	}
+	if len(v.Lanes[1].Models) != 1 || v.Lanes[1].Models[0].ID != "desktop" {
+		t.Fatalf("Intel iGPU models = %+v", v.Lanes[1].Models)
+	}
+}
+
 func TestBuildWarnsWhenOtherAppsCrowdPlannedModels(t *testing.T) {
 	in := devInput(configstore.ModelSummary{
 		ID: "chat", Cmd: "${vk} -m a.gguf --device Vulkan0 --port ${PORT}",

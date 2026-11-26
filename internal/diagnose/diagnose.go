@@ -214,7 +214,10 @@ func dllAdvice(in Input) []string {
 	case "CUDA":
 		return []string{"Download the CUDA build again from Models › llama-server builds: it comes with its CUDA runtime."}
 	case "SYCL":
-		return []string{"Install Intel's oneAPI runtime, or use a Vulkan build instead."}
+		return []string{
+			"Download the SYCL build again from Models › llama-server builds: it comes with Intel's oneAPI runtime.",
+			"Update the Intel graphics driver, which provides the Level Zero loader SYCL uses, or move the model to a Vulkan build.",
+		}
 	}
 	return []string{"Install the runtime the build needs, or use a Vulkan build, which needs none."}
 }

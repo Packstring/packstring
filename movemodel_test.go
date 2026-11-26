@@ -12,8 +12,11 @@ import (
 func TestPreferBuild(t *testing.T) {
 	nv := gpu.GPU{Index: 0, Vendor: "nvidia"}
 	amd := gpu.GPU{Index: 1, Vendor: "amd"}
+	intel := gpu.GPU{Index: 2, Vendor: "intel"}
 	vk := BackendView{Backend: library.Backend{Path: "vk", Framework: "Vulkan"}, Checked: true, GPUs: []int{0, 1}}
 	cuda := BackendView{Backend: library.Backend{Path: "cuda", Framework: "CUDA"}, Checked: true, GPUs: []int{0}}
+	sycl := BackendView{Backend: library.Backend{Path: "sycl", Framework: "SYCL"}, Checked: true, GPUs: []int{2}}
+	vkIntel := BackendView{Backend: library.Backend{Path: "vk-intel", Framework: "Vulkan"}, Checked: true, GPUs: []int{2}}
 	broken := BackendView{Backend: library.Backend{Path: "bad", Framework: "CUDA"}, Checked: true, Error: "DLL missing", GPUs: []int{0}}
 	views := []BackendView{broken, vk, cuda}
 
@@ -25,6 +28,9 @@ func TestPreferBuild(t *testing.T) {
 	}
 	if b := preferBuild([]BackendView{cuda}, amd); b != nil {
 		t.Errorf("AMD with only CUDA got %+v, want none", b)
+	}
+	if b := preferBuild([]BackendView{sycl, vkIntel}, intel); b == nil || b.Path != "vk-intel" {
+		t.Errorf("Intel got %+v, want Vulkan before SYCL", b)
 	}
 }
 

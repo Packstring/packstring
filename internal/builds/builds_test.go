@@ -96,8 +96,8 @@ func releaseFiles(t *testing.T) map[string][]byte {
 		"llama-b12627-bin-win-cuda-12.4-x64.zip": makeZip(t, map[string]string{"llama-server.exe": "cuda", "ggml-cuda.dll": "x"}),
 		"cudart-llama-bin-win-cuda-12.4-x64.zip": makeZip(t, map[string]string{"cudart64_12.dll": "rt", "cublas64_12.dll": "rt"}),
 		"llama-b12627-bin-win-cuda-13.5-x64.zip": makeZip(t, map[string]string{"llama-server.exe": "cuda13"}), // no runtime: dropped
-		"llama-b12627-bin-win-sycl-x64.zip":      makeZip(t, map[string]string{"llama-server.exe": "sycl"}),   // not offered
-		"llama-b12627-bin-win-vulkan-arm64.zip":  makeZip(t, map[string]string{"llama-server.exe": "arm"}),    // not x64
+		"llama-b12627-bin-win-sycl-x64.zip":      makeZip(t, map[string]string{"llama-server.exe": "sycl"}),
+		"llama-b12627-bin-win-vulkan-arm64.zip":  makeZip(t, map[string]string{"llama-server.exe": "arm"}), // not x64
 		"llama-b12627-bin-win-rocm-10.0-x64.zip": makeZip(t, map[string]string{"llama-server.exe": "rocm"}),
 		"llama-b12627-bin-ubuntu-vulkan-x64.zip": makeZip(t, map[string]string{"llama-server": "linux"}),
 	}
@@ -116,11 +116,14 @@ func TestLatestParsesFlavors(t *testing.T) {
 	for _, f := range rel.Flavors {
 		ids = append(ids, f.ID)
 	}
-	if strings.Join(ids, ",") != "vulkan,cuda-12.4,rocm-10.0" {
+	if strings.Join(ids, ",") != "vulkan,cuda-12.4,rocm-10.0,sycl" {
 		t.Errorf("flavors = %v", ids)
 	}
 	if cuda := rel.Flavors[1]; len(cuda.Assets) != 2 || !strings.HasPrefix(cuda.Assets[1].Name, "cudart-") {
 		t.Errorf("CUDA flavor should bundle its runtime: %+v", cuda.Assets)
+	}
+	if sycl := rel.Flavors[3]; sycl.Label != "SYCL (oneAPI)" || sycl.Framework != "SYCL" || !strings.Contains(sycl.For, "Intel") || len(sycl.Assets) != 1 {
+		t.Errorf("SYCL flavor = %+v", sycl)
 	}
 }
 
