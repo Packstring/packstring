@@ -91,3 +91,21 @@ func TestAccessPathsNestedFoldersCollapse(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestAccessPathsQuotedFlagValue(t *testing.T) {
+	if goruntime.GOOS != "windows" {
+		t.Skip("Windows paths")
+	}
+	cfg := `models:
+  a:
+    cmd: C:\bin\llama-server.exe --model="C:\models\x.gguf"
+`
+	stat := func(p string) (bool, bool) { return false, true }
+	got := AccessPaths(`C:\bin\llama-swap.exe`, `C:\cfg\config.yaml`, cfg, stat)
+	for _, g := range got {
+		if g.Path == `C:\models` && g.Kind == GrantTree {
+			return
+		}
+	}
+	t.Fatalf("quoted --model folder not granted: %v", got)
+}

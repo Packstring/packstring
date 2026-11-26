@@ -64,11 +64,21 @@ func (pipeTransport) Call(ctx context.Context, req Request) (Response, error) {
 		return Response{}, errors.New("open service pipe")
 	}
 	defer f.Close()
+	// The handle is synchronous, so a hung service would block the read
+	// forever; cancel the pending I/O when the caller gives up.
+	stop := context.AfterFunc(ctx, func() { _ = windows.CancelIoEx(h, nil) })
+	defer stop()
 	if err := WriteMessage(f, req); err != nil {
+		if ctx.Err() != nil {
+			return Response{}, ctx.Err()
+		}
 		return Response{}, err
 	}
 	var resp Response
 	if err := ReadMessage(bufio.NewReader(f), &resp); err != nil {
+		if ctx.Err() != nil {
+			return Response{}, ctx.Err()
+		}
 		return Response{}, err
 	}
 	return resp, nil

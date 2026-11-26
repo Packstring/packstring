@@ -171,7 +171,10 @@ func (s *SupervisorService) info() SupervisorInfo {
 	s.mu.Unlock()
 	st := sup.Status()
 	if remote != nil {
-		remoteStatus, err := remote.Status(context.Background())
+		// info runs on UI calls; don't let a busy or hung service freeze them.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		remoteStatus, err := remote.Status(ctx)
+		cancel()
 		snapshot := service.SnapshotFor(installed, &remoteStatus, err)
 		if err != nil {
 			snapshot = service.SnapshotFor(installed, nil, err)

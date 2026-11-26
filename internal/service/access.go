@@ -81,6 +81,7 @@ func AccessPaths(binary, configPath, configSrc string, stat func(string) (isDir,
 			if i := strings.Index(a, "="); strings.HasPrefix(a, "-") && i > 0 {
 				a = a[i+1:]
 			}
+			a = strings.Trim(a, `"'`)
 			if !isAbsWindows(a) {
 				continue
 			}
