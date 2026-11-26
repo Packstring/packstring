@@ -146,6 +146,9 @@ type Scheduler struct {
 	notify chan struct{}
 	closed chan struct{}
 	done   chan struct{}
+	// stopPoll cancels an in-flight /running poll so Close doesn't wait on it.
+	pollBase context.Context
+	stopPoll context.CancelFunc
 
 	runtime      RuntimeState
 	runtimeKnown bool
@@ -185,6 +188,7 @@ func NewScheduler(cfg SchedulerConfig) *Scheduler {
 		loadedAt: map[string]time.Time{}, refresh: true,
 		held: map[string]bool{},
 	}
+	s.pollBase, s.stopPoll = context.WithCancel(context.Background())
 	go s.loop()
 	return s
 }
@@ -311,7 +315,7 @@ func (s *Scheduler) evaluate() {
 	s.refresh = false
 	s.mu.Unlock()
 	if needRefresh && s.cfg.Source != nil {
-		pollCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		pollCtx, cancel := context.WithTimeout(s.pollBase, 3*time.Second)
 		state, err := s.cfg.Source.State(pollCtx)
 		cancel()
 		s.mu.Lock()
@@ -341,6 +345,20 @@ func (s *Scheduler) evaluate() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now = s.cfg.Now()
+	// A model only stays "held" (logged once) while a request for it waits;
+	// otherwise a timed-out or cancelled request would silence the next hold.
+	for model := range s.held {
+		waiting := false
+		for _, q := range s.queue {
+			if q.model == model {
+				waiting = true
+				break
+			}
+		}
+		if !waiting {
+			delete(s.held, model)
+		}
+	}
 	if len(s.queue) == 0 {
 		return
 	}
@@ -644,6 +662,7 @@ func (s *Scheduler) Close() {
 		return
 	}
 	close(s.closed)
+	s.stopPoll()
 	for _, q := range s.queue {
 		q.state = requestFinished
 		q.result <- admissionResult{err: ErrSchedulerClosed}
