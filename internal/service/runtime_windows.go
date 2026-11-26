@@ -115,15 +115,10 @@ func (r *runtime) Close() {
 	s, p := r.sup, r.pipe
 	r.mu.Unlock()
 	r.restoreMu.Lock()
-	pollCancel := r.pollCancel
-	r.pollCancel = nil
 	r.restoreGeneration++
 	r.restoreMu.Unlock()
 	p.Close()
-	if pollCancel != nil {
-		pollCancel()
-		r.pollWG.Wait()
-	}
+	r.stopPolling()
 	r.cancelRestore()
 	_ = s.Stop(context.Background())
 }
@@ -198,6 +193,7 @@ func (r *runtime) stop(ctx context.Context) error {
 	r.op.Lock()
 	defer r.op.Unlock()
 	r.cancelRestore()
+	r.stopPolling()
 	r.mu.Lock()
 	s := r.sup
 	r.mu.Unlock()
@@ -210,6 +206,7 @@ func (r *runtime) restart(ctx context.Context) error {
 	r.op.Lock()
 	defer r.op.Unlock()
 	r.cancelRestore()
+	r.stopPolling()
 	r.mu.Lock()
 	s := r.sup
 	r.mu.Unlock()
@@ -344,6 +341,19 @@ func (r *runtime) startPolling(parent context.Context) {
 			}
 		}
 	}()
+}
+
+// stopPolling ends the /running poll and waits for it. The poll takes only
+// mu and restoreMu, so callers may hold op.
+func (r *runtime) stopPolling() {
+	r.restoreMu.Lock()
+	cancel := r.pollCancel
+	r.pollCancel = nil
+	r.restoreMu.Unlock()
+	if cancel != nil {
+		cancel()
+		r.pollWG.Wait()
+	}
 }
 
 func (r *runtime) pollOnce(ctx context.Context) {
@@ -555,7 +565,7 @@ func (r *runtime) restoreModels(ctx context.Context, cold, unexpected bool) {
 	loaded := 0
 	var failures []string
 	for _, id := range plan.IDs {
-		if !r.restoreCurrent(generation) {
+		if !r.restoreCurrent(generation) || ctx.Err() != nil {
 			return
 		}
 		if err := r.loadModel(ctx, id); err != nil {
