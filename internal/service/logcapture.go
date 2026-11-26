@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"sort"
 	"sync"
 	"time"
 )
@@ -247,7 +246,8 @@ func readServiceLog(dir string) ([]LogLine, error) {
 		}
 		_ = f.Close()
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
+	// The rotated file is read first and lines are appended in sequence, so
+	// out is already in order.
 	return out, firstErr
 }
 

@@ -158,12 +158,56 @@ func TestServiceLogImportDeduplicatesReconnectAndGUIRestart(t *testing.T) {
 	first := NewLogService(store, &SupervisorService{remote: client})
 	first.importRemote(context.Background())
 	first.importRemote(context.Background())
-	first.loadRemoteKeys()
 	second := NewLogService(store, &SupervisorService{remote: client})
-	second.loadRemoteKeys()
+	second.loadRemoteSeq()
 	second.importRemote(context.Background())
 	entries, err := store.Query(logstore.Filter{Sources: []string{logstore.Proxy}})
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("deduplicated entries = %d, %v; entries: %+v", len(entries), err, entries)
+	}
+}
+
+func TestServiceLogImportKeepsIdenticalLines(t *testing.T) {
+	store := logstore.New(t.TempDir())
+	defer store.Close()
+	at := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	lines := []service.LogLine{
+		{Seq: 1, Time: at, Source: logstore.Proxy, Level: logstore.Warn, Text: "[WARN] same"},
+		{Seq: 2, Time: at, Source: logstore.Proxy, Level: logstore.Warn, Text: "[WARN] same"},
+	}
+	client := service.NewClient(service.TransportFunc(func(_ context.Context, req service.Request) (service.Response, error) {
+		return service.Response{Version: service.ProtocolVersion, ID: req.ID, OK: true, Lines: lines, NextSeq: 2}, nil
+	}))
+	NewLogService(store, &SupervisorService{remote: client}).importRemote(context.Background())
+	entries, err := store.Query(logstore.Filter{Sources: []string{logstore.Proxy}})
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("entries = %d, %v; want both identical lines", len(entries), err)
+	}
+}
+
+func TestServiceLogImportRestartsAfterJournalReset(t *testing.T) {
+	store := logstore.New(t.TempDir())
+	defer store.Close()
+	var served []service.LogLine
+	var next int64
+	client := service.NewClient(service.TransportFunc(func(_ context.Context, req service.Request) (service.Response, error) {
+		var out []service.LogLine
+		for _, line := range served {
+			if line.Seq > int64(req.Lines) {
+				out = append(out, line)
+			}
+		}
+		return service.Response{Version: service.ProtocolVersion, ID: req.ID, OK: true, Lines: out, NextSeq: next}, nil
+	}))
+	l := NewLogService(store, &SupervisorService{remote: client})
+	l.saveRemoteSeq(50) // imported from an earlier install of the service
+	l.loadRemoteSeq()
+	served, next = nil, 1
+	l.importRemote(context.Background()) // journal is behind: start over
+	served = []service.LogLine{{Seq: 1, Time: time.Now(), Source: logstore.Proxy, Text: "fresh"}}
+	l.importRemote(context.Background())
+	entries, err := store.Query(logstore.Filter{Sources: []string{logstore.Proxy}})
+	if err != nil || len(entries) != 1 || entries[0].Text != "fresh" {
+		t.Fatalf("entries after reset = %+v, %v", entries, err)
 	}
 }
