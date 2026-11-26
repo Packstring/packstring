@@ -106,7 +106,8 @@ def draw(target):
 def main(outdir):
     sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
     imgs = {s: draw(s) for s in sizes}
-    draw(1024).save(f"{outdir}/appicon.png")
+    full = draw(1024)  # 8192 px supersampled: draw once
+    full.save(f"{outdir}/appicon.png")
     for s in (16, 32, 256):
         imgs[s].save(f"{outdir}/preview-{s}.png")
     # Multi-size ICO, each size drawn on its own grid (not downscaled).
@@ -126,10 +127,12 @@ def main(outdir):
         x += s + 30
     sheet.save(f"{outdir}/sheet.png")
     big = Image.new("RGB", (1024, 1024), (246, 247, 249))
-    a = draw(1024)
+    a = full
     big.paste(a, (0, 0), a)
     big.save(f"{outdir}/preview-1024.png")
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("usage: python make_icon.py <outdir>")
     main(sys.argv[1])
