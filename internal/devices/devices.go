@@ -112,6 +112,14 @@ func Parse(out string) []Device {
 // List runs `binary --list-devices`. env (KEY=VALUE, already expanded) is
 // added to this process's environment, e.g. a PATH with the CUDA DLLs.
 func List(ctx context.Context, binary string, env []string) ([]Device, error) {
+	out, err := ListOutput(ctx, binary, env)
+	return Parse(out), err
+}
+
+// ListOutput runs `binary --list-devices` and returns its raw output. Keeping
+// this separate lets the service probe run in session 0 while the GUI parses
+// the same llama.cpp output format.
+func ListOutput(ctx context.Context, binary string, env []string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "--list-devices")
@@ -120,15 +128,14 @@ func List(ctx context.Context, binary string, env []string) ([]Device, error) {
 	}
 	hideWindow(cmd)
 	out, err := cmd.CombinedOutput()
-	ds := Parse(string(out))
-	if err != nil && len(ds) == 0 {
+	if err != nil && len(Parse(string(out))) == 0 {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && uint32(ee.ExitCode()) == 0xC0000135 {
-			return nil, fmt.Errorf("a DLL it needs is missing (e.g. the CUDA runtime)")
+			return string(out), fmt.Errorf("a DLL it needs is missing (e.g. the CUDA runtime)")
 		}
-		return nil, fmt.Errorf("--list-devices: %w", err)
+		return string(out), fmt.Errorf("--list-devices: %w", err)
 	}
-	return ds, nil
+	return string(out), nil
 }
 
 var nonAlnum = regexp.MustCompile(`[^a-z0-9]+`)
@@ -223,6 +230,9 @@ type Cache struct {
 	entries map[string]cacheEntry
 }
 
+// ListFunc is a device probe, normally either the GUI process or the service.
+type ListFunc func(context.Context, string, []string) ([]Device, error)
+
 type cacheEntry struct {
 	mod  time.Time
 	size int64
@@ -234,7 +244,7 @@ type cacheEntry struct {
 // List returns the devices binary reports, from cache when possible (until
 // the binary changes).
 func (c *Cache) List(ctx context.Context, binary string, env []string) ([]Device, error) {
-	return c.list(ctx, binary, env, -1)
+	return c.ListWith(ctx, binary, env, "gui", -1, List)
 }
 
 // ListFresh is List, but asks the binary again once the cached answer is
@@ -243,22 +253,24 @@ func (c *Cache) List(ctx context.Context, binary string, env []string) ([]Device
 // view, refreshed every 2 s, uses a maxAge of a minute rather than asking
 // every time.
 func (c *Cache) ListFresh(ctx context.Context, binary string, env []string, maxAge time.Duration) ([]Device, error) {
-	return c.list(ctx, binary, env, maxAge)
+	return c.ListWith(ctx, binary, env, "gui", maxAge, List)
 }
 
 // Refresh always asks the binary again, for user actions (Fix, a new
 // placement) that must see the current order.
 func (c *Cache) Refresh(ctx context.Context, binary string, env []string) ([]Device, error) {
-	return c.list(ctx, binary, env, 0)
+	return c.ListWith(ctx, binary, env, "gui", 0, List)
 }
 
-// list: maxAge < 0 never expires, 0 always asks.
-func (c *Cache) list(ctx context.Context, binary string, env []string, maxAge time.Duration) ([]Device, error) {
+// ListWith uses source as part of the cache key. A service listing and a GUI
+// listing of the same binary must not be mixed: Vulkan numbering is per
+// session.
+func (c *Cache) ListWith(ctx context.Context, binary string, env []string, source string, maxAge time.Duration, probe ListFunc) ([]Device, error) {
 	st, err := os.Stat(binary)
 	if err != nil {
 		return nil, err
 	}
-	key := binary + "\x00" + strings.Join(env, "\x00")
+	key := source + "\x00" + binary + "\x00" + strings.Join(env, "\x00")
 	c.mu.Lock()
 	if e, ok := c.entries[key]; ok && e.mod.Equal(st.ModTime()) && e.size == st.Size() &&
 		(maxAge < 0 || (maxAge > 0 && time.Since(e.at) < maxAge)) {
@@ -267,7 +279,7 @@ func (c *Cache) list(ctx context.Context, binary string, env []string, maxAge ti
 	}
 	c.mu.Unlock()
 
-	ds, err := List(ctx, binary, env)
+	ds, err := probe(ctx, binary, env)
 	c.mu.Lock()
 	if c.entries == nil {
 		c.entries = map[string]cacheEntry{}

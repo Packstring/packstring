@@ -72,6 +72,48 @@ func TestClientReturnsServiceError(t *testing.T) {
 	}
 }
 
+func TestClientLinesSinceUsesSequenceAndReturnsLines(t *testing.T) {
+	var got Request
+	c := NewClient(TransportFunc(func(_ context.Context, req Request) (Response, error) {
+		got = req
+		return Response{Version: ProtocolVersion, ID: req.ID, OK: true,
+			Lines: []LogLine{{Seq: 8, Source: "proxy", Text: "line"}}, NextSeq: 8}, nil
+	}))
+	lines, next, err := c.LinesSince(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != ActionLinesSince || got.Lines != 7 || len(lines) != 1 || next != 8 {
+		t.Fatalf("request/response = %+v, %+v, %d", got, lines, next)
+	}
+}
+
+func TestClientListDevices(t *testing.T) {
+	c := NewClient(TransportFunc(func(_ context.Context, req Request) (Response, error) {
+		if req.Action != ActionListDevices || req.Binary != `C:\builds\llama-server.exe` || len(req.Env) != 1 || req.Env[0] != "PATH=C:\\hip" {
+			t.Fatalf("unexpected request: %+v", req)
+		}
+		return Response{Version: ProtocolVersion, ID: req.ID, OK: true, DeviceOutput: "raw listing"}, nil
+	}))
+	out, err := c.ListDevices(context.Background(), `C:\builds\llama-server.exe`, []string{"PATH=C:\\hip"})
+	if err != nil || out != "raw listing" {
+		t.Fatalf("listing = %q, %v", out, err)
+	}
+}
+
+func TestValidateDeviceRequest(t *testing.T) {
+	for _, path := range []string{`C:\builds\llama-server.exe`, `c:/builds/LLAMA-SERVER.EXE`} {
+		if err := validateDeviceRequest(path); err != nil {
+			t.Errorf("valid path %q rejected: %v", path, err)
+		}
+	}
+	for _, path := range []string{`llama-server.exe`, `C:\builds\other.exe`, `C:\builds\llama-server`} {
+		if err := validateDeviceRequest(path); err == nil {
+			t.Errorf("invalid path %q accepted", path)
+		}
+	}
+}
+
 func TestSnapshotInstalledButNotRunning(t *testing.T) {
 	s := SnapshotFor(true, nil, ErrUnavailable)
 	if !s.Installed || s.Connected || s.Status.State != supervisor.Stopped || s.Error != "service is installed but not running" {
