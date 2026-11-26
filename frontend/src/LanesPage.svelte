@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { clockText, gatedTitle, isGated } from './clocks';
+  import GpuTelemetry from './GpuTelemetry.svelte';
+  import VendorTag from './VendorTag.svelte';
   import { onMount } from 'svelte';
   import { GPUService, LanesService, ModelsService, ProfilesService } from '../bindings/github.com/packstring/packstring';
   import type { LanesView } from '../bindings/github.com/packstring/packstring/models';
@@ -697,7 +698,7 @@
           <div class="lane-head">
             <div class="row between">
               <strong>{l.gpu.name}</strong>
-              <span class="tag {l.gpu.vendor}">{l.gpu.vendor}{l.gpu.integrated ? ' · iGPU' : ''}</span>
+              <VendorTag vendor={l.gpu.vendor} integrated={l.gpu.integrated} />
             </div>
             <div class="bar" role="meter" aria-valuenow={pct(l.gpu)} aria-valuemin="0" aria-valuemax="100" aria-label="VRAM used">
               <div class="fill" style="width:{pct(l.gpu)}%"></div>
@@ -709,13 +710,7 @@
               {/if}
             </div>
             {#if s && (s.tempAvailable || s.powerAvailable || s.clocksAvailable || s.utilAvailable)}
-              <div class="telemetry" aria-label="{l.gpu.name} live telemetry">
-                <div><small>Load</small><span>{s.utilAvailable ? `${s.utilPct}%` : '–'}</span></div>
-                <div title={s.hotspotC > 0 ? `Hotspot ${s.hotspotC}°C` : undefined}><small>Temp</small><span>{s.tempAvailable ? `${s.tempC}°C` : '–'}{#if s.hotspotC > 0}<em> · hotspot {s.hotspotC}°</em>{/if}</span></div>
-                <div><small>Power</small><span>{s.powerAvailable ? `${s.powerW.toFixed(0)} W` : '–'}</span></div>
-                <div title={s.clocksAvailable && (isGated(s.gpuClockMHz) || isGated(s.memoryClockMHz)) ? `GPU core / memory clock. ${gatedTitle}` : 'GPU core / memory clock'}><small>Clocks</small><span>{s.clocksAvailable ? clockText(s.gpuClockMHz, s.memoryClockMHz) : '–'}</span></div>
-              </div>
-              {#if s.throttling}<p class="warn small throttle">Possible thermal throttling: clocks are down while hot and busy.</p>{/if}
+              <GpuTelemetry sample={s} name={l.gpu.name} />
             {/if}
             {#if l.otherWarn}
               <p class="warn small capacity-warning">
@@ -808,12 +803,6 @@
      unbreakable content (a long model name), which pushed everything past the edge. */
   .lane { min-width: 0; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 8px; align-content: start; background: var(--bg); }
   .lane-head { display: grid; gap: 6px; padding-bottom: 4px; min-width: 0; }
-  .telemetry { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 6px 10px; border-radius: 6px; background: var(--code-bg); font-size: 13px; font-variant-numeric: tabular-nums; }
-  .telemetry > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-  .telemetry small { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; }
-  .telemetry span { white-space: nowrap; }
-  .telemetry em { color: var(--muted); font-style: normal; font-size: 11px; }
-  .throttle { margin: 0; }
   .capacity-warning { overflow-wrap: anywhere; }
   .empty { padding: 12px 0; text-align: center; }
   .others { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 12px; color: var(--muted); }

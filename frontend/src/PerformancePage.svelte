@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { clockText, gatedTitle, isGated } from './clocks';
+  import GpuTelemetry from './GpuTelemetry.svelte';
+  import VendorTag from './VendorTag.svelte';
   import { onMount } from 'svelte';
   import { GPUService, PerfService } from '../bindings/github.com/packstring/packstring';
   import type { PerfModel, PerfView, PerfWindow } from '../bindings/github.com/packstring/packstring/models';
@@ -167,19 +168,13 @@
       {#each gpus as gpu (gpu.luid)}
         {@const sample = samples[gpu.index]}
         <div class="gpu">
-          <div class="row between"><strong>{gpu.name}</strong><span class="muted small">{gpu.vendor}</span></div>
+          <div class="row between"><strong>{gpu.name}</strong><VendorTag vendor={gpu.vendor} integrated={gpu.integrated} /></div>
           <div class="bar" role="meter" aria-valuenow={percent(gpu)} aria-valuemin="0" aria-valuemax="100" aria-label="{gpu.name} VRAM used">
             <div class="fill" style="width:{percent(gpu)}%"></div>
           </div>
           <div class="muted small">{sample ? gib(sample.usedMiB) : '–'} / {gib(gpu.totalMiB)} GiB used · {sample ? gib(sample.freeMiB) : '–'} GiB free</div>
           {#if sample && (sample.tempAvailable || sample.powerAvailable || sample.clocksAvailable || sample.utilAvailable)}
-            <div class="telemetry" aria-label="{gpu.name} live telemetry">
-              <span><small>GPU</small>{current(sample.utilPct, sample.utilAvailable, '%')}</span>
-              <span><small>Temp</small>{current(sample.tempC, sample.tempAvailable, '°C')}{#if sample.hotspotC > 0} · hotspot {sample.hotspotC.toFixed(0)}°C{/if}</span>
-              <span><small>Power</small>{current(sample.powerW, sample.powerAvailable, ' W')}</span>
-              <span title={sample.clocksAvailable && (isGated(sample.gpuClockMHz) || isGated(sample.memoryClockMHz)) ? gatedTitle : undefined}><small>Clocks</small>{sample.clocksAvailable ? clockText(sample.gpuClockMHz, sample.memoryClockMHz) : '–'}</span>
-            </div>
-            {#if sample.throttling}<p class="warn small throttle">Possible thermal throttling: clocks are down while the GPU is hot and busy.</p>{/if}
+            <GpuTelemetry {sample} name={gpu.name} />
             <div class="telemetry-charts">
               <div class="chart"><div class="row between small"><span>Temperature</span><strong>{current(sample.tempC, sample.tempAvailable, '°C')}</strong></div><SpeedChart points={telemetryPoints(sample, 'tempC')} {nowMs} label="GPU temperature" unit="°C" windowMinutes={10} empty="no readings" /></div>
               <div class="chart"><div class="row between small"><span>Power</span><strong>{current(sample.powerW, sample.powerAvailable, ' W')}</strong></div><SpeedChart points={telemetryPoints(sample, 'powerW')} {nowMs} label="GPU power" unit="W" windowMinutes={10} empty="no readings" /></div>
@@ -228,16 +223,11 @@
   .queue-note { border-top: 1px solid var(--border); padding-top: 10px; }
   .gpus { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin-top: 12px; }
   .gpu { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 8px; }
-  .telemetry { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; font-variant-numeric: tabular-nums; }
-  .telemetry span { display: grid; gap: 1px; }
-  .telemetry small { color: var(--muted); font-size: 10px; }
   .telemetry-charts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
   .chart { min-width: 0; border: 1px solid var(--border); border-radius: 7px; padding: 5px; }
-  .throttle { margin-top: 0; }
   .bar { height: 10px; border-radius: 5px; background: var(--code-bg); overflow: hidden; }
   .fill { height: 100%; background: var(--accent); transition: width 0.4s; }
   @media (max-width: 700px) {
     .cards, .windows, .charts, .telemetry-charts { grid-template-columns: 1fr; }
-    .telemetry { grid-template-columns: repeat(2, 1fr); }
   }
 </style>
