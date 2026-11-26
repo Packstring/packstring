@@ -20,6 +20,7 @@ import (
 	"github.com/packstring/packstring/internal/langateway"
 	"github.com/packstring/packstring/internal/logstore"
 	"github.com/packstring/packstring/internal/secret"
+	"github.com/packstring/packstring/internal/service"
 )
 
 const lanKeysPurpose = "Packstring LAN API keys v1"
@@ -50,7 +51,9 @@ type LANService struct {
 	loadErr error
 	lastErr error // why the last start failed, if it did
 
-	hits lanHits // recent authorized requests, for request history's key labels
+	hits       lanHits // recent authorized requests, for request history's key labels
+	pollCancel context.CancelFunc
+	pollWG     sync.WaitGroup
 }
 
 // lanHit is one authorized LAN request that had a key label.
@@ -154,7 +157,14 @@ func saveLANKeys(keys map[string]string) error {
 }
 
 // ServiceStartup starts the gateway only when sharing was explicitly enabled.
-func (s *LANService) ServiceStartup(context.Context, application.ServiceOptions) error {
+func (s *LANService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	if s.remoteOwned() {
+		s.startGatewayPoll(ctx)
+		if err := s.Apply(); err != nil {
+			logEvent("", logstore.Warn, "LAN sharing is not running: %v", err)
+		}
+		return nil
+	}
 	if err := s.Apply(); err != nil {
 		logEvent("", logstore.Warn, "LAN sharing is not running: %v", err)
 	}
@@ -162,6 +172,7 @@ func (s *LANService) ServiceStartup(context.Context, application.ServiceOptions)
 }
 
 func (s *LANService) ServiceShutdown() error {
+	s.stopGatewayPoll()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.closeLocked()
@@ -185,7 +196,32 @@ func (s *LANService) closeLocked() error {
 func (s *LANService) Apply() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !shouldStartLocalGateway(s.remoteOwned()) {
+		return s.applyRemoteLocked()
+	}
 	return s.applyLocked()
+}
+
+func shouldStartLocalGateway(serviceOwnsGateway bool) bool {
+	return !serviceOwnsGateway
+}
+
+// ServiceModeChanged switches ownership after an install or uninstall. The
+// GUI never binds a second listener while the Windows service is installed.
+func (s *LANService) ServiceModeChanged(installed bool) {
+	if installed {
+		s.mu.Lock()
+		if err := s.closeLocked(); err != nil {
+			logEvent("", logstore.Warn, "LAN gateway handoff: %v", err)
+		}
+		s.mu.Unlock()
+		s.startGatewayPoll(context.Background())
+	} else {
+		s.stopGatewayPoll()
+	}
+	if err := s.Apply(); err != nil {
+		logEvent("", logstore.Warn, "LAN sharing is not running: %v", err)
+	}
 }
 
 // SaveSharing saves the LAN settings and restarts only the gateway;
@@ -214,6 +250,9 @@ func (s *LANService) SaveSharing(share bool, address string, port int) error {
 
 // applyLocked records why the gateway isn't running, for Status.
 func (s *LANService) applyLocked() error {
+	if s.remoteOwned() {
+		return s.applyRemoteLocked()
+	}
 	err := s.startLocked()
 	s.lastErr = err
 	return err
@@ -278,6 +317,106 @@ func (s *LANService) startLocked() error {
 	return nil
 }
 
+func (s *LANService) remoteOwned() bool {
+	return s.sup != nil && s.sup.serviceClient() != nil
+}
+
+func (s *LANService) applyRemoteLocked() error {
+	if err := s.closeLocked(); err != nil {
+		s.lastErr = err
+		return err
+	}
+	set := s.settings.get()
+	client := s.sup.serviceClient()
+	if client == nil {
+		s.lastErr = service.ErrUnavailable
+		return service.ErrUnavailable
+	}
+	// The service answers gateway changes quickly; don't let a stuck pipe
+	// freeze the GUI.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if set.LANShare && s.loadErr != nil {
+		err := fmt.Errorf("read encrypted LAN API keys: %w", s.loadErr)
+		_, pushErr := client.ApplyGateway(ctx, &service.GatewayConfig{Listen: gatewayListen(set)})
+		if pushErr != nil {
+			err = pushErr
+		}
+		s.lastErr = err
+		return err
+	}
+	cfg, err := s.gatewayConfigLocked(set)
+	if err != nil {
+		s.lastErr = err
+		return err
+	}
+	if set.LANShare && len(cfg.KeyHashes) == 0 {
+		err := errors.New("LAN sharing needs at least one API key")
+		cfg.Enabled = false // revoke must not leave the old service key active
+		_, pushErr := client.ApplyGateway(ctx, &cfg)
+		if pushErr != nil {
+			err = pushErr
+		}
+		s.lastErr = err
+		return err
+	}
+	status, err := client.ApplyGateway(ctx, &cfg)
+	if err != nil {
+		s.lastErr = err
+		return err
+	}
+	s.lastErr = nil
+	s.addGatewayHits(status.Hits)
+	return nil
+}
+
+func (s *LANService) gatewayConfigLocked(set Settings) (service.GatewayConfig, error) {
+	cfg := service.GatewayConfig{Enabled: set.LANShare}
+	cfg.Listen = gatewayListen(set)
+	if set.LANShare {
+		if err := validLANAddress(set.LANAddress); err != nil {
+			return service.GatewayConfig{}, err
+		}
+		port := set.LANPort
+		if port == 0 {
+			port = 8081
+		}
+		if port < 1 || port > 65535 {
+			return service.GatewayConfig{}, fmt.Errorf("invalid LAN port %d", port)
+		}
+	}
+	ids := make([]string, 0, len(s.keys))
+	for id := range s.keys {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		key := s.keys[id]
+		info := LANKeyInfo{ID: id}
+		for _, item := range set.LANKeys {
+			if item.ID == id {
+				info = item
+				break
+			}
+		}
+		hash, err := langateway.HashKey(key, info.Label, info.Last4)
+		if err != nil {
+			return service.GatewayConfig{}, err
+		}
+		hash.ID = id
+		cfg.KeyHashes = append(cfg.KeyHashes, hash)
+	}
+	return cfg, nil
+}
+
+func gatewayListen(set Settings) string {
+	port := set.LANPort
+	if port == 0 {
+		port = 8081
+	}
+	return net.JoinHostPort(set.LANAddress, fmt.Sprintf("%d", port))
+}
+
 func validLANAddress(address string) error {
 	if address == "" {
 		return errors.New("choose a network interface before enabling LAN sharing")
@@ -292,10 +431,34 @@ func validLANAddress(address string) error {
 // Status is intentionally small; the actual key material never crosses into
 // the frontend.
 func (s *LANService) Status() LANStatus {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	set := s.settings.get()
 	status := LANStatus{URL: clientLANURL(set)}
+	if s.remoteOwned() {
+		client := s.sup.serviceClient()
+		if client == nil {
+			status.Error = service.ErrUnavailable.Error()
+			return status
+		}
+		// Polled in the background: a hung service must not block shutdown.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		remote, err := client.GatewayStatus(ctx)
+		if err != nil {
+			status.Error = err.Error()
+			return status
+		}
+		s.addGatewayHits(remote.Hits)
+		status.Running, status.Error = remote.Running, remote.Error
+		if remote.URL != "" {
+			status.URL = remote.URL
+		}
+		if set.LANShare && !status.Running && status.Error == "" {
+			status.Error = "LAN sharing is not running"
+		}
+		return status
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.loadErr != nil {
 		status.Error = "encrypted LAN API keys could not be read"
 	}
@@ -308,6 +471,50 @@ func (s *LANService) Status() LANStatus {
 		}
 	}
 	return status
+}
+
+func (s *LANService) addGatewayHits(hits []service.GatewayHit) {
+	for _, hit := range hits {
+		if hit.ClientIP != "" && hit.Label != "" && !hit.At.IsZero() {
+			s.hits.add(lanHit{ip: hit.ClientIP, label: hit.Label, at: hit.At})
+		}
+	}
+}
+
+func (s *LANService) startGatewayPoll(parent context.Context) {
+	s.mu.Lock()
+	if s.pollCancel != nil {
+		s.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(parent)
+	s.pollCancel = cancel
+	s.pollWG.Add(1)
+	s.mu.Unlock()
+	go func() {
+		defer s.pollWG.Done()
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			_ = s.Status()
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+}
+
+func (s *LANService) stopGatewayPoll() {
+	s.mu.Lock()
+	cancel := s.pollCancel
+	s.pollCancel = nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		s.pollWG.Wait()
+	}
 }
 
 func clientLANURL(set Settings) string {
@@ -386,7 +593,7 @@ func (s *LANService) GenerateKey(label string) (LANKeyCreated, error) {
 		_ = saveLANKeys(old)
 		return LANKeyCreated{}, err
 	}
-	if s.settings.get().LANShare {
+	if s.settings.get().LANShare || s.remoteOwned() {
 		if err := s.applyLocked(); err != nil {
 			logEvent("", logstore.Warn, "LAN API key saved, but the gateway is not running: %v", err)
 		}
@@ -420,7 +627,7 @@ func (s *LANService) RevokeKey(id string) error {
 		_ = saveLANKeys(old)
 		return err
 	}
-	if set.LANShare {
+	if set.LANShare || s.remoteOwned() {
 		return s.applyLocked()
 	}
 	return nil

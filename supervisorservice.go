@@ -227,13 +227,26 @@ func (s *SupervisorService) Info() SupervisorInfo { return s.info() }
 
 // Start launches llama-swap. If the supervisor it picked up was retired by
 // a settings save meanwhile, it tries once more with the new one.
+// remoteStartTimeout bounds a service start or restart: long enough for
+// llama-swap's own startup wait, short enough that a hung pipe can't freeze
+// the GUI.
+const remoteStartTimeout = 60 * time.Second
+
 func (s *SupervisorService) Start() error {
 	s.mu.Lock()
 	remote := s.remote
 	s.mu.Unlock()
 	if remote != nil {
 		s.grantServiceAccess(true)
-		return remote.Start(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), remoteStartTimeout)
+		defer cancel()
+		err := remote.Start(ctx)
+		if err == nil && s.lan != nil {
+			if applyErr := s.lan.Apply(); applyErr != nil {
+				logEvent("", logstore.Warn, "LAN sharing is not running: %v", applyErr)
+			}
+		}
+		return err
 	}
 	for attempt := 0; ; attempt++ {
 		s.mu.Lock()
@@ -268,7 +281,15 @@ func (s *SupervisorService) Restart() error {
 	s.mu.Unlock()
 	if remote != nil {
 		s.grantServiceAccess(true)
-		return remote.Restart(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), remoteStartTimeout)
+		defer cancel()
+		err := remote.Restart(ctx)
+		if err == nil && s.lan != nil {
+			if applyErr := s.lan.Apply(); applyErr != nil {
+				logEvent("", logstore.Warn, "LAN sharing is not running: %v", applyErr)
+			}
+		}
+		return err
 	}
 	if err := s.Stop(); err != nil {
 		return err
@@ -412,6 +433,9 @@ func (s *SupervisorService) InstallService() error {
 	s.detectService()
 	s.rebuild()
 	s.startRemotePoll(context.Background())
+	if s.lan != nil {
+		s.lan.ServiceModeChanged(true)
+	}
 	return nil
 }
 
@@ -436,7 +460,16 @@ func (s *SupervisorService) UninstallService() error {
 	s.mu.Unlock()
 	s.remoteWG.Wait()
 	s.rebuild()
+	if s.lan != nil {
+		s.lan.ServiceModeChanged(false)
+	}
 	return nil
+}
+
+func (s *SupervisorService) serviceClient() *service.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.remote
 }
 
 func (s *SupervisorService) startRemotePoll(parent context.Context) {

@@ -164,6 +164,24 @@ func secureTree(dir, sddl string) error {
 		admins, nil, dacl, nil)
 }
 
+// protectGatewayFile removes the installing user's inherited read ACE from
+// the service's hashed LAN-key state. The service still needs full access to
+// replace this file when the GUI pushes new settings.
+func protectGatewayFile(path string) error {
+	sddl := "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + ServiceSID(ServiceName) + ")"
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(filepath.Clean(path), windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil, nil, dacl, nil)
+}
+
 // requirePrivileges limits the service to the one privilege it needs.
 // Service accounts otherwise get SeImpersonatePrivilege, which known exploits
 // turn into SYSTEM; llama-swap runs what the user's config says, so the

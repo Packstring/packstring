@@ -2,7 +2,9 @@ package service
 
 import (
 	"errors"
+	"net"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/packstring/packstring/internal/supervisor"
@@ -28,6 +30,24 @@ func checkReload(current Config, next *Config) error {
 	same := func(a, b string) bool { return strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) }
 	if !same(next.Binary, current.Binary) || !same(next.Config, current.Config) || next.UserSID != current.UserSID {
 		return ErrReloadNeedsReinstall
+	}
+	return nil
+}
+
+func validateGatewayConfig(cfg GatewayConfig) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	if len(cfg.KeyHashes) == 0 {
+		return errors.New("LAN gateway needs at least one key hash")
+	}
+	host, portText, err := net.SplitHostPort(cfg.Listen)
+	if err != nil || net.ParseIP(host) == nil || net.ParseIP(host).To4() == nil {
+		return errors.New("LAN gateway listen address must be an IPv4 address")
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return errors.New("LAN gateway listen port is invalid")
 	}
 	return nil
 }

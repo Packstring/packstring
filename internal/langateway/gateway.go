@@ -4,8 +4,11 @@ package langateway
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -18,6 +21,71 @@ import (
 )
 
 const DefaultMaxBodyBytes int64 = 32 << 20
+
+// KeyHash is the service-safe representation of one LAN key. It contains no
+// secret material: the salt and derived value are enough to verify a key.
+type KeyHash struct {
+	ID    string `json:"id"`
+	Salt  string `json:"salt"`
+	Hash  string `json:"hash"`
+	Label string `json:"label"`
+	Last4 string `json:"last4"`
+}
+
+// HashKey creates a salted verifier for a LAN key. The plaintext key is only
+// accepted here so the GUI can derive what it sends to the service.
+//
+// Keys are 256-bit random values Packstring generates, so a single salted
+// HMAC-SHA256 is enough (as for API tokens): there is nothing to brute-force,
+// and a slow KDF would cost every request, keys x iterations, before
+// authentication, handing unauthenticated clients a CPU lever.
+func HashKey(key, label, last4 string) (KeyHash, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return KeyHash{}, err
+	}
+	derived := keyMAC([]byte(key), salt)
+	return KeyHash{
+		Salt:  base64.RawURLEncoding.EncodeToString(salt),
+		Hash:  base64.RawURLEncoding.EncodeToString(derived),
+		Label: label,
+		Last4: last4,
+	}, nil
+}
+
+// VerifyKey checks a plaintext key against service-safe verifiers. Every
+// configured verifier is evaluated so a key's position is not observable.
+func VerifyKey(key string, hashes []KeyHash) (bool, string) {
+	matched := 0
+	label := ""
+	for _, verifier := range hashes {
+		salt, saltErr := base64.RawURLEncoding.DecodeString(verifier.Salt)
+		expected, hashErr := base64.RawURLEncoding.DecodeString(verifier.Hash)
+		if saltErr != nil {
+			salt = nil
+		}
+		if hashErr != nil || len(expected) != sha256.Size {
+			expected = make([]byte, sha256.Size)
+		}
+		candidate := keyMAC([]byte(key), salt)
+		match := subtle.ConstantTimeCompare(candidate, expected)
+		if saltErr != nil || hashErr != nil {
+			match = 0
+		}
+		matched |= match
+		if match == 1 {
+			label = safeLabel(verifier.Label)
+		}
+	}
+	return matched == 1, label
+}
+
+// keyMAC is HMAC-SHA256 keyed by the per-key salt.
+func keyMAC(key, salt []byte) []byte {
+	mac := hmac.New(sha256.New, salt)
+	mac.Write(key)
+	return mac.Sum(nil)
+}
 
 // RequestLog is safe to write to an application log. It contains no key or
 // request body.
@@ -34,6 +102,7 @@ type Config struct {
 	ListenAddress string
 	Upstream      string
 	Keys          []string
+	KeyHashes     []KeyHash
 	KeyLabels     map[string]string // key material stays in memory; labels are safe metadata
 	MaxBodyBytes  int64
 	Log           func(RequestLog)
@@ -45,6 +114,7 @@ type Gateway struct {
 	proxy        *httputil.ReverseProxy
 	log          func(RequestLog)
 	keys         []string
+	keyHashes    []KeyHash
 	keyLabels    map[string]string
 	maxBodyBytes int64
 	address      string
@@ -75,7 +145,7 @@ func New(cfg Config) (*Gateway, error) {
 			keys = append(keys, k)
 		}
 	}
-	if len(keys) == 0 {
+	if len(keys) == 0 && len(cfg.KeyHashes) == 0 {
 		return nil, errors.New("LAN gateway needs at least one key")
 	}
 
@@ -94,7 +164,8 @@ func New(cfg Config) (*Gateway, error) {
 	for key, label := range cfg.KeyLabels {
 		labels[key] = safeLabel(label)
 	}
-	g := &Gateway{proxy: p, log: cfg.Log, address: cfg.ListenAddress, keyLabels: labels}
+	hashes := append([]KeyHash(nil), cfg.KeyHashes...)
+	g := &Gateway{proxy: p, log: cfg.Log, address: cfg.ListenAddress, keyLabels: labels, keyHashes: hashes}
 	g.server = &http.Server{Handler: http.HandlerFunc(g.handler), ReadHeaderTimeout: 10 * time.Second}
 	// The limit is attached to each request by handler; retaining it here
 	// avoids putting it in a mutable handler closure.
@@ -184,7 +255,7 @@ func (g *Gateway) handler(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(rec, r)
 		return
 	}
-	ok, matched := authorizedKey(r.Header.Get("Authorization"), g.keys, g.keyLabels)
+	ok, matched := authorizedKey(r.Header.Get("Authorization"), g.keys, g.keyLabels, g.keyHashes)
 	if !ok {
 		rec.Header().Set("WWW-Authenticate", `Bearer realm="Packstring LAN API"`)
 		http.Error(rec, "authorization required", http.StatusUnauthorized)
@@ -213,7 +284,7 @@ func authorized(header string, keys []string) bool {
 	return ok
 }
 
-func authorizedKey(header string, keys []string, labels map[string]string) (bool, string) {
+func authorizedKey(header string, keys []string, labels map[string]string, hashed ...[]KeyHash) (bool, string) {
 	const prefix = "Bearer "
 	if !strings.HasPrefix(header, prefix) {
 		return false, ""
@@ -233,6 +304,13 @@ func authorizedKey(header string, keys []string, labels map[string]string) (bool
 		}
 	}
 	if matched != 1 {
+		if len(hashed) == 0 {
+			return false, ""
+		}
+		hashMatched, label := VerifyKey(header[len(prefix):], hashed[0])
+		if hashMatched {
+			return true, label
+		}
 		return false, ""
 	}
 	return true, safeLabel(labels[matchedKey])

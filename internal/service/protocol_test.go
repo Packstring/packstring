@@ -25,6 +25,21 @@ func TestMessageRoundTrip(t *testing.T) {
 	}
 }
 
+func TestGatewayMessageRoundTrip(t *testing.T) {
+	in := Request{Version: ProtocolVersion, ID: "8", Action: ActionGateway, Gateway: &GatewayConfig{Enabled: true, Listen: "192.168.1.2:8081"}}
+	b, err := EncodeMessage(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out Request
+	if err := DecodeMessage(bytes.TrimSuffix(b, []byte{'\n'}), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Action != ActionGateway || out.Gateway == nil || !out.Gateway.Enabled || out.Gateway.Listen != in.Gateway.Listen {
+		t.Fatalf("gateway round trip mismatch: %#v", out)
+	}
+}
+
 func TestReadWriteMessage(t *testing.T) {
 	var b bytes.Buffer
 	if err := WriteMessage(&b, Response{Version: ProtocolVersion, ID: "1", OK: true}); err != nil {
