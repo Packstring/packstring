@@ -312,6 +312,17 @@ func (s *SupervisorService) Logs(n int) []string {
 	return sup.Logs(n)
 }
 
+// syncServiceModels closes the short window in which an intentional unload
+// could happen between two service /running polls.
+func (s *SupervisorService) syncServiceModels() {
+	s.mu.Lock()
+	remote := s.remote
+	s.mu.Unlock()
+	if remote != nil {
+		_ = remote.SyncRunning(context.Background())
+	}
+}
+
 func (s *SupervisorService) remoteLinesSince(ctx context.Context, seq int64) ([]service.LogLine, int64, error) {
 	s.mu.Lock()
 	remote := s.remote
@@ -358,7 +369,7 @@ func (s *SupervisorService) SaveSettings(set Settings) error {
 			return err
 		}
 		if _, err := s.settings.update(func(cur *Settings) {
-			cur.LlamaSwapPath, cur.ConfigPath, cur.Listen, cur.AutoStart = set.LlamaSwapPath, set.ConfigPath, set.Listen, set.AutoStart
+			cur.LlamaSwapPath, cur.ConfigPath, cur.Listen, cur.AutoStart, cur.RestoreLastModels = set.LlamaSwapPath, set.ConfigPath, set.Listen, set.AutoStart, set.RestoreLastModels
 		}); err != nil {
 			return err
 		}
@@ -382,7 +393,7 @@ func (s *SupervisorService) SaveSettings(set Settings) error {
 		return err
 	}
 	_, err := s.settings.update(func(cur *Settings) {
-		cur.LlamaSwapPath, cur.ConfigPath, cur.Listen, cur.AutoStart = set.LlamaSwapPath, set.ConfigPath, set.Listen, set.AutoStart
+		cur.LlamaSwapPath, cur.ConfigPath, cur.Listen, cur.AutoStart, cur.RestoreLastModels = set.LlamaSwapPath, set.ConfigPath, set.Listen, set.AutoStart, set.RestoreLastModels
 		cur.ShowHistoryBodies = set.ShowHistoryBodies
 	})
 	s.rebuild() // even if saving failed: the old supervisor is closed
@@ -411,7 +422,7 @@ func (s *SupervisorService) resolvedServiceConfig(set Settings) (service.Config,
 	if err != nil {
 		return service.Config{}, fmt.Errorf("config: %w", err)
 	}
-	return service.Config{Binary: binary, Config: config, Listen: listenOrDefault(set)}, nil
+	return service.Config{Binary: binary, Config: config, Listen: listenOrDefault(set), RestoreLastModels: set.RestoreLastModels}, nil
 }
 
 // InstallService elevates once, then the service owns llama-swap across GUI
@@ -501,7 +512,8 @@ func (s *SupervisorService) remoteRefresh() {
 	s.grantServiceAccess(false)
 	info := s.info()
 	s.mu.Lock()
-	changed := !s.remoteHaveLast || info.State != s.remoteLast.State || info.Error != s.remoteLast.Error || info.PID != s.remoteLast.PID
+	changed := !s.remoteHaveLast || info.State != s.remoteLast.State || info.Error != s.remoteLast.Error || info.PID != s.remoteLast.PID ||
+		info.RestoreState != s.remoteLast.RestoreState || info.RestoreMessage != s.remoteLast.RestoreMessage || info.RestoreCount != s.remoteLast.RestoreCount
 	s.remoteLast, s.remoteHaveLast = info, true
 	s.mu.Unlock()
 	if changed {

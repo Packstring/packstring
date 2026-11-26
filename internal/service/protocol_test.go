@@ -11,7 +11,7 @@ import (
 )
 
 func TestMessageRoundTrip(t *testing.T) {
-	in := Request{Version: ProtocolVersion, ID: "7", Action: ActionReload, Config: &Config{Binary: `C:\llama-swap.exe`, Listen: "127.0.0.1:8080"}}
+	in := Request{Version: ProtocolVersion, ID: "7", Action: ActionReload, Config: &Config{Binary: `C:\llama-swap.exe`, Listen: "127.0.0.1:8080", RestoreLastModels: true}}
 	b, err := EncodeMessage(in)
 	if err != nil {
 		t.Fatal(err)
@@ -20,8 +20,18 @@ func TestMessageRoundTrip(t *testing.T) {
 	if err := DecodeMessage(bytes.TrimSuffix(b, []byte{'\n'}), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.ID != in.ID || out.Action != in.Action || out.Config == nil || out.Config.Binary != in.Config.Binary {
+	if out.ID != in.ID || out.Action != in.Action || out.Config == nil || out.Config.Binary != in.Config.Binary || !out.Config.RestoreLastModels {
 		t.Fatalf("round trip mismatch: %#v", out)
+	}
+}
+
+func TestResponseOmitsRestoreFieldsWhenIdle(t *testing.T) {
+	b, err := EncodeMessage(Response{Version: ProtocolVersion, ID: "1", OK: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte("restoreState")) || bytes.Contains(b, []byte("restoreMessage")) {
+		t.Fatalf("idle restore fields were not omitted: %s", b)
 	}
 }
 
@@ -69,6 +79,20 @@ func TestClientReturnsServiceError(t *testing.T) {
 	}))
 	if _, err := c.Status(context.Background()); err == nil || err.Error() != "not ready" {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestClientCopiesRestoreStatus(t *testing.T) {
+	c := NewClient(TransportFunc(func(context.Context, Request) (Response, error) {
+		return Response{
+			Version: ProtocolVersion, ID: "1", OK: true,
+			Status:       &supervisor.Status{State: supervisor.Running},
+			RestoreState: "restored", RestoreMessage: "Restored 2 models", RestoreCount: 2,
+		}, nil
+	}))
+	status, err := c.Status(context.Background())
+	if err != nil || status.RestoreState != "restored" || status.RestoreMessage != "Restored 2 models" || status.RestoreCount != 2 {
+		t.Fatalf("status = %#v, err = %v", status, err)
 	}
 }
 

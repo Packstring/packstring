@@ -52,6 +52,12 @@ func TestDefaultSettingsLoadReadmeImages(t *testing.T) {
 	}
 }
 
+func TestDefaultSettingsRestoreLastModels(t *testing.T) {
+	if !defaultSettings().RestoreLastModels {
+		t.Fatal("service should restore last models by default")
+	}
+}
+
 func TestBenchmarkSelectionSettingPersists(t *testing.T) {
 	if !defaultSettings().UseBenchmarkSelection {
 		t.Fatal("benchmark selection should be enabled by default")

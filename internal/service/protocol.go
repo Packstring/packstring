@@ -32,6 +32,7 @@ const (
 	ActionStatus      Action = "status"
 	ActionLogs        Action = "logs"
 	ActionReload      Action = "reload"
+	ActionSyncRunning Action = "sync-running"
 	ActionLinesSince  Action = "lines-since"
 	ActionListDevices Action = "list-devices"
 	ActionGateway     Action = "gateway"
@@ -40,10 +41,11 @@ const (
 // Config is the service-owned launch configuration. These are resolved paths,
 // not environment-relative defaults: the service account has its own profile.
 type Config struct {
-	Binary  string `json:"binary"`
-	Config  string `json:"config"`
-	Listen  string `json:"listen"`
-	UserSID string `json:"userSid"`
+	Binary            string `json:"binary"`
+	Config            string `json:"config"`
+	Listen            string `json:"listen"`
+	UserSID           string `json:"userSid"`
+	RestoreLastModels bool   `json:"restoreLastModels"`
 }
 
 // Request is a single newline-delimited JSON message.
@@ -83,16 +85,19 @@ type GatewayStatus struct {
 
 // Response is the matching reply. Only fields needed by the action are set.
 type Response struct {
-	Version      int                `json:"version"`
-	ID           string             `json:"id"`
-	OK           bool               `json:"ok"`
-	Error        string             `json:"error,omitempty"`
-	Status       *supervisor.Status `json:"status,omitempty"`
-	Logs         []string           `json:"logs,omitempty"`
-	DeviceOutput string             `json:"deviceOutput,omitempty"`
-	Lines        []LogLine          `json:"lines,omitempty"`
-	NextSeq      int64              `json:"nextSeq,omitempty"`
-	Gateway      *GatewayStatus     `json:"gateway,omitempty"`
+	Version        int                `json:"version"`
+	ID             string             `json:"id"`
+	OK             bool               `json:"ok"`
+	Error          string             `json:"error,omitempty"`
+	Status         *supervisor.Status `json:"status,omitempty"`
+	Logs           []string           `json:"logs,omitempty"`
+	DeviceOutput   string             `json:"deviceOutput,omitempty"`
+	Lines          []LogLine          `json:"lines,omitempty"`
+	NextSeq        int64              `json:"nextSeq,omitempty"`
+	Gateway        *GatewayStatus     `json:"gateway,omitempty"`
+	RestoreState   string             `json:"restoreState,omitempty"`
+	RestoreMessage string             `json:"restoreMessage,omitempty"`
+	RestoreCount   int                `json:"restoreCount,omitempty"`
 }
 
 // LogLine is a durable llama-swap or service event with its service sequence.
@@ -217,7 +222,9 @@ func (c *Client) Status(ctx context.Context) (supervisor.Status, error) {
 	if r.Status == nil {
 		return supervisor.Status{}, errors.New("service response has no status")
 	}
-	return *r.Status, nil
+	status := *r.Status
+	status.RestoreState, status.RestoreMessage, status.RestoreCount = r.RestoreState, r.RestoreMessage, r.RestoreCount
+	return status, nil
 }
 
 func (c *Client) Start(ctx context.Context) error {
@@ -256,6 +263,13 @@ func (c *Client) LinesSince(ctx context.Context, seq int64) ([]LogLine, int64, e
 
 func (c *Client) Reload(ctx context.Context, cfg Config) error {
 	_, err := c.call(ctx, ActionReload, 0, &cfg)
+	return err
+}
+
+// SyncRunning tells the service to record the current /running response now.
+// The GUI uses it after an intentional unload, before the next poll interval.
+func (c *Client) SyncRunning(ctx context.Context) error {
+	_, err := c.call(ctx, ActionSyncRunning, 0, nil)
 	return err
 }
 

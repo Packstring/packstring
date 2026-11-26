@@ -181,6 +181,7 @@
 
   {#if info?.error && !running}<p class="err">{info.error}</p>{/if}
   {#if actionError}<p class="err">{actionError}</p>{/if}
+  {#if info?.restoreMessage}<p class="restore-status {info.restoreState === 'failed' || info.restoreState === 'blocked' ? 'warn' : ''}">{info.restoreMessage}</p>{/if}
 
   <div class="muted small paths">
     <div>Binary: <code>{info?.binary || 'not found'}</code></div>
@@ -214,6 +215,7 @@
         <div class="service-box">
           <strong>Windows service mode is on.</strong>
           <span class="muted small">llama-swap keeps serving after Packstring closes and starts at boot. It runs as its own low-rights Windows account, which can read only the llama-swap, build and model folders your config uses.</span>
+          <label class="check"><input type="checkbox" bind:checked={settings.restoreLastModels} /> Reload the last models when the service starts</label>
           <button disabled={busy} onclick={uninstallService}>Uninstall Windows service</button>
         </div>
       {:else}
@@ -309,6 +311,8 @@
   .small { font-size: 12px; }
   .version-warning { color: var(--warn); }
   .err { color: var(--err); margin: 0; }
+  .restore-status { color: var(--ok); margin: 0; font-size: 12px; }
+  .restore-status.warn { color: var(--warn); }
   .paths { display: grid; gap: 2px; }
   .pill { font-size: 11px; padding: 2px 10px; border-radius: 999px; border: 1px solid currentColor; text-transform: uppercase; color: var(--muted); }
   .pill.running { color: var(--ok); }

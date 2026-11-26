@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -179,6 +180,7 @@ func UninstallElevated() error {
 
 func InstallFromArgs(args []string) error {
 	cfg := Config{Binary: arg(args, "--binary"), Config: arg(args, "--config"), Listen: arg(args, "--listen")}
+	cfg.RestoreLastModels = true
 	if err := validateLaunchConfig(cfg); err != nil {
 		return err
 	}
@@ -436,6 +438,12 @@ func loadConfig() (Config, error) {
 	if err := DecodeMessage(b, &cfg); err != nil {
 		return Config{}, err
 	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err == nil {
+		if _, ok := fields["restoreLastModels"]; !ok {
+			cfg.RestoreLastModels = true
+		}
+	}
 	if err := validateConfig(cfg); err != nil {
 		return Config{}, err
 	}
@@ -477,7 +485,7 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 	changes <- svc.Status{State: svc.StartPending, WaitHint: 3000}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go rt.Start(ctx)
+	go rt.startInitial(ctx)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- rt.Serve(ctx) }()
 	changes <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
