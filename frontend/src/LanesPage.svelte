@@ -709,10 +709,10 @@
             </div>
             {#if s && (s.tempAvailable || s.powerAvailable || s.clocksAvailable || s.utilAvailable)}
               <div class="telemetry" aria-label="{l.gpu.name} live telemetry">
-                <span><small>GPU</small>{s.utilAvailable ? `${s.utilPct}%` : '–'}</span>
-                <span><small>Temp</small>{s.tempAvailable ? `${s.tempC}°C` : '–'}{#if s.hotspotC > 0}<em> / {s.hotspotC}°C hot</em>{/if}</span>
-                <span><small>Power</small>{s.powerAvailable ? `${s.powerW.toFixed(0)} W` : '–'}</span>
-                <span><small>Clocks</small>{s.clocksAvailable ? `${s.gpuClockMHz} / ${s.memoryClockMHz} MHz` : '–'}</span>
+                <div><small>Load</small><span>{s.utilAvailable ? `${s.utilPct}%` : '–'}</span></div>
+                <div title={s.hotspotC > 0 ? `Hotspot ${s.hotspotC}°C` : undefined}><small>Temp</small><span>{s.tempAvailable ? `${s.tempC}°C` : '–'}{#if s.hotspotC > 0}<em> · {s.hotspotC}° hot</em>{/if}</span></div>
+                <div><small>Power</small><span>{s.powerAvailable ? `${s.powerW.toFixed(0)} W` : '–'}</span></div>
+                <div title="GPU core / memory clock"><small>Clocks</small><span>{s.clocksAvailable ? `${s.gpuClockMHz} / ${s.memoryClockMHz} MHz` : '–'}</span></div>
               </div>
               {#if s.throttling}<p class="warn small throttle">Possible thermal throttling: clocks are down while hot and busy.</p>{/if}
             {/if}
@@ -785,7 +785,9 @@
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: grid; gap: 12px; }
   h2 { font-size: 16px; }
   h3 { font-size: 14px; margin-top: 8px; }
-  .row { display: flex; align-items: center; gap: 8px; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .row button { white-space: nowrap; }
+  .row select.move { flex: 1 1 120px; min-width: 0; }
   .between { justify-content: space-between; }
   .muted { color: var(--muted); }
   .small { font-size: 12px; }
@@ -805,9 +807,10 @@
      unbreakable content (a long model name), which pushed everything past the edge. */
   .lane { min-width: 0; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 8px; align-content: start; background: var(--bg); }
   .lane-head { display: grid; gap: 6px; padding-bottom: 4px; min-width: 0; }
-  .telemetry { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
-  .telemetry span { display: grid; gap: 1px; min-width: 0; }
-  .telemetry small { color: var(--muted); font-size: 10px; }
+  .telemetry { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 6px 10px; border-radius: 6px; background: var(--code-bg); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .telemetry > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+  .telemetry small { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .telemetry span { white-space: nowrap; }
   .telemetry em { color: var(--muted); font-style: normal; font-size: 11px; }
   .throttle { margin: 0; }
   .capacity-warning { overflow-wrap: anywhere; }
