@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -79,6 +80,44 @@ type BenchSplitPlan struct {
 	Correction string                `json:"correction"`
 	Candidates []BenchSplitCandidate `json:"candidates"`
 }
+
+// BenchSweepOptions is the user-selected cross-product. Empty dimensions use
+// llama-bench's default for that setting.
+type BenchSweepOptions struct {
+	Batch      []int    `json:"batch"`
+	UBatch     []int    `json:"ubatch"`
+	FlashAttn  []string `json:"flashAttn"`
+	CacheTypeK []string `json:"cacheTypeK"`
+	CacheTypeV []string `json:"cacheTypeV"`
+	CPUMoE     []int    `json:"cpuMoe"`
+	Threads    []int    `json:"threads"`
+}
+
+type BenchSweepCandidate struct {
+	Settings bench.Settings `json:"settings"`
+	Fits     bool           `json:"fits"`
+	Selected bool           `json:"selected"`
+	Reason   string         `json:"reason"`
+	Needs    []GPUNeed      `json:"needs"`
+}
+
+// BenchSweepPlan is shown before a sweep starts. Runnable is a rectangular
+// subset because llama-bench can express a cross-product, not exclusions.
+type BenchSweepPlan struct {
+	GPU              int                   `json:"gpu"`
+	GPUName          string                `json:"gpuName"`
+	Device           string                `json:"device"`
+	BuildPath        string                `json:"buildPath"`
+	BuildLabel       string                `json:"buildLabel"`
+	Correction       string                `json:"correction"`
+	CombinationCount int                   `json:"combinationCount"`
+	SelectedCount    int                   `json:"selectedCount"`
+	EstimatedSeconds int                   `json:"estimatedSeconds"`
+	Runnable         bench.SweepSettings   `json:"runnable"`
+	Candidates       []BenchSweepCandidate `json:"candidates"`
+}
+
+const maxSweepCombinations = 40
 
 func NewBenchService(models *ModelsService, lanes *LanesService) *BenchService {
 	s := &BenchService{models: models, lanes: lanes}
@@ -239,6 +278,484 @@ func (s *BenchService) SplitPlan(modelPath, buildPath string) (BenchSplitPlan, e
 		plan.Candidates = append(plan.Candidates, candidate)
 	}
 	return plan, nil
+}
+
+func sweepSettings(o BenchSweepOptions, preset string) (bench.SweepSettings, error) {
+	base, err := bench.SettingsForPreset(preset)
+	if err != nil {
+		return bench.SweepSettings{}, err
+	}
+	return bench.SweepSettings{Prompt: base.Prompt, Generation: base.Generation, Repetitions: base.Repetitions, Depth: base.Depth,
+		Batch: o.Batch, UBatch: o.UBatch, FlashAttn: o.FlashAttn, CacheTypeK: o.CacheTypeK, CacheTypeV: o.CacheTypeV,
+		CPUMoE: o.CPUMoE, Threads: o.Threads}, nil
+}
+
+func (s *BenchService) sweepTarget(gpuIndex int, buildPath string) (benchTarget, gpu.GPU, error) {
+	g, ok := s.gpu(gpuIndex)
+	if !ok {
+		return benchTarget{}, gpu.GPU{}, fmt.Errorf("GPU %d is not installed", gpuIndex)
+	}
+	for _, view := range s.models.readyBackends() {
+		if !strings.EqualFold(filepath.Clean(view.Path), filepath.Clean(buildPath)) {
+			continue
+		}
+		if view.BenchPath == "" {
+			return benchTarget{}, gpu.GPU{}, fmt.Errorf("%s has no llama-bench.exe", view.Label)
+		}
+		if view.Error != "" {
+			return benchTarget{}, gpu.GPU{}, fmt.Errorf("%s is unavailable: %s", view.Label, view.Error)
+		}
+		for _, d := range view.Devices {
+			if d.GPU == gpuIndex {
+				return benchTarget{view: view, device: d.Name}, g, nil
+			}
+		}
+		return benchTarget{}, gpu.GPU{}, fmt.Errorf("%s cannot use %s", view.Label, g.Name)
+	}
+	return benchTarget{}, gpu.GPU{}, fmt.Errorf("build is no longer installed: %s", buildPath)
+}
+
+func sweepCombinations(s bench.SweepSettings) []bench.Settings {
+	values := func(values []int) []int {
+		if len(values) == 0 {
+			return []int{0}
+		}
+		return values
+	}
+	stringsFor := func(values []string) []string {
+		if len(values) == 0 {
+			return []string{""}
+		}
+		return values
+	}
+	var out []bench.Settings
+	for _, batch := range values(s.Batch) {
+		for _, ubatch := range values(s.UBatch) {
+			for _, flash := range stringsFor(s.FlashAttn) {
+				for _, k := range stringsFor(s.CacheTypeK) {
+					for _, v := range stringsFor(s.CacheTypeV) {
+						for _, cpu := range values(s.CPUMoE) {
+							for _, threads := range values(s.Threads) {
+								out = append(out, bench.Settings{Prompt: s.Prompt, Generation: s.Generation, Repetitions: s.Repetitions, Depth: s.Depth,
+									Batch: batch, UBatch: ubatch, FlashAttn: flash, CacheTypeK: k, CacheTypeV: v, CPUMoE: cpu, Threads: threads})
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func sweepValueKey(s bench.Settings, dimension string) string {
+	switch dimension {
+	case "batch":
+		return fmt.Sprint(s.Batch)
+	case "ubatch":
+		return fmt.Sprint(s.UBatch)
+	case "flash":
+		return s.FlashAttn
+	case "k":
+		return s.CacheTypeK
+	case "v":
+		return s.CacheTypeV
+	case "cpu":
+		return fmt.Sprint(s.CPUMoE)
+	case "threads":
+		return fmt.Sprint(s.Threads)
+	default:
+		return ""
+	}
+}
+
+type sweepDimension struct {
+	name   string
+	values []string
+}
+
+func sweepDimensions(s bench.SweepSettings) []sweepDimension {
+	var out []sweepDimension
+	addInts := func(name string, values []int) {
+		if len(values) == 0 {
+			return
+		}
+		v := make([]string, len(values))
+		for i, n := range values {
+			v[i] = fmt.Sprint(n)
+		}
+		out = append(out, sweepDimension{name, v})
+	}
+	addStrings := func(name string, values []string) {
+		if len(values) > 0 {
+			out = append(out, sweepDimension{name, append([]string(nil), values...)})
+		}
+	}
+	addInts("batch", s.Batch)
+	addInts("ubatch", s.UBatch)
+	addStrings("flash", s.FlashAttn)
+	addStrings("k", s.CacheTypeK)
+	addStrings("v", s.CacheTypeV)
+	addInts("cpu", s.CPUMoE)
+	addInts("threads", s.Threads)
+	return out
+}
+
+func sweepRunnable(original bench.SweepSettings, candidates []BenchSweepCandidate) (bench.SweepSettings, int) {
+	dims := sweepDimensions(original)
+	active := map[string]map[string]bool{}
+	for _, d := range dims {
+		active[d.name] = map[string]bool{}
+		for _, value := range d.values {
+			active[d.name][value] = true
+		}
+	}
+	for {
+		var bad []bench.Settings
+		for _, c := range candidates {
+			if c.Fits && allActive(c.Settings, active) {
+				continue
+			}
+			if allActive(c.Settings, active) {
+				bad = append(bad, c.Settings)
+			}
+		}
+		if len(bad) == 0 {
+			break
+		}
+		bestDim, bestValue, bestCount := "", "", 0
+		for _, d := range dims {
+			if len(active[d.name]) <= 1 {
+				continue
+			}
+			for value := range active[d.name] {
+				count := 0
+				for _, c := range bad {
+					if sweepValueKey(c, d.name) == value {
+						count++
+					}
+				}
+				if count > bestCount {
+					bestDim, bestValue, bestCount = d.name, value, count
+				}
+			}
+		}
+		if bestDim == "" { // no safe rectangle exists
+			return bench.SweepSettings{}, 0
+		}
+		delete(active[bestDim], bestValue)
+	}
+	out := original
+	for _, d := range dims {
+		var values []string
+		for _, value := range d.values {
+			if active[d.name][value] {
+				values = append(values, value)
+			}
+		}
+		switch d.name {
+		case "batch":
+			out.Batch = intsFromStrings(values)
+		case "ubatch":
+			out.UBatch = intsFromStrings(values)
+		case "flash":
+			out.FlashAttn = values
+		case "k":
+			out.CacheTypeK = values
+		case "v":
+			out.CacheTypeV = values
+		case "cpu":
+			out.CPUMoE = intsFromStrings(values)
+		case "threads":
+			out.Threads = intsFromStrings(values)
+		}
+	}
+	count := len(sweepCombinations(out))
+	for i := range candidates {
+		candidates[i].Selected = candidates[i].Fits && allActive(candidates[i].Settings, active)
+	}
+	return out, count
+}
+
+func allActive(s bench.Settings, active map[string]map[string]bool) bool {
+	for dim, values := range active {
+		if !values[sweepValueKey(s, dim)] {
+			return false
+		}
+	}
+	return true
+}
+
+func intsFromStrings(values []string) []int {
+	out := make([]int, len(values))
+	for i, value := range values {
+		out[i], _ = strconv.Atoi(value)
+	}
+	return out
+}
+
+func (s *BenchService) SweepPlan(modelPath string, gpuIndex int, buildPath, preset string, options BenchSweepOptions) (BenchSweepPlan, error) {
+	if _, err := os.Stat(modelPath); err != nil {
+		return BenchSweepPlan{}, fmt.Errorf("model: %w", err)
+	}
+	target, g, err := s.sweepTarget(gpuIndex, buildPath)
+	if err != nil {
+		return BenchSweepPlan{}, err
+	}
+	settings, err := sweepSettings(options, preset)
+	if err != nil {
+		return BenchSweepPlan{}, err
+	}
+	count := settings.Count()
+	if count == 0 || count > maxSweepCombinations {
+		return BenchSweepPlan{}, fmt.Errorf("sweep has %d combinations; choose at most %d", count, maxSweepCombinations)
+	}
+	free := s.models.freeMiB()
+	freeMiB, ok := free[g.Index]
+	if !ok {
+		return BenchSweepPlan{}, fmt.Errorf("free VRAM for %s is unavailable", g.Name)
+	}
+	estimated, err := estimator.Estimate(estimator.Request{Model: modelPath, Ctx: max(defaultCtx, settings.Depth), KVTypeK: "f16", KVTypeV: "f16", FlashAttn: true})
+	if err != nil {
+		return BenchSweepPlan{}, fmt.Errorf("could not estimate VRAM for %s: %w", filepath.Base(modelPath), err)
+	}
+	if len(estimated.PerGPUMiB) == 0 {
+		return BenchSweepPlan{}, fmt.Errorf("could not estimate VRAM for %s: the estimate has no GPU figure", filepath.Base(modelPath))
+	}
+	correction := s.lanes.correction(target.view.Framework)
+	if correction.Count < 3 {
+		correction = s.lanes.correction(preferredFramework(g))
+	}
+	margin := sweepMargin(g)
+	other := s.lanes.otherMiB(s.lanes.gpuInfo())
+	plan := BenchSweepPlan{GPU: g.Index, GPUName: g.Name, Device: target.device, BuildPath: target.view.Path, BuildLabel: target.view.Label,
+		Correction: calibration.Note(correction), CombinationCount: count, EstimatedSeconds: max(5, count*4)}
+	for _, combination := range sweepCombinations(settings) {
+		candidate := BenchSweepCandidate{Settings: combination}
+		ctx := max(defaultCtx, combination.Depth)
+		kvK, kvV := combination.CacheTypeK, combination.CacheTypeV
+		if kvK == "" {
+			kvK = "f16"
+		}
+		if kvV == "" {
+			kvV = "f16" // llama-bench's -ctv default, independent of -ctk
+		}
+		attn := strings.ToLower(combination.FlashAttn) != "off"
+		est, estimateErr := estimator.Estimate(estimator.Request{Model: modelPath, Ctx: ctx, KVTypeK: kvK, KVTypeV: kvV, FlashAttn: attn})
+		need := estimated.PerGPUMiB[0]
+		if estimateErr == nil && len(est.PerGPUMiB) > 0 {
+			need = est.PerGPUMiB[0]
+		}
+		if bench.QuantizedVNeedsFlash(combination) {
+			candidate.Reason = "a quantized V cache needs flash attention on (llama.cpp refuses it, which would stop the sweep)"
+		} else if estimateErr != nil {
+			candidate.Reason = "could not estimate VRAM: " + estimateErr.Error()
+		} else if combination.CPUMoE > 0 {
+			_, perLayer, layerErr := estimator.ExpertLayers(modelPath)
+			if layerErr != nil {
+				candidate.Reason = "could not read MoE layers: " + layerErr.Error()
+			} else {
+				need -= combination.CPUMoE * perLayer
+			}
+		}
+		need = calibration.ApplyMiB(need, correction)
+		candidate.Needs = []GPUNeed{{GPU: g.Index, Device: target.device, NeedMiB: need, FreeMiB: freeMiB, PoolMiB: g.TotalMiB - headroomMiB, TotalMiB: g.TotalMiB}}
+		if candidate.Reason == "" && need > 0 && need <= freeMiB-margin && need <= g.TotalMiB-headroomMiB {
+			candidate.Fits = true
+			candidate.Needs[0].Status = FitNow
+		} else if candidate.Reason == "" {
+			candidate.Reason = fmt.Sprintf("needs %.1f GiB, but only %.1f GiB is free with the %d MiB safety margin", gib(need), gib(freeMiB), margin)
+			candidate.Needs[0].Status = fitOn(need, g, free, other)
+		}
+		plan.Candidates = append(plan.Candidates, candidate)
+	}
+	runnable, selected := sweepRunnable(settings, plan.Candidates)
+	if selected == 0 {
+		return BenchSweepPlan{}, errors.New("no sweep combination can run on this GPU (VRAM safety margin, or settings llama.cpp refuses)")
+	}
+	plan.Runnable, plan.SelectedCount = runnable, selected
+	return plan, nil
+}
+
+func sweepMargin(g gpu.GPU) int {
+	// NVIDIA's Windows memory manager spills an over-capacity allocation into
+	// shared memory instead of failing; leave a larger gap for that slow path.
+	if strings.EqualFold(g.Vendor, "nvidia") {
+		return 1024
+	}
+	return 512
+}
+
+// RunSweep launches one llama-bench cross-product for the safe rectangle from
+// SweepPlan. It shares the ordinary benchmark guard and cancellation path.
+func (s *BenchService) RunSweep(modelPath string, gpuIndex int, buildPath, preset string, options BenchSweepOptions) error {
+	if s.store == nil {
+		return errors.New("benchmark results file is unavailable")
+	}
+	plan, err := s.SweepPlan(modelPath, gpuIndex, buildPath, preset, options)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	if s.running {
+		s.mu.Unlock()
+		cancel()
+		return errors.New("a benchmark is already running")
+	}
+	s.running, s.cancel, s.pid = true, cancel, 0
+	s.mu.Unlock()
+	go s.runSweep(ctx, cancel, modelPath, plan, preset)
+	return nil
+}
+
+func (s *BenchService) runSweep(ctx context.Context, cancel context.CancelFunc, modelPath string, plan BenchSweepPlan, preset string) {
+	defer cancel()
+	defer s.finish()
+	settings := plan.Runnable
+	args, err := bench.ArgsForSweep(modelPath, plan.Device, settings)
+	if err != nil {
+		s.emit(BenchProgress{ModelPath: modelPath, State: "failed", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Total: plan.SelectedCount, Message: "Sweep failed", Error: err.Error()})
+		return
+	}
+	// plan.BuildPath is the build's llama-server.exe; the sweep runs its
+	// llama-bench.exe (the same mistake as the split benchmark fixed in #98).
+	exe := benchPath(plan.BuildPath)
+	if exe == "" {
+		s.emit(BenchProgress{ModelPath: modelPath, State: "failed", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Total: plan.SelectedCount, Message: "Sweep failed", Error: plan.BuildLabel + " has no llama-bench.exe"})
+		return
+	}
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Env = append(os.Environ(), library.ExpandEnv(findBackendEnv(s.models.readyBackends(), plan.BuildPath))...)
+	procs.HideWindow(cmd)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	s.emit(BenchProgress{ModelPath: modelPath, State: "running", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Total: plan.SelectedCount, Message: fmt.Sprintf("Running %s sweep", plan.BuildLabel)})
+	if err := cmd.Start(); err != nil {
+		s.emit(BenchProgress{ModelPath: modelPath, State: "failed", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Total: plan.SelectedCount, Message: "Sweep failed", Error: err.Error()})
+		return
+	}
+	s.mu.Lock()
+	s.pid = cmd.Process.Pid
+	cancelled := ctx.Err() != nil // Cancel ran before the pid was known
+	s.mu.Unlock()
+	if cancelled {
+		_ = procs.KillTree(cmd.Process.Pid)
+	}
+	err = cmd.Wait()
+	s.mu.Lock()
+	s.pid = 0
+	s.mu.Unlock()
+	if err != nil && ctx.Err() != nil {
+		s.emit(BenchProgress{ModelPath: modelPath, State: "cancelled", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Total: plan.SelectedCount, Message: "Benchmark cancelled"})
+		return
+	}
+	// llama-bench stops at the first combination it can't run; the jsonl
+	// output still holds the ones it finished, so keep those and say why the
+	// rest are missing.
+	runErr := ""
+	if err != nil {
+		runErr = trimStderr(stderr.String()) + ": " + err.Error()
+	}
+	results, parseErr := bench.ParseSweep(stdout.Bytes())
+	if parseErr != nil {
+		msg := parseErr.Error()
+		if runErr != "" {
+			msg = runErr
+		}
+		s.emit(BenchProgress{ModelPath: modelPath, State: "failed", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Total: plan.SelectedCount, Message: "Sweep failed", Error: msg})
+		return
+	}
+	modelSize := int64(0)
+	if st, statErr := os.Stat(modelPath); statErr == nil {
+		modelSize = st.Size()
+	}
+	target, g, targetErr := s.sweepTarget(plan.GPU, plan.BuildPath)
+	if targetErr != nil {
+		s.emit(BenchProgress{ModelPath: modelPath, State: "failed", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Total: plan.SelectedCount, Message: "Sweep failed", Error: targetErr.Error()})
+		return
+	}
+	tag, flavor := buildIdentity(plan.BuildPath, target.view.Version)
+	records := make([]bench.Record, 0, len(results))
+	for _, result := range results {
+		date := time.Now().UTC()
+		if t, parseErr := time.Parse(time.RFC3339, result.Generation.TestTime); parseErr == nil {
+			date = t
+		}
+		records = append(records, bench.Record{ModelPath: modelPath, ModelSize: modelSize, GPU: g.Index, GPUName: g.Name,
+			BuildPath: plan.BuildPath, BuildTag: tag, BuildFlavor: flavor, BuildCommit: result.Generation.BuildCommit, BuildNumber: result.Generation.BuildNumber,
+			Device: plan.Device, Preset: preset, Settings: result.Settings, PromptTokS: result.Prompt.AvgTS, PromptStddev: result.Prompt.StddevTS,
+			GenerationTokS: result.Generation.AvgTS, GenerationStddev: result.Generation.StddevTS, Date: date})
+	}
+	markPossiblySpilled(records)
+	for i := range records {
+		if ctx.Err() != nil {
+			s.emit(BenchProgress{ModelPath: modelPath, State: "cancelled", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Completed: i, Total: len(records), Message: "Benchmark cancelled"})
+			return
+		}
+		if err := s.store.Record(records[i]); err != nil {
+			s.emit(BenchProgress{ModelPath: modelPath, State: "failed", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Completed: i, Total: len(records), Message: "Sweep failed", Error: "could not save results: " + err.Error()})
+			return
+		}
+		r := records[i]
+		s.emit(BenchProgress{ModelPath: modelPath, State: "running", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Completed: i + 1, Total: len(records), Result: &r,
+			Message: fmt.Sprintf("%s: %.1f pp / %.1f tg tok/s", plan.BuildLabel, r.PromptTokS, r.GenerationTokS)})
+	}
+	if runErr != "" {
+		s.emit(BenchProgress{ModelPath: modelPath, State: "failed", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Completed: len(records), Total: plan.SelectedCount,
+			Message: fmt.Sprintf("Sweep stopped after %d of %d combinations (finished ones were saved)", len(records), plan.SelectedCount), Error: runErr})
+		return
+	}
+	s.emit(BenchProgress{ModelPath: modelPath, State: "finished", BuildPath: plan.BuildPath, BuildLabel: plan.BuildLabel, Completed: len(records), Total: len(records), Message: "Sweep complete"})
+}
+
+func markPossiblySpilled(records []bench.Record) {
+	for i := range records {
+		var neighbours []float64
+		for j := range records {
+			if i == j || settingsDistance(records[i].Settings, records[j].Settings) != 1 {
+				continue
+			}
+			neighbours = append(neighbours, records[j].GenerationTokS)
+		}
+		if len(neighbours) < 2 {
+			continue
+		}
+		var total float64
+		for _, value := range neighbours {
+			total += value
+		}
+		average := total / float64(len(neighbours))
+		if average > 0 && records[i].GenerationTokS < average*0.65 {
+			records[i].PossiblySpilled = true
+		}
+	}
+}
+
+func settingsDistance(a, b bench.Settings) int {
+	distance := 0
+	if a.Batch != b.Batch {
+		distance++
+	}
+	if a.UBatch != b.UBatch {
+		distance++
+	}
+	if a.FlashAttn != b.FlashAttn {
+		distance++
+	}
+	if a.CacheTypeK != b.CacheTypeK {
+		distance++
+	}
+	if a.CacheTypeV != b.CacheTypeV {
+		distance++
+	}
+	if a.CPUMoE != b.CPUMoE {
+		distance++
+	}
+	if a.Threads != b.Threads {
+		distance++
+	}
+	return distance
 }
 
 // RunSplit measures every ratio that fits in one llama-bench call.

@@ -1,6 +1,7 @@
 package bench
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -41,6 +42,25 @@ func containsPair(args []string, flag, value string) bool {
 	return false
 }
 
+func TestArgsForSweep(t *testing.T) {
+	args, err := ArgsForSweep("model.gguf", "CUDA0", SweepSettings{
+		Prompt: 512, Generation: 128, Repetitions: 3,
+		Batch: []int{512, 1024}, UBatch: []int{256, 512}, FlashAttn: []string{"on", "off"},
+		CacheTypeK: []string{"f16", "q8_0"}, CacheTypeV: []string{"f16", "q8_0"}, CPUMoE: []int{2, 3}, Threads: []int{8, 16},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{{"-b", "512,1024"}, {"-ub", "256,512"}, {"-fa", "on,off"}, {"-ctk", "f16,q8_0"}, {"-ctv", "f16,q8_0"}, {"-ncmoe", "2,3"}, {"-t", "8,16"}} {
+		if !containsPair(args, pair[0], pair[1]) {
+			t.Fatalf("sweep args = %v, missing %v", args, pair)
+		}
+	}
+	if got := (SweepSettings{Prompt: 1, Generation: 1, Repetitions: 1, Batch: []int{1, 2}, Threads: []int{4, 8}}).Count(); got != 4 {
+		t.Fatalf("sweep count = %d, want 4", got)
+	}
+}
+
 func TestParseSample(t *testing.T) {
 	data := []byte(`[
 {"build_commit":"225a5345b","build_number":12627,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_filename":"C:\\models\\m.gguf","model_type":"llama 256M Q8_0","model_size":173263104,"n_prompt":64,"n_gen":0,"n_depth":0,"test_time":"2026-11-25T05:29:44Z","avg_ns":5756200,"stddev_ns":0,"avg_ts":11118.446197,"stddev_ts":0.0,"samples_ns":[5756200],"samples_ts":[11118.4]},
@@ -55,6 +75,25 @@ func TestParseSample(t *testing.T) {
 	}
 	if got[0].BuildCommit != "225a5345b" || got[1].AvgTS != 826.139039 {
 		t.Fatalf("metadata = %+v", got)
+	}
+}
+
+func TestParseSweepPairsBySettings(t *testing.T) {
+	data := []byte(`[
+{"n_batch":512,"n_ubatch":256,"n_threads":8,"n_cpu_moe":3,"flash_attn":true,"type_k":"f16","type_v":"q8_0","n_prompt":512,"n_gen":0,"avg_ts":1200},
+{"n_batch":1024,"n_ubatch":256,"n_threads":8,"n_cpu_moe":3,"flash_attn":true,"type_k":"f16","type_v":"q8_0","n_prompt":512,"n_gen":0,"avg_ts":1300},
+{"n_batch":512,"n_ubatch":256,"n_threads":8,"n_cpu_moe":3,"flash_attn":true,"type_k":"f16","type_v":"q8_0","n_prompt":0,"n_gen":128,"avg_ts":50},
+{"n_batch":1024,"n_ubatch":256,"n_threads":8,"n_cpu_moe":3,"flash_attn":true,"type_k":"f16","type_v":"q8_0","n_prompt":0,"n_gen":128,"avg_ts":55}
+]`)
+	got, err := ParseSweep(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Settings.Batch != 512 || got[1].Settings.Batch != 1024 {
+		t.Fatalf("sweep settings = %+v", got)
+	}
+	if got[0].Settings.FlashAttn != "on" || got[0].Settings.CPUMoE != 3 || got[0].Settings.Threads != 8 || got[0].Generation.AvgTS != 50 {
+		t.Fatalf("sweep result = %+v", got[0])
 	}
 }
 
@@ -125,5 +164,88 @@ func TestFitsFreeVRAM(t *testing.T) {
 	}
 	if FitsFreeVRAM([]int{6800, 4000}, []int{7000, 5000}, 256) {
 		t.Fatal("ratio should be skipped when one GPU is too close to full")
+	}
+}
+
+// Real llama-bench b12721 output (4070 Ti SUPER, SmolVLM-256M Q8_0, 2026-11-25) for
+// -p 64 -n 16 -r 1 -fa on,off -ctk f16,q8_0 -b 512,1024 -ncmoe 0 -t 8 (fields trimmed).
+// flash_attn is numeric (1/0) in this release.
+var realSweepJSON = []byte(`[
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":512,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":1,"type_k":"f16","type_v":"f16","n_gpu_layers":-1,"n_prompt":64,"n_gen":0,"n_depth":0,"avg_ts":11164.997732,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":512,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":1,"type_k":"f16","type_v":"f16","n_gpu_layers":-1,"n_prompt":0,"n_gen":16,"n_depth":0,"avg_ts":863.119963,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":512,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":0,"type_k":"f16","type_v":"f16","n_gpu_layers":-1,"n_prompt":64,"n_gen":0,"n_depth":0,"avg_ts":10864.952041,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":512,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":0,"type_k":"f16","type_v":"f16","n_gpu_layers":-1,"n_prompt":0,"n_gen":16,"n_depth":0,"avg_ts":777.72971,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":512,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":1,"type_k":"q8_0","type_v":"f16","n_gpu_layers":-1,"n_prompt":64,"n_gen":0,"n_depth":0,"avg_ts":12538.447975,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":512,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":1,"type_k":"q8_0","type_v":"f16","n_gpu_layers":-1,"n_prompt":0,"n_gen":16,"n_depth":0,"avg_ts":776.235549,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":512,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":0,"type_k":"q8_0","type_v":"f16","n_gpu_layers":-1,"n_prompt":64,"n_gen":0,"n_depth":0,"avg_ts":11856.023416,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":512,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":0,"type_k":"q8_0","type_v":"f16","n_gpu_layers":-1,"n_prompt":0,"n_gen":16,"n_depth":0,"avg_ts":736.00103,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":1024,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":1,"type_k":"f16","type_v":"f16","n_gpu_layers":-1,"n_prompt":64,"n_gen":0,"n_depth":0,"avg_ts":13419.160044,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":1024,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":1,"type_k":"f16","type_v":"f16","n_gpu_layers":-1,"n_prompt":0,"n_gen":16,"n_depth":0,"avg_ts":858.079083,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":1024,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":0,"type_k":"f16","type_v":"f16","n_gpu_layers":-1,"n_prompt":64,"n_gen":0,"n_depth":0,"avg_ts":11643.137826,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":1024,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":0,"type_k":"f16","type_v":"f16","n_gpu_layers":-1,"n_prompt":0,"n_gen":16,"n_depth":0,"avg_ts":791.358367,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":1024,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":1,"type_k":"q8_0","type_v":"f16","n_gpu_layers":-1,"n_prompt":64,"n_gen":0,"n_depth":0,"avg_ts":12739.867824,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":1024,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":1,"type_k":"q8_0","type_v":"f16","n_gpu_layers":-1,"n_prompt":0,"n_gen":16,"n_depth":0,"avg_ts":776.593473,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":1024,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":0,"type_k":"q8_0","type_v":"f16","n_gpu_layers":-1,"n_prompt":64,"n_gen":0,"n_depth":0,"avg_ts":11859.099079,"stddev_ts":0.0},
+{"build_commit":"79c69f4b0","build_number":12721,"gpu_info":"NVIDIA GeForce RTX 4070 Ti SUPER","backends":"CUDA","model_type":"llama 256M Q8_0","model_size":173263104,"n_batch":1024,"n_ubatch":512,"n_threads":8,"n_cpu_moe":0,"flash_attn":0,"type_k":"q8_0","type_v":"f16","n_gpu_layers":-1,"n_prompt":0,"n_gen":16,"n_depth":0,"avg_ts":764.259409,"stddev_ts":0.0}
+
+]`)
+
+func TestParseSweepRealOutput(t *testing.T) {
+	got, err := ParseSweep(realSweepJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 8 {
+		t.Fatalf("got %d combinations, want 8 (2 fa x 2 ctk x 2 b)", len(got))
+	}
+	seen := map[string]bool{}
+	for _, r := range got {
+		s := r.Settings
+		if s.FlashAttn != "on" && s.FlashAttn != "off" {
+			t.Fatalf("flash attention = %q, want on/off", s.FlashAttn)
+		}
+		if r.Prompt.AvgTS <= 0 || r.Generation.AvgTS <= 0 || s.Threads != 8 || s.UBatch != 512 {
+			t.Fatalf("result = %+v", r)
+		}
+		seen[s.FlashAttn+"/"+s.CacheTypeK+"/"+fmt.Sprint(s.Batch)] = true
+	}
+	if len(seen) != 8 {
+		t.Fatalf("combinations not distinct: %v", seen)
+	}
+}
+
+// Real b12721 -o jsonl output for -fa on,off -ctk f16,q8_0 -ctv f16,q8_0: the
+// run stopped at fa off + ctv q8_0 ("quantized V cache requires flash_attn"),
+// after three finished combinations (fields trimmed; last line cut mid-write).
+var realPartialJSONL = []byte(`{"build_number":12721,"n_batch":2048,"n_ubatch":512,"n_threads":16,"n_cpu_moe":0,"flash_attn":1,"type_k":"f16","type_v":"f16","n_prompt":64,"n_gen":0,"n_depth":0,"avg_ts":10691.792379}
+{"build_number":12721,"n_batch":2048,"n_ubatch":512,"n_threads":16,"n_cpu_moe":0,"flash_attn":1,"type_k":"f16","type_v":"f16","n_prompt":0,"n_gen":16,"n_depth":0,"avg_ts":843.454791}
+{"build_number":12721,"n_batch":2048,"n_ubatch":512,"n_threads":16,"n_cpu_moe":0,"flash_attn":0,"type_k":"f16","type_v":"f16","n_prompt":64,"n_gen":0,"n_depth":0,"avg_ts":10958.90411}
+{"build_number":12721,"n_batch":2048,"n_ubatch":512,"n_threads":16,"n_cpu_moe":0,"flash_attn":0,"type_k":"f16","type_v":"f16","n_prompt":0,"n_gen":16,"n_depth":0,"avg_ts":786.27556}
+{"build_number":12721,"n_batch":2048,"n_ubatch":512,"n_threads":16,"n_cpu_moe":0,"flash_attn":1,"type_k":"f16","type_v":"q8_0","n_prompt":64,"n_gen":0,"n_depth":0,"avg_ts":12697.908813}
+{"build_number":12721,"n_batch":2048,"n_ubatch":512,"n_threads":16,"n_cpu_moe":0,"flash_attn":1,"type_k":"f16","type_v":"q8_0","n_prompt":0,"n_gen":16,"n_depth":0,"avg_ts":792.498997}
+{"build_number":12721,"n_batch":20
+`)
+
+func TestParseSweepKeepsFinishedJSONL(t *testing.T) {
+	got, err := ParseSweep(realPartialJSONL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[2].Settings.FlashAttn != "on" || got[2].Settings.CacheTypeV != "q8_0" || got[2].Generation.AvgTS <= 0 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestQuantizedVNeedsFlash(t *testing.T) {
+	for _, c := range []struct {
+		fa, v string
+		want  bool
+	}{{"off", "q8_0", true}, {"off", "q4_0", true}, {"off", "f16", false}, {"on", "q8_0", false}, {"", "q8_0", false}, {"off", "", false}} {
+		if got := QuantizedVNeedsFlash(Settings{FlashAttn: c.fa, CacheTypeV: c.v}); got != c.want {
+			t.Errorf("fa=%q v=%q: got %v", c.fa, c.v, got)
+		}
+	}
+	if args, _ := ArgsForSweep("m.gguf", "CUDA0", SweepSettings{Prompt: 1, Generation: 1, Repetitions: 1}); !containsPair(args, "-o", "jsonl") {
+		t.Fatalf("sweep args = %v, want -o jsonl", args)
 	}
 }
