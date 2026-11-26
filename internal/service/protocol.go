@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"sync/atomic"
+	"time"
 
 	"github.com/packstring/packstring/internal/supervisor"
 )
@@ -30,6 +31,7 @@ const (
 	ActionStatus      Action = "status"
 	ActionLogs        Action = "logs"
 	ActionReload      Action = "reload"
+	ActionLinesSince  Action = "lines-since"
 	ActionListDevices Action = "list-devices"
 )
 
@@ -62,6 +64,18 @@ type Response struct {
 	Status       *supervisor.Status `json:"status,omitempty"`
 	Logs         []string           `json:"logs,omitempty"`
 	DeviceOutput string             `json:"deviceOutput,omitempty"`
+	Lines        []LogLine          `json:"lines,omitempty"`
+	NextSeq      int64              `json:"nextSeq,omitempty"`
+}
+
+// LogLine is a durable llama-swap or service event with its service sequence.
+// The GUI uses the original time when it imports the line into its own store.
+type LogLine struct {
+	Seq    int64     `json:"seq"`
+	Time   time.Time `json:"time"`
+	Source string    `json:"source"`
+	Level  string    `json:"level,omitempty"`
+	Text   string    `json:"text"`
 }
 
 // ErrUnavailable means the installed service process did not accept a pipe
@@ -198,6 +212,19 @@ func (c *Client) Logs(ctx context.Context, n int) ([]string, error) {
 		return nil, err
 	}
 	return r.Logs, nil
+}
+
+// LinesSince returns durable service lines after seq. Request.Lines carries
+// the sequence for compatibility with the existing request shape.
+func (c *Client) LinesSince(ctx context.Context, seq int64) ([]LogLine, int64, error) {
+	if seq < 0 || uint64(seq) > uint64(^uint(0)>>1) {
+		return nil, seq, errors.New("service log sequence is out of range")
+	}
+	r, err := c.call(ctx, ActionLinesSince, int(seq), nil)
+	if err != nil {
+		return nil, seq, err
+	}
+	return r.Lines, r.NextSeq, nil
 }
 
 func (c *Client) Reload(ctx context.Context, cfg Config) error {

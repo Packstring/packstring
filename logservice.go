@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/logstore"
+	"github.com/packstring/packstring/internal/service"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -93,10 +95,12 @@ type LogService struct {
 	models   *ModelsService
 
 	mu          sync.Mutex
+	followWG    sync.WaitGroup
 	cancel      context.CancelFunc
 	streams     map[string]*logStream // by logger: model ID or "http"
 	base        string
 	onModelLine func(model, line string, at time.Time)
+	remoteSeq   int64
 }
 
 func NewLogService(store *logstore.Store, sup *SupervisorService) *LogService {
@@ -107,8 +111,13 @@ func NewLogService(store *logstore.Store, sup *SupervisorService) *LogService {
 func (l *LogService) ServiceStartup(context.Context, application.ServiceOptions) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	l.cancel = cancel
+	l.loadRemoteSeq()
 	logEvent("", logstore.Info, "Packstring started")
-	go l.follow(ctx)
+	l.followWG.Add(1)
+	go func() {
+		defer l.followWG.Done()
+		l.follow(ctx)
+	}()
 	return nil
 }
 
@@ -117,6 +126,7 @@ func (l *LogService) ServiceShutdown() error {
 	if l.cancel != nil {
 		l.cancel()
 	}
+	l.followWG.Wait()
 	logEvent("", logstore.Info, "Packstring quit")
 	l.store.Close()
 	return nil
@@ -126,10 +136,13 @@ func (l *LogService) ServiceShutdown() error {
 // llama-swap runs. Streams for stopped models stay open and simply wait, so
 // a model that fails while loading is caught too.
 func (l *LogService) follow(ctx context.Context) {
-	tick := time.NewTicker(2 * time.Second)
+	// Service crash detection waits 1.5s for logs, so import the service
+	// journal at least once per second.
+	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	flush := 0
 	for {
+		l.importRemote(ctx)
 		l.reconcile(ctx)
 		if flush++; flush%5 == 0 {
 			l.store.Flush() // keep the file current for anyone reading it
@@ -141,6 +154,100 @@ func (l *LogService) follow(ctx context.Context) {
 		case <-tick.C:
 		}
 	}
+}
+
+// remoteSeqFile records the last service journal line imported, so a GUI
+// restart resumes after it instead of importing the journal again.
+const remoteSeqFile = "service-seq"
+
+func (l *LogService) remoteSeqPath() string {
+	if l.store == nil || l.store.Dir == "" {
+		return ""
+	}
+	return filepath.Join(l.store.Dir, remoteSeqFile)
+}
+
+func (l *LogService) loadRemoteSeq() {
+	path := l.remoteSeqPath()
+	if path == "" {
+		return
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	seq, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil || seq < 0 {
+		return
+	}
+	l.mu.Lock()
+	l.remoteSeq = seq
+	l.mu.Unlock()
+}
+
+func (l *LogService) saveRemoteSeq(seq int64) {
+	path := l.remoteSeqPath()
+	if path == "" {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strconv.FormatInt(seq, 10)), 0o600); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
+// importRemote recovers service output while the GUI was closed, then tails
+// new lines. The service numbers its lines, so importing everything after the
+// last saved sequence imports each line exactly once.
+func (l *LogService) importRemote(ctx context.Context) {
+	if l.sup == nil {
+		return
+	}
+	l.mu.Lock()
+	seq := l.remoteSeq
+	l.mu.Unlock()
+	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	lines, next, err := l.sup.remoteLinesSince(callCtx, seq)
+	if err != nil {
+		return
+	}
+	if len(lines) == 0 && next < seq {
+		// The service's journal is behind what was imported: it was
+		// reinstalled or its logs were cleared. Start again from its first line.
+		next = 0
+	}
+	for _, line := range lines {
+		if line.Seq > seq {
+			l.addRemoteLine(line)
+		}
+	}
+	if next == seq {
+		return
+	}
+	if len(lines) > 0 {
+		l.store.Flush() // the lines must be on disk before the sequence says so
+	}
+	l.mu.Lock()
+	l.remoteSeq = next
+	l.mu.Unlock()
+	l.saveRemoteSeq(next)
+}
+
+func (l *LogService) addRemoteLine(line service.LogLine) {
+	if line.Source != logstore.Proxy && line.Source != logstore.Packstring {
+		return
+	}
+	e := logstore.Entry{Source: line.Source, Level: line.Level, Time: line.Time, Text: line.Text}
+	if e.Source == logstore.Proxy {
+		if m := proxyModelRE.FindStringSubmatch(line.Text); m != nil {
+			e.Model = m[1]
+		}
+	}
+	l.store.Add(e)
 }
 
 func (l *LogService) reconcile(ctx context.Context) {

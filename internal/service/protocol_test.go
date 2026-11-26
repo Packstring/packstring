@@ -57,6 +57,22 @@ func TestClientReturnsServiceError(t *testing.T) {
 	}
 }
 
+func TestClientLinesSinceUsesSequenceAndReturnsLines(t *testing.T) {
+	var got Request
+	c := NewClient(TransportFunc(func(_ context.Context, req Request) (Response, error) {
+		got = req
+		return Response{Version: ProtocolVersion, ID: req.ID, OK: true,
+			Lines: []LogLine{{Seq: 8, Source: "proxy", Text: "line"}}, NextSeq: 8}, nil
+	}))
+	lines, next, err := c.LinesSince(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != ActionLinesSince || got.Lines != 7 || len(lines) != 1 || next != 8 {
+		t.Fatalf("request/response = %+v, %+v, %d", got, lines, next)
+	}
+}
+
 func TestClientListDevices(t *testing.T) {
 	c := NewClient(TransportFunc(func(_ context.Context, req Request) (Response, error) {
 		if req.Action != ActionListDevices || req.Binary != `C:\builds\llama-server.exe` || len(req.Env) != 1 || req.Env[0] != "PATH=C:\\hip" {
