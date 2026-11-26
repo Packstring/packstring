@@ -233,7 +233,13 @@ func (s *SupervisorService) Start() error {
 	s.mu.Unlock()
 	if remote != nil {
 		s.grantServiceAccess(true)
-		return remote.Start(context.Background())
+		err := remote.Start(context.Background())
+		if err == nil && s.lan != nil {
+			if applyErr := s.lan.Apply(); applyErr != nil {
+				logEvent("", logstore.Warn, "LAN sharing is not running: %v", applyErr)
+			}
+		}
+		return err
 	}
 	for attempt := 0; ; attempt++ {
 		s.mu.Lock()
@@ -268,7 +274,13 @@ func (s *SupervisorService) Restart() error {
 	s.mu.Unlock()
 	if remote != nil {
 		s.grantServiceAccess(true)
-		return remote.Restart(context.Background())
+		err := remote.Restart(context.Background())
+		if err == nil && s.lan != nil {
+			if applyErr := s.lan.Apply(); applyErr != nil {
+				logEvent("", logstore.Warn, "LAN sharing is not running: %v", applyErr)
+			}
+		}
+		return err
 	}
 	if err := s.Stop(); err != nil {
 		return err
@@ -396,6 +408,9 @@ func (s *SupervisorService) InstallService() error {
 	s.detectService()
 	s.rebuild()
 	s.startRemotePoll(context.Background())
+	if s.lan != nil {
+		s.lan.ServiceModeChanged(true)
+	}
 	return nil
 }
 
@@ -420,7 +435,16 @@ func (s *SupervisorService) UninstallService() error {
 	s.mu.Unlock()
 	s.remoteWG.Wait()
 	s.rebuild()
+	if s.lan != nil {
+		s.lan.ServiceModeChanged(false)
+	}
 	return nil
+}
+
+func (s *SupervisorService) serviceClient() *service.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.remote
 }
 
 func (s *SupervisorService) startRemotePoll(parent context.Context) {

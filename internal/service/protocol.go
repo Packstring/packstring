@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"sync/atomic"
+	"time"
 
+	"github.com/packstring/packstring/internal/langateway"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -30,6 +32,7 @@ const (
 	ActionStatus  Action = "status"
 	ActionLogs    Action = "logs"
 	ActionReload  Action = "reload"
+	ActionGateway Action = "gateway"
 )
 
 // Config is the service-owned launch configuration. These are resolved paths,
@@ -43,11 +46,35 @@ type Config struct {
 
 // Request is a single newline-delimited JSON message.
 type Request struct {
-	Version int     `json:"version"`
-	ID      string  `json:"id"`
-	Action  Action  `json:"action"`
-	Lines   int     `json:"lines,omitempty"`
-	Config  *Config `json:"config,omitempty"`
+	Version int            `json:"version"`
+	ID      string         `json:"id"`
+	Action  Action         `json:"action"`
+	Lines   int            `json:"lines,omitempty"`
+	Config  *Config        `json:"config,omitempty"`
+	Gateway *GatewayConfig `json:"gateway,omitempty"`
+}
+
+// GatewayConfig contains only the service-safe LAN gateway settings. Key
+// plaintext never crosses the pipe.
+type GatewayConfig struct {
+	Enabled   bool                 `json:"enabled"`
+	Listen    string               `json:"listen"`
+	KeyHashes []langateway.KeyHash `json:"keyHashes,omitempty"`
+}
+
+// GatewayHit is label-only request history used by the GUI to keep activity
+// history useful while the service owns the listener.
+type GatewayHit struct {
+	ClientIP string    `json:"clientIp"`
+	Label    string    `json:"label"`
+	At       time.Time `json:"at"`
+}
+
+type GatewayStatus struct {
+	Running bool         `json:"running"`
+	URL     string       `json:"url,omitempty"`
+	Error   string       `json:"error,omitempty"`
+	Hits    []GatewayHit `json:"hits,omitempty"`
 }
 
 // Response is the matching reply. Only fields needed by the action are set.
@@ -58,6 +85,7 @@ type Response struct {
 	Error   string             `json:"error,omitempty"`
 	Status  *supervisor.Status `json:"status,omitempty"`
 	Logs    []string           `json:"logs,omitempty"`
+	Gateway *GatewayStatus     `json:"gateway,omitempty"`
 }
 
 // ErrUnavailable means the installed service process did not accept a pipe
@@ -192,4 +220,44 @@ func (c *Client) Logs(ctx context.Context, n int) ([]string, error) {
 func (c *Client) Reload(ctx context.Context, cfg Config) error {
 	_, err := c.call(ctx, ActionReload, 0, &cfg)
 	return err
+}
+
+// ApplyGateway sends gateway settings and returns the service's real listener
+// status. A nil config only asks for the current status.
+func (c *Client) ApplyGateway(ctx context.Context, cfg *GatewayConfig) (GatewayStatus, error) {
+	var r Response
+	var err error
+	if cfg == nil {
+		r, err = c.call(ctx, ActionGateway, 0, nil)
+	} else {
+		if c == nil || c.transport == nil {
+			return GatewayStatus{}, ErrUnavailable
+		}
+		req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionGateway, Gateway: cfg}
+		resp, callErr := c.transport.Call(ctx, req)
+		if callErr != nil {
+			return GatewayStatus{}, callErr
+		}
+		if resp.Version != ProtocolVersion || resp.ID != req.ID {
+			return GatewayStatus{}, errors.New("invalid service response")
+		}
+		if !resp.OK {
+			if resp.Error == "" {
+				resp.Error = "service command failed"
+			}
+			return GatewayStatus{}, errors.New(resp.Error)
+		}
+		r = resp
+	}
+	if err != nil {
+		return GatewayStatus{}, err
+	}
+	if r.Gateway == nil {
+		return GatewayStatus{}, errors.New("service response has no gateway status")
+	}
+	return *r.Gateway, nil
+}
+
+func (c *Client) GatewayStatus(ctx context.Context) (GatewayStatus, error) {
+	return c.ApplyGateway(ctx, nil)
 }

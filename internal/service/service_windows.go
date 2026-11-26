@@ -73,6 +73,14 @@ func serviceConfigPath() (string, error) {
 	return filepath.Join(dir, "service.json"), nil
 }
 
+func gatewayConfigPath() (string, error) {
+	dir, err := dataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "lan-gateway.json"), nil
+}
+
 // programDir is where install copies Packstring.exe for the SCM to start.
 func programDir() (string, error) {
 	dir := os.Getenv("ProgramFiles")
@@ -204,6 +212,9 @@ func InstallFromArgs(args []string) error {
 	}
 	if err := secureDataDir(dir, cfg.UserSID); err != nil {
 		return fmt.Errorf("secure %s: %w", dir, err)
+	}
+	if err := prepareGatewayConfig(); err != nil {
+		return fmt.Errorf("secure LAN gateway state: %w", err)
 	}
 	if err := saveConfig(cfg); err != nil {
 		return err
@@ -351,6 +362,67 @@ func saveConfig(cfg Config) error {
 	return os.Rename(tmp, p)
 }
 
+func saveGatewayConfig(cfg GatewayConfig) error {
+	p, err := gatewayConfigPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	b, err := EncodeMessage(cfg)
+	if err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, b[:len(b)-1], 0o600); err != nil {
+		return err
+	}
+	if err := protectGatewayFile(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return protectGatewayFile(p)
+}
+
+func loadGatewayConfig() (GatewayConfig, error) {
+	p, err := gatewayConfigPath()
+	if err != nil {
+		return GatewayConfig{}, err
+	}
+	b, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return GatewayConfig{}, nil
+	}
+	if err != nil {
+		return GatewayConfig{}, err
+	}
+	var cfg GatewayConfig
+	if err := DecodeMessage(b, &cfg); err != nil {
+		return GatewayConfig{}, err
+	}
+	return cfg, nil
+}
+
+func prepareGatewayConfig() error {
+	p, err := gatewayConfigPath()
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return protectGatewayFile(p)
+}
+
 func loadConfig() (Config, error) {
 	p, err := serviceConfigPath()
 	if err != nil {
@@ -376,6 +448,13 @@ func removeConfig() error {
 		return err
 	}
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	gp, err := gatewayConfigPath()
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(gp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil

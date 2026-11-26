@@ -9,16 +9,23 @@ import (
 	"sync"
 	"time"
 
+	"github.com/packstring/packstring/internal/langateway"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
+const gatewayHitsKept = 500
+
 type runtime struct {
-	mu     sync.Mutex
-	op     sync.Mutex // serializes control operations from multiple pipe clients
-	cfg    Config
-	sup    *supervisor.Supervisor
-	pipe   *pipeServer
-	closed bool
+	mu          sync.Mutex
+	op          sync.Mutex // serializes control operations from multiple pipe clients
+	cfg         Config
+	sup         *supervisor.Supervisor
+	pipe        *pipeServer
+	gateway     *langateway.Gateway
+	gatewayCfg  GatewayConfig
+	gatewayErr  error
+	gatewayHits []GatewayHit
+	closed      bool
 }
 
 func newRuntime(cfg Config) (*runtime, error) {
@@ -28,7 +35,41 @@ func newRuntime(cfg Config) (*runtime, error) {
 	r := &runtime{cfg: cfg}
 	r.sup = r.makeSupervisor(cfg)
 	r.pipe = newPipeServer(cfg.UserSID, r.handle)
+	if gatewayCfg, err := loadGatewayConfig(); err == nil {
+		r.gatewayCfg = gatewayCfg
+		if gatewayCfg.Enabled {
+			if err := r.startGateway(gatewayCfg); err != nil {
+				r.gatewayErr = err
+				// At boot the service can start before the network has the
+				// LAN address, so binding fails; keep trying.
+				go r.retryGateway()
+			}
+		}
+	} else {
+		r.gatewayErr = fmt.Errorf("read LAN gateway settings: %w", err)
+	}
 	return r, nil
+}
+
+// retryGateway retries a failed start every 10 s for up to 10 minutes, until
+// it runs, the service stops, or the GUI applies new settings.
+func (r *runtime) retryGateway() {
+	for i := 0; i < 60; i++ {
+		time.Sleep(10 * time.Second)
+		r.op.Lock()
+		r.mu.Lock()
+		cfg, done := r.gatewayCfg, r.closed || r.gateway != nil || !r.gatewayCfg.Enabled
+		r.mu.Unlock()
+		if done {
+			r.op.Unlock()
+			return
+		}
+		err := r.applyGatewayLocked(cfg)
+		r.op.Unlock()
+		if err == nil {
+			return
+		}
+	}
 }
 
 func (r *runtime) makeSupervisor(cfg Config) *supervisor.Supervisor {
@@ -63,9 +104,14 @@ func (r *runtime) Close() {
 		return
 	}
 	r.closed = true
-	s, p := r.sup, r.pipe
+	s, p, g := r.sup, r.pipe, r.gateway
 	r.mu.Unlock()
 	p.Close()
+	if g != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = g.Close(ctx)
+		cancel()
+	}
 	_ = s.Stop(context.Background())
 }
 
@@ -110,6 +156,12 @@ func (r *runtime) handle(req Request) Response {
 		} else {
 			err = r.reload(ctx, *req.Config)
 		}
+	case ActionGateway:
+		if req.Gateway != nil {
+			err = r.applyGateway(*req.Gateway)
+		}
+		st := r.gatewayStatus()
+		resp.Gateway = &st
 	default:
 		err = fmt.Errorf("unknown service action %q", req.Action)
 	}
@@ -178,9 +230,138 @@ func (r *runtime) reload(ctx context.Context, cfg Config) error {
 	next := r.makeSupervisor(cfg)
 	r.mu.Lock()
 	r.cfg, r.sup = cfg, next
+	gatewayCfg := r.gatewayCfg
 	r.mu.Unlock()
+	if gatewayCfg.Enabled {
+		if err := r.restartGateway(gatewayCfg); err != nil {
+			return err
+		}
+	}
 	if wasRunning {
 		return next.Start(ctx)
 	}
 	return nil
+}
+
+func (r *runtime) applyGateway(cfg GatewayConfig) error {
+	r.op.Lock()
+	defer r.op.Unlock()
+	return r.applyGatewayLocked(cfg)
+}
+
+func (r *runtime) applyGatewayLocked(cfg GatewayConfig) error {
+	if err := validateGatewayConfig(cfg); err != nil {
+		return err
+	}
+	var next *langateway.Gateway
+	if cfg.Enabled {
+		var err error
+		next, err = r.newGateway(cfg)
+		if err != nil {
+			return err
+		}
+	}
+	if err := saveGatewayConfig(cfg); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return errors.New("service is stopping")
+	}
+	old := r.gateway
+	r.gateway = nil
+	r.gatewayCfg = cfg
+	r.gatewayErr = nil
+	r.mu.Unlock()
+	if old != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = old.Close(ctx)
+		cancel()
+	}
+	if next != nil {
+		if err := next.Start(); err != nil {
+			r.mu.Lock()
+			r.gatewayErr = fmt.Errorf("start LAN gateway: %w", err)
+			r.mu.Unlock()
+			return err
+		}
+		r.mu.Lock()
+		r.gateway = next
+		r.mu.Unlock()
+	}
+	return nil
+}
+
+func (r *runtime) restartGateway(cfg GatewayConfig) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	return r.applyGatewayLocked(cfg)
+}
+
+func (r *runtime) newGateway(cfg GatewayConfig) (*langateway.Gateway, error) {
+	g, err := langateway.New(langateway.Config{
+		ListenAddress: cfg.Listen,
+		Upstream:      "http://" + r.cfg.Listen,
+		KeyHashes:     cfg.KeyHashes,
+		Log: func(entry langateway.RequestLog) {
+			if entry.KeyLabel == "" {
+				return
+			}
+			r.mu.Lock()
+			r.gatewayHits = append(r.gatewayHits, GatewayHit{ClientIP: entry.ClientIP, Label: entry.KeyLabel, At: time.Now()})
+			if len(r.gatewayHits) > gatewayHitsKept {
+				r.gatewayHits = append([]GatewayHit(nil), r.gatewayHits[len(r.gatewayHits)-gatewayHitsKept:]...)
+			}
+			r.mu.Unlock()
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+func (r *runtime) startGateway(cfg GatewayConfig) error {
+	if err := validateGatewayConfig(cfg); err != nil {
+		return err
+	}
+	g, err := r.newGateway(cfg)
+	if err != nil {
+		return err
+	}
+	if err := g.Start(); err != nil {
+		return fmt.Errorf("start LAN gateway: %w", err)
+	}
+	r.gateway = g
+	return nil
+}
+
+func (r *runtime) gatewayStatus() GatewayStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	status := GatewayStatus{Error: errorText(r.gatewayErr)}
+	if r.gatewayCfg.Enabled {
+		status.URL = gatewayURL(r.gatewayCfg.Listen)
+	}
+	if r.gateway != nil {
+		status.Running = true
+	}
+	status.Hits = append([]GatewayHit(nil), r.gatewayHits...)
+	return status
+}
+
+func gatewayURL(listen string) string {
+	if listen == "" {
+		return ""
+	}
+	return "http://" + listen + "/v1"
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
