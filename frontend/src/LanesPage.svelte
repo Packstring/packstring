@@ -711,9 +711,9 @@
             {#if s && (s.tempAvailable || s.powerAvailable || s.clocksAvailable || s.utilAvailable)}
               <div class="telemetry" aria-label="{l.gpu.name} live telemetry">
                 <div><small>Load</small><span>{s.utilAvailable ? `${s.utilPct}%` : '–'}</span></div>
-                <div title={s.hotspotC > 0 ? `Hotspot ${s.hotspotC}°C` : undefined}><small>Temp</small><span>{s.tempAvailable ? `${s.tempC}°C` : '–'}{#if s.hotspotC > 0}<span class="tag sub">hotspot {s.hotspotC}°</span>{/if}</span></div>
+                <div><small>Temp</small><span>{s.tempAvailable ? `${s.tempC}°C` : '–'}{#if s.hotspotC > 0}<span class="tag sub" title="Hotspot (junction) temperature: the hottest point on the GPU chip">hotspot {s.hotspotC.toFixed(0)}°C</span>{/if}</span></div>
                 <div><small>Power</small><span>{s.powerAvailable ? `${s.powerW.toFixed(0)} W` : '–'}</span></div>
-                <div title="GPU core / memory clock"><small>Clocks</small><span>{#if s.clocksAvailable}{clockText(s.gpuClockMHz, s.memoryClockMHz)}{#if gatedLabel(s.gpuClockMHz, s.memoryClockMHz)}<span class="tag sub" title={gatedTitle}>{gatedLabel(s.gpuClockMHz, s.memoryClockMHz)}</span>{/if}{:else}–{/if}</span></div>
+                <div title="GPU core / memory clock"><small>Clocks</small><span>{#if s.clocksAvailable}{@const label = gatedLabel(s.gpuClockMHz, s.memoryClockMHz)}{clockText(s.gpuClockMHz, s.memoryClockMHz)}{#if label}<span class="tag sub" title={gatedTitle}>{label}</span>{/if}{:else}–{/if}</span></div>
               </div>
               {#if s.throttling}<p class="warn small throttle">Possible thermal throttling: clocks are down while hot and busy.</p>{/if}
             {/if}

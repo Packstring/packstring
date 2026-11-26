@@ -177,7 +177,7 @@
               <span><small>GPU</small>{current(sample.utilPct, sample.utilAvailable, '%')}</span>
               <span><small>Temp</small><span>{current(sample.tempC, sample.tempAvailable, '°C')}{#if sample.hotspotC > 0}<span class="tag sub" title="Hotspot (junction) temperature: the hottest point on the GPU chip">hotspot {sample.hotspotC.toFixed(0)}°C</span>{/if}</span></span>
               <span><small>Power</small>{current(sample.powerW, sample.powerAvailable, ' W')}</span>
-              <span><small>Clocks</small><span>{#if sample.clocksAvailable}{clockText(sample.gpuClockMHz, sample.memoryClockMHz)}{#if gatedLabel(sample.gpuClockMHz, sample.memoryClockMHz)}<span class="tag sub" title={gatedTitle}>{gatedLabel(sample.gpuClockMHz, sample.memoryClockMHz)}</span>{/if}{:else}–{/if}</span></span>
+              <span><small>Clocks</small><span>{#if sample.clocksAvailable}{@const label = gatedLabel(sample.gpuClockMHz, sample.memoryClockMHz)}{clockText(sample.gpuClockMHz, sample.memoryClockMHz)}{#if label}<span class="tag sub" title={gatedTitle}>{label}</span>{/if}{:else}–{/if}</span></span>
             </div>
             {#if sample.throttling}<p class="warn small throttle">Possible thermal throttling: clocks are down while the GPU is hot and busy.</p>{/if}
             <div class="telemetry-charts">
