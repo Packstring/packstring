@@ -860,10 +860,8 @@ func (r *runtime) newGateway(cfg GatewayConfig) (*langateway.Gateway, error) {
 			Dwell:        time.Duration(cfg.SwapDwellSeconds) * time.Second,
 			QueueTimeout: time.Duration(cfg.QueueTimeoutSeconds) * time.Second,
 			Log: func(event langateway.SchedulerEvent) {
-				if event.Kind == "hold" {
-					r.logs.add("packstring", "info", fmt.Sprintf("LAN scheduler holding %s while %s is in flight", event.Model, event.WaitingFor), time.Now())
-				} else if event.Kind == "switch" {
-					r.logs.add("packstring", "info", fmt.Sprintf("LAN scheduler switched from %s to %s", event.WaitingFor, event.Model), time.Now())
+				if message := langateway.FormatSchedulerEvent(event); message != "" {
+					r.logs.add("packstring", "info", message, time.Now())
 				}
 			},
 		},

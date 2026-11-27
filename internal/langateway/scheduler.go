@@ -3,6 +3,7 @@ package langateway
 import (
 	"context"
 	"errors"
+	"sort"
 	"sync"
 	"time"
 )
@@ -69,6 +70,7 @@ type SchedulerEvent struct {
 	Kind       string
 	Model      string
 	WaitingFor string
+	Unloading  []string
 }
 
 type SchedulerConfig struct {
@@ -527,6 +529,22 @@ func (s *Scheduler) loadedModelsLocked(requested string) []string {
 	return loaded
 }
 
+// conflictingModelsLocked names the resident models the request will displace.
+// Capacity-only swaps can have no pairwise conflict to report.
+func (s *Scheduler) conflictingModelsLocked(requested string) []string {
+	if s.runtime.Conflicts == nil {
+		return nil
+	}
+	conflicts := make([]string, 0)
+	for _, loaded := range s.loadedModelsLocked(requested) {
+		if s.runtime.Conflicts(requested, loaded) {
+			conflicts = append(conflicts, loaded)
+		}
+	}
+	sort.Strings(conflicts)
+	return conflicts
+}
+
 func (s *Scheduler) activeConflictLocked(model string) string {
 	if s.runtime.Conflicts == nil {
 		return ""
@@ -602,16 +620,10 @@ func (s *Scheduler) grantLocked(q *queuedRequest, now time.Time) {
 	delete(s.held, q.model)
 	kind := s.grantKindLocked(q.model, now)
 	if kind == 2 {
-		previous := s.selected
-		if previous == "" {
-			for model := range s.runtime.Running {
-				previous = model
-				break
-			}
-		}
+		unloading := s.conflictingModelsLocked(q.model)
 		s.selected, s.selectedAt = q.model, now
 		if s.cfg.Log != nil {
-			s.cfg.Log(SchedulerEvent{Kind: "switch", Model: q.model, WaitingFor: previous})
+			s.cfg.Log(SchedulerEvent{Kind: "switch", Model: q.model, Unloading: unloading})
 		}
 	}
 	s.active[q.model]++
