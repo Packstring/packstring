@@ -219,7 +219,7 @@
     <div class="row">
       <h2>llama-swap</h2>
       <span class="pill {swState}">{swState}</span>
-      {#if info?.version}<span class="muted small">v{info.version}</span>{/if}
+      {#if info?.version}<span class="muted small">{info.version}</span>{/if}
       {#if info?.versionWarning}<span class="version-warning small">{info.versionWarning}</span>{/if}
       {#if running}<span class="muted small">· {info?.url} · pid {info?.pid}</span>{/if}
     </div>

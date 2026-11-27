@@ -28,6 +28,7 @@ type runtime struct {
 	mu           sync.Mutex
 	op           sync.Mutex // serializes control operations from multiple pipe clients
 	cfg          Config
+	version      string
 	sup          *supervisor.Supervisor
 	pipe         *pipeServer
 	logs         *lineCapture
@@ -66,7 +67,8 @@ func newRuntime(cfg Config) (*runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open service log: %w", err)
 	}
-	r := &runtime{cfg: cfg, logs: logs, restore: RestoreState{State: RestoreIdle}}
+	version, _ := supervisor.Version(cfg.Binary)
+	r := &runtime{cfg: cfg, version: version, logs: logs, restore: RestoreState{State: RestoreIdle}}
 	if path, err := rememberedModelsPath(); err == nil {
 		if saved, loadErr := LoadRememberedModels(path); loadErr != nil {
 			r.restore = RestoreState{State: RestoreFailed, Message: loadErr.Error()}
@@ -228,8 +230,11 @@ func (r *runtime) handle(req Request) Response {
 	case ActionStatus:
 		r.mu.Lock()
 		st := r.sup.Status()
+		binary, version := r.cfg.Binary, r.version
 		r.mu.Unlock()
 		resp.Status = &st
+		resp.Binary = binary
+		resp.ServiceVersion = version
 		r.addRestoreResponse(&resp)
 	case ActionLogs:
 		r.mu.Lock()
