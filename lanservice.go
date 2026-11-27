@@ -428,10 +428,8 @@ func (s *LANService) schedulerConfig(set Settings, source langateway.RuntimeSour
 	return &langateway.SchedulerConfig{
 		Source: source, BatchSwaps: set.LANBatchSwaps, Dwell: dwell, QueueTimeout: timeout,
 		Log: func(event langateway.SchedulerEvent) {
-			if event.Kind == "hold" {
-				logEvent("", logstore.Info, "LAN scheduler holding %s while %s is in flight", event.Model, event.WaitingFor)
-			} else if event.Kind == "switch" {
-				logEvent("", logstore.Info, "LAN scheduler switched from %s to %s", event.WaitingFor, event.Model)
+			if message := langateway.FormatSchedulerEvent(event); message != "" {
+				logEvent("", logstore.Info, "%s", message)
 			}
 		},
 	}
