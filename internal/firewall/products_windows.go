@@ -16,13 +16,25 @@ import (
 func Products() ([]Product, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	// S_FALSE (1): COM is already set up on this thread in the same mode; it
+	// still counts as an init, so it is still paired with CoUninitialize.
+	// RPC_E_CHANGED_MODE: the thread is already in another apartment. COM is
+	// usable, but this call did not init it, so it must not uninit it.
+	const rpcEChangedMode = 0x80010106
+	uninit := true
 	if err := ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED); err != nil {
-		// S_FALSE: COM was already set up on this thread, which is fine.
-		if oe, ok := err.(*ole.OleError); !ok || oe.Code() != 1 {
+		oe, ok := err.(*ole.OleError)
+		switch {
+		case ok && oe.Code() == 1:
+		case ok && uint32(oe.Code()) == rpcEChangedMode:
+			uninit = false
+		default:
 			return nil, fmt.Errorf("COM: %w", err)
 		}
 	}
-	defer ole.CoUninitialize()
+	if uninit {
+		defer ole.CoUninitialize()
+	}
 
 	unknown, err := oleutil.CreateObject("WbemScripting.SWbemLocator")
 	if err != nil {
@@ -65,11 +77,14 @@ func Products() ([]Product, error) {
 		name, _ := oleutil.GetProperty(item, "displayName")
 		state, _ := oleutil.GetProperty(item, "productState")
 		p := Product{}
+		// Value copies the BSTR into Go memory; Clear frees the COM copy.
 		if name != nil {
 			p.Name, _ = name.Value().(string)
+			name.Clear()
 		}
 		if state != nil {
 			p.Enabled = productEnabled(uint32(state.Val))
+			state.Clear()
 		}
 		item.Release()
 		if p.Name != "" {
