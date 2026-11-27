@@ -226,7 +226,7 @@ func (g *Gateway) Start() error {
 	}
 	l, err := net.Listen("tcp", g.address)
 	if err != nil {
-		return err
+		return explainBind(g.address, err)
 	}
 	g.listener = l
 	go func() {
