@@ -748,7 +748,7 @@
     {#if view.split?.length}
       <!-- Same box as a GPU lane, under all of them, so a split model reads as
            sitting across the lanes rather than as a loose list. -->
-      <div class="lane split-lane" role="list" aria-label="Models split across GPUs">
+      <div class="lane split-lane">
         <div class="lane-head">
           <div class="row between">
             <strong>Split across GPUs</strong>
@@ -758,9 +758,10 @@
           </div>
           <p class="muted small">Each uses every GPU it lists, so loading one can unload the models in those lanes (depending on your groups).</p>
         </div>
-        <div class="split-list">
+        <div class="split-list" role="list" aria-label="Models split across GPUs">
           {#each view.split as m (m.id)}
-            <div class="split">
+            <!-- role="none": the card inside is the list item. -->
+            <div class="split" role="none">
               <div class="muted small">
                 {(m.gpus ?? []).map((g) => gpuByIndex[g]?.name ?? `GPU ${g}`).join(' + ')}
                 {#if m.cmd.splitMode}· <code>-sm {m.cmd.splitMode}</code>{/if}
