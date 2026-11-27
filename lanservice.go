@@ -640,6 +640,69 @@ func (s *LANService) GenerateKey(label string) (LANKeyCreated, error) {
 	return LANKeyCreated{Info: info, Key: key}, nil
 }
 
+// lanKeyFilename keeps the suggested name usable on Windows and prevents a
+// label from turning into a path. A blank or entirely unsafe label gets the
+// short default name.
+func lanKeyFilename(label string) string {
+	var safe strings.Builder
+	hasSafeChar := false
+	for _, r := range strings.TrimSpace(label) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			hasSafeChar = true
+			safe.WriteRune(r)
+		case r == ' ', r == '-', r == '_', r == '.':
+			hasSafeChar = true
+			safe.WriteRune(r)
+		default:
+			safe.WriteByte('_')
+		}
+	}
+	name := strings.Trim(safe.String(), " .")
+	if !hasSafeChar || name == "" {
+		return "packstring-key.txt"
+	}
+	return "packstring-key-" + name + ".txt"
+}
+
+func writeLANKeyFile(path, key string) error {
+	if err := validateLANKeyForFile(key); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(key+"\n"), 0o600)
+}
+
+// SaveKey asks for a destination only after the key has been generated. An
+// empty path is the normal result when the user cancels the dialog.
+func (s *LANService) SaveKey(label, key string) (string, error) {
+	if err := validateLANKeyForFile(key); err != nil {
+		return "", err
+	}
+	path, err := application.Get().Dialog.SaveFile().
+		SetMessage("Choose where to save the LAN API key").
+		SetFilename(lanKeyFilename(label)).
+		AddFilter("Text file", "*.txt").PromptForSingleSelection()
+	if err != nil || path == "" {
+		return "", err
+	}
+	if err := writeLANKeyFile(path, key); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// Kept separate so SaveKey's dialog path stays thin and the file contract is
+// easy to exercise without starting Wails.
+func validateLANKeyForFile(key string) error {
+	if key == "" {
+		return errors.New("LAN API key is empty")
+	}
+	if strings.ContainsAny(key, "\r\n") {
+		return errors.New("LAN API key contains a line break")
+	}
+	return nil
+}
+
 // SaveKeySettings changes scheduling metadata only; the encrypted key does
 // not need to be rewritten.
 func (s *LANService) SaveKeySettings(id, priority string, maxInFlight int) error {

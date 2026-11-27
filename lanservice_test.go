@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -82,5 +83,39 @@ func TestRevokeLastKeyTurnsSharingOff(t *testing.T) {
 	}
 	if got.LANShare {
 		t.Fatal("LAN sharing still on with no keys")
+	}
+}
+
+func TestLANKeyFilename(t *testing.T) {
+	tests := []struct {
+		label string
+		want  string
+	}{
+		{label: "laptop", want: "packstring-key-laptop.txt"},
+		{label: "office/laptop", want: "packstring-key-office_laptop.txt"},
+		{label: "  ", want: "packstring-key.txt"},
+		{label: "<>:/\\|?*", want: "packstring-key.txt"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.label, func(t *testing.T) {
+			if got := lanKeyFilename(tt.label); got != tt.want {
+				t.Fatalf("lanKeyFilename(%q) = %q, want %q", tt.label, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWriteLANKeyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key.txt")
+	key := "ps-test-key"
+	if err := writeLANKeyFile(path, key); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != key+"\n" {
+		t.Fatalf("saved key = %q, want %q", got, key+"\n")
 	}
 }
