@@ -67,6 +67,14 @@ type Settings struct {
 	// Explore remembers the last search filters so returning to the tab is quick.
 	ExploreTask    string `json:"exploreTask"`
 	ExploreMoeOnly bool   `json:"exploreMoeOnly"`
+
+	// Installer preferences are deliberately separate from the llama-swap
+	// settings: the first-run card is only for the per-user Packstring copy.
+	InstallDismissed bool `json:"installDismissed"`
+	// UpdateDismissedVersion silences the update offer for one running
+	// version only, so the next release asks again.
+	UpdateDismissedVersion string   `json:"updateDismissedVersion,omitempty"`
+	CreatedShortcuts       []string `json:"createdShortcuts,omitempty"`
 }
 
 // LANKeyInfo is metadata only. The key is encrypted outside settings.json.

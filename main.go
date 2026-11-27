@@ -9,6 +9,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"github.com/packstring/packstring/internal/installer"
 	"github.com/packstring/packstring/internal/logstore"
 	"github.com/packstring/packstring/internal/service"
 	"github.com/packstring/packstring/internal/supervisor"
@@ -28,6 +29,12 @@ var appIcon []byte
 const appName = "Packstring"
 
 func main() {
+	// The installed copy waits here during a first-run handoff. This lets the
+	// old Wails instance release its single-instance mutex before we acquire it.
+	if err := installer.WaitForParent(os.Args); err != nil {
+		log.Print(err)
+		return
+	}
 	if service.HasArg(os.Args, "--service") {
 		if err := service.Run(); err != nil {
 			log.Fatal(err)
@@ -75,12 +82,14 @@ func main() {
 	logSvc.gpus = gpus
 	logSvc.models = modelsSvc
 	uiSvc := &UIService{st: settings}
+	installSvc := NewInstallerService(settings)
 
 	app := application.New(application.Options{
 		Name:        appName,
 		Description: "Windows desktop GUI for llama-swap",
 		Icon:        appIcon,
 		Services: []application.Service{
+			application.NewService(installSvc),
 			application.NewService(sup),
 			application.NewService(lanSvc),
 			application.NewService(cfgSvc),
@@ -110,6 +119,7 @@ func main() {
 		// Not 8080: that's llama-swap's port.
 		Server: application.ServerOptions{Host: "127.0.0.1", Port: 34115},
 	})
+	installSvc.quit = app.Quit
 
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            appName + " " + packstringVersion,
