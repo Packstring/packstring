@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/packstring/packstring/internal/diagnose"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 func newWatchTestLanes() *LanesService {
@@ -21,8 +22,15 @@ func TestCrashWatchNoticesExitWithoutGet(t *testing.T) {
 	// Each tick takes the next state from the channel, so the test decides
 	// what llama-swap reports and when.
 	next := make(chan map[string]string)
-	read := func() (map[string]string, bool) { return <-next, true }
 	ctx, cancel := context.WithCancel(context.Background())
+	read := func(ctx context.Context) (map[string]string, bool) {
+		select {
+		case <-ctx.Done(): // a tick racing cancel mustn't block the watch forever
+			return nil, false
+		case st := <-next:
+			return st, true
+		}
+	}
 	done := make(chan struct{})
 	go func() { defer close(done); s.crashWatch(ctx, time.Millisecond, read) }()
 
@@ -46,7 +54,7 @@ func TestCrashWatchKeepsStateWhenReadFails(t *testing.T) {
 	calls := 0
 	go func() {
 		defer close(done)
-		s.crashWatch(ctx, time.Millisecond, func() (map[string]string, bool) {
+		s.crashWatch(ctx, time.Millisecond, func(context.Context) (map[string]string, bool) {
 			mu.Lock()
 			calls++
 			mu.Unlock()
@@ -70,7 +78,7 @@ func TestLanesServiceShutdownStopsWatch(t *testing.T) {
 	s.watchCancel, s.watchDone = wcancel, done
 	go func() {
 		defer close(done)
-		s.crashWatch(wctx, time.Hour, func() (map[string]string, bool) { return nil, false })
+		s.crashWatch(wctx, time.Hour, func(context.Context) (map[string]string, bool) { return nil, false })
 	}()
 	if err := s.ServiceShutdown(); err != nil {
 		t.Fatal(err)
@@ -95,4 +103,34 @@ func waitFor(t *testing.T, cond func() bool, what string) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for: %s", what)
+}
+
+// Without a supervisor (tests, early startup) the watch skips the tick
+// instead of panicking.
+func TestModelStatesWithoutSupervisor(t *testing.T) {
+	if _, ok := newWatchTestLanes().modelStates(context.Background()); ok {
+		t.Fatal("modelStates reported a state with no supervisor")
+	}
+}
+
+// A second ServiceStartup replaces the watch; shutdown then stops it.
+func TestServiceStartupTwiceReplacesWatch(t *testing.T) {
+	s := newWatchTestLanes()
+	if err := s.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	firstDone := s.watchDone
+	s.mu.Unlock()
+	if err := s.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-firstDone:
+	default:
+		t.Fatal("the first watch is still running after a second startup")
+	}
+	if err := s.ServiceShutdown(); err != nil {
+		t.Fatal(err)
+	}
 }

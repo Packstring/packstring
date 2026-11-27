@@ -17,6 +17,7 @@ const crashWatchEvery = 3 * time.Second
 // watchExits ran only from Get, so a model that crashed while nobody had the
 // Lanes page open was never noticed or diagnosed.
 func (s *LanesService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	_ = s.ServiceShutdown() // a second startup replaces the watch instead of leaking one
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	s.mu.Lock()
@@ -42,7 +43,7 @@ func (s *LanesService) ServiceShutdown() error {
 	return nil
 }
 
-func (s *LanesService) crashWatch(ctx context.Context, every time.Duration, states func() (map[string]string, bool)) {
+func (s *LanesService) crashWatch(ctx context.Context, every time.Duration, states func(context.Context) (map[string]string, bool)) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -50,7 +51,7 @@ func (s *LanesService) crashWatch(ctx context.Context, every time.Duration, stat
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			state, ok := states()
+			state, ok := states(ctx)
 			if !ok {
 				continue
 			}
@@ -68,12 +69,17 @@ func (s *LanesService) crashWatch(ctx context.Context, every time.Duration, stat
 // over, as Get does). ok is false when a running llama-swap didn't answer:
 // a slow or busy llama-swap is retried next tick rather than forgetting
 // which models were ready.
-func (s *LanesService) modelStates() (map[string]string, bool) {
+// ctx is the watch's own, so shutdown cancels a request in flight instead
+// of waiting out its timeout.
+func (s *LanesService) modelStates(ctx context.Context) (map[string]string, bool) {
+	if s.sup == nil {
+		return nil, false
+	}
 	info := s.sup.Info()
 	if info.State != supervisor.Running {
 		return nil, true
 	}
-	state, err := s.running(info.URL)
+	state, err := s.runningCtx(ctx, info.URL)
 	if err != nil {
 		return nil, false
 	}

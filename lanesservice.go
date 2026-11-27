@@ -459,7 +459,13 @@ func (s *LanesService) otherMiB(gpus []gpu.GPU) map[int]int {
 }
 
 func (s *LanesService) running(base string) (map[string]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	return s.runningCtx(context.Background(), base)
+}
+
+// runningCtx is running with a parent context (the crash watch's, so
+// shutdown cancels it); the 3 s timeout still applies.
+func (s *LanesService) runningCtx(parent context.Context, base string) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/running", nil)
 	resp, err := http.DefaultClient.Do(req)
