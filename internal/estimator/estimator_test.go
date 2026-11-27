@@ -2,6 +2,7 @@ package estimator
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -36,10 +37,15 @@ func TestEstimateRealModel(t *testing.T) {
 // setting. Measured on the 7900 XTX (llama-server b12721 ROCm, -c 8192):
 // 16,243 MiB without the projector, 17,914 with it and -fa on, 21,668 with
 // it and -fa off. Before the fix -fa on estimated 22,088.
-// Runs only where the dev machine's Qwen3.8-27B files exist.
+// Runs only where the Qwen3.8-27B files exist: the dev machine's LM Studio
+// folder, or the folder in PACKSTRING_TEST_QWEN38_DIR.
 func TestEstimateProjectorFlashAttention(t *testing.T) {
-	const dir = `C:\Users\alice\.lmstudio\models\lmstudio-community\Qwen3.8-27B-GGUF\`
-	model, mmproj := dir+"Qwen3.8-27B-Q4_K_M.gguf", dir+"mmproj-Qwen3.8-27B-BF16.gguf"
+	dir := os.Getenv("PACKSTRING_TEST_QWEN38_DIR")
+	if dir == "" {
+		dir = `C:\Users\alice\.lmstudio\models\lmstudio-community\Qwen3.8-27B-GGUF`
+	}
+	model := filepath.Join(dir, "Qwen3.8-27B-Q4_K_M.gguf")
+	mmproj := filepath.Join(dir, "mmproj-Qwen3.8-27B-BF16.gguf")
 	for _, f := range []string{model, mmproj} {
 		if _, err := os.Stat(f); err != nil {
 			t.Skip("test model not present")
