@@ -185,7 +185,7 @@ func (s *SupervisorService) info() SupervisorInfo {
 			}
 			if remoteInfo.Version != "" {
 				version = normalizeVersion(remoteInfo.Version)
-				warning = versionWarning(remoteInfo.Version)
+				warning = versionWarning(version)
 			}
 		}
 		if snapshot.Status.URL == "" {
