@@ -147,6 +147,7 @@
     }
   }
 
+  let copyTimeout: number | undefined;
   async function copyGeneratedKey() {
     if (!generatedKey) return;
     try {
@@ -157,7 +158,9 @@
         await navigator.clipboard.writeText(generatedKey);
       }
       generatedKeyStatus = 'Copied';
-      window.setTimeout(() => {
+      // A new click restarts the timer rather than an old one clearing it early.
+      window.clearTimeout(copyTimeout);
+      copyTimeout = window.setTimeout(() => {
         if (generatedKeyStatus === 'Copied') generatedKeyStatus = '';
       }, 2500);
     } catch {

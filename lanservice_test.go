@@ -95,6 +95,7 @@ func TestLANKeyFilename(t *testing.T) {
 		{label: "office/laptop", want: "packstring-key-office_laptop.txt"},
 		{label: "  ", want: "packstring-key.txt"},
 		{label: "<>:/\\|?*", want: "packstring-key.txt"},
+		{label: strings.Repeat("a", 100), want: "packstring-key-" + strings.Repeat("a", 64) + ".txt"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.label, func(t *testing.T) {

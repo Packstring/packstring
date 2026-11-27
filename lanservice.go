@@ -659,6 +659,11 @@ func lanKeyFilename(label string) string {
 		}
 	}
 	name := strings.Trim(safe.String(), " .")
+	// Keep the name well under Windows' 255-character limit. Only ASCII is
+	// written above, so cutting bytes can't split a character.
+	if len(name) > 64 {
+		name = strings.TrimRight(name[:64], " .")
+	}
 	if !hasSafeChar || name == "" {
 		return "packstring-key.txt"
 	}
