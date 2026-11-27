@@ -146,20 +146,20 @@
     confirmRevoke = '';
     lanError = '';
     lanNotice = '';
-    const wasLast = lanKeys.length === 1;
     let revokeErr = '';
     try {
       await LANService.RevokeKey(key.id);
-      if (wasLast && settings?.lanShare) {
-        settings.lanShare = false;
-        lanNotice = 'That was the last key, so LAN sharing is now off. Generate a key and enable sharing to turn it back on.';
-      }
     } catch (e) {
       revokeErr = String(e);
     }
     // The key may be gone even when the call reports an error (restarting the
-    // gateway afterwards can fail), so always show the list as it is now.
+    // gateway afterwards can fail), so always show the list as it is now, and
+    // decide from that list whether sharing went off with the last key.
     await refreshLAN();
+    if (lanKeys.length === 0 && settings?.lanShare) {
+      settings.lanShare = false;
+      lanNotice = 'That was the last key, so LAN sharing is now off. Generate a key and enable sharing to turn it back on.';
+    }
     if (revokeErr) lanError = revokeErr; // refreshLAN clears lanError when it succeeds
   }
 

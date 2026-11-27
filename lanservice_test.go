@@ -44,7 +44,11 @@ func TestServiceOwnershipDisablesLocalGateway(t *testing.T) {
 // deleting the key and then failing with "needs at least one API key".
 func TestRevokeLastKeyTurnsSharingOff(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("APPDATA", dir) // lanKeysFile and settings live under it
+	// lanKeysFile and settings live under os.UserConfigDir: APPDATA on
+	// Windows, XDG_CONFIG_HOME or HOME elsewhere.
+	t.Setenv("APPDATA", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
 	settings := &settingsStore{path: filepath.Join(dir, "settings.json"), s: Settings{
 		LANShare:   true,
 		LANAddress: "127.0.0.1",
@@ -53,8 +57,11 @@ func TestRevokeLastKeyTurnsSharingOff(t *testing.T) {
 	}}
 	lan := &LANService{settings: settings, keys: map[string]string{"a": "ps-a", "b": "ps-b"}}
 
-	// One key left: sharing stays on.
-	settings.s.LANShare = false // don't bind a real listener for the first revoke
+	// Revoking one of two keys leaves the other. Sharing is off for this
+	// step so the revoke doesn't bind a real listener.
+	if _, err := settings.update(func(s *Settings) { s.LANShare = false }); err != nil {
+		t.Fatal(err)
+	}
 	if err := lan.RevokeKey("a"); err != nil {
 		t.Fatalf("revoke a: %v", err)
 	}
