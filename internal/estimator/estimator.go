@@ -181,7 +181,15 @@ func Estimate(r Request) (Result, error) {
 		if err != nil {
 			return Result{}, fmt.Errorf("mmproj: %w", err)
 		}
-		prj := pf.EstimateLLaMACppRun()
+		// The projector runs with the model's flash-attention setting. Without
+		// it, gguf-parser charges the vision encoder's full attention score
+		// matrix: 5.4 GiB for Qwen3.8-27B's qwen3vl_merger, where llama.cpp
+		// with -fa on reserves about 1.2 GiB (#130).
+		var prjOpts []gguf.GGUFRunEstimateOption
+		if r.FlashAttn {
+			prjOpts = append(prjOpts, gguf.WithFlashAttention())
+		}
+		prj := pf.EstimateLLaMACppRun(prjOpts...)
 		opts = append(opts, gguf.WithLLaMACppProjector(&prj))
 	}
 
