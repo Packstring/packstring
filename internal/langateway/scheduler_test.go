@@ -49,8 +49,8 @@ func (c *fakeClock) Advance(d time.Duration) {
 }
 
 type fakeSource struct {
-	mu       sync.Mutex
-	running  map[string]string
+	mu        sync.Mutex
+	running   map[string]string
 	conflict  func(string, string) bool
 	canonical func(string) string
 	err       error
@@ -169,6 +169,37 @@ func TestSchedulerBatchesUntilDwell(t *testing.T) {
 	bRelease()
 	if len(events) == 0 || events[len(events)-1].Kind != "switch" || events[len(events)-1].Model != "b" {
 		t.Fatalf("switch event = %#v", events)
+	}
+	if len(events[len(events)-1].Unloading) != 1 || events[len(events)-1].Unloading[0] != "a" {
+		t.Fatalf("switch unloading = %#v, want [a]", events[len(events)-1].Unloading)
+	}
+}
+
+func TestSchedulerSwitchEventNamesOnlyConflictingResidentModel(t *testing.T) {
+	clock := newFakeClock()
+	conflict := func(requested, loaded string) bool {
+		return (requested == "test-gpt-oss-20b" && loaded == "test-gemma-4-12b") ||
+			(requested == "test-gemma-4-12b" && loaded == "test-gpt-oss-20b")
+	}
+	source := &fakeSource{
+		running: map[string]string{
+			"inkling-2-mini-ud-q4-k-xl": "ready",
+			"test-gemma-4-12b":          "ready",
+		},
+		conflict: conflict,
+	}
+	var events []SchedulerEvent
+	s := testScheduler(t, clock, source, false, 0, 5*time.Minute, func(event SchedulerEvent) {
+		events = append(events, event)
+	})
+
+	waitGrant(t, admitAsync(s, "key", "test-gpt-oss-20b", KeySettings{}))()
+
+	if len(events) != 1 {
+		t.Fatalf("events = %#v, want one switch", events)
+	}
+	if got := events[0].Unloading; len(got) != 1 || got[0] != "test-gemma-4-12b" {
+		t.Fatalf("switch unloading = %#v, want [test-gemma-4-12b]", got)
 	}
 }
 
