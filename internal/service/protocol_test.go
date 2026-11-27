@@ -125,6 +125,34 @@ func TestClientListDevices(t *testing.T) {
 	}
 }
 
+func TestProcessMessageRoundTrip(t *testing.T) {
+	in := Response{Version: ProtocolVersion, ID: "9", OK: true, Processes: []LlamaServerProcess{{PID: 42, CommandLine: `llama-server.exe --model C:\models\m.gguf --api-key=<redacted>`}}}
+	b, err := EncodeMessage(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out Response
+	if err := DecodeMessage(bytes.TrimSuffix(b, []byte{'\n'}), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Processes) != 1 || out.Processes[0] != in.Processes[0] {
+		t.Fatalf("process round trip mismatch: %#v", out.Processes)
+	}
+}
+
+func TestClientListProcesses(t *testing.T) {
+	c := NewClient(TransportFunc(func(_ context.Context, req Request) (Response, error) {
+		if req.Action != ActionListProcesses {
+			t.Fatalf("unexpected request: %+v", req)
+		}
+		return Response{Version: ProtocolVersion, ID: req.ID, OK: true, Processes: []LlamaServerProcess{{PID: 7, CommandLine: "llama-server.exe"}}}, nil
+	}))
+	got, err := c.LlamaServerProcesses(context.Background())
+	if err != nil || len(got) != 1 || got[0].PID != 7 {
+		t.Fatalf("processes = %+v, %v", got, err)
+	}
+}
+
 func TestValidateDeviceRequest(t *testing.T) {
 	for _, path := range []string{`C:\builds\llama-server.exe`, `c:/builds/LLAMA-SERVER.EXE`} {
 		if err := validateDeviceRequest(path); err != nil {

@@ -267,6 +267,11 @@ func (r *runtime) handle(req Request) Response {
 		if err = validateDeviceRequest(req.Binary); err == nil {
 			resp.DeviceOutput, err = devices.ListOutput(ctx, req.Binary, req.Env)
 		}
+	case ActionListProcesses:
+		r.mu.Lock()
+		pid := r.sup.Status().PID
+		r.mu.Unlock()
+		resp.Processes, err = listOwnedLlamaServers(pid)
 	default:
 		err = fmt.Errorf("unknown service action %q", req.Action)
 	}
