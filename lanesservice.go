@@ -46,6 +46,9 @@ type LanesService struct {
 	stopping map[string]time.Time          // models Packstring is stopping on purpose
 	stages   map[string]*loadstage.Tracker // active model loads, by model ID
 	cal      *calibration.Store
+
+	watchCancel context.CancelFunc // stops the background crash watch
+	watchDone   chan struct{}      // closed when it has stopped
 }
 
 func NewLanesService(sup *SupervisorService, gpus *GPUService) *LanesService {
