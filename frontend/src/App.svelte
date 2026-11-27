@@ -10,8 +10,8 @@
   import LogsPage from './LogsPage.svelte';
   import PerformancePage from './PerformancePage.svelte';
   import HistoryPage from './HistoryPage.svelte';
-  import { ConfigService, GPUService, UIService } from '../bindings/github.com/packstring/packstring';
-  import type { ConfigRejection } from '../bindings/github.com/packstring/packstring/models';
+  import { ConfigService, GPUService, InstallerService, UIService } from '../bindings/github.com/packstring/packstring';
+  import type { ConfigRejection, InstallInfo, InstallOptions } from '../bindings/github.com/packstring/packstring/models';
   import { ConfigRejected } from '../bindings/events';
   import { guardSave } from './saveGuardState.svelte';
 
@@ -25,6 +25,10 @@
   let rejection = $state<ConfigRejection | null>(null);
   let rollbackBusy = $state(false);
   let rollbackError = $state('');
+  let installInfo = $state<InstallInfo | null>(null);
+  let installOptions = $state<InstallOptions>({ desktopShortcut: false, startMenuShortcut: true, startWhenDone: true });
+  let installBusy = $state(false);
+  let installError = $state('');
   const openConfig = () => { tab = 'config'; configMounted = true; };
   // "+ Add model" on a lane opens Models with that GPU chosen.
   let preselect = $state<number | null>(null);
@@ -34,6 +38,41 @@
   let logsModel = $state('');
   let logsKey = $state(0);
   const openLogs = (model: string) => { logsModel = model; logsKey++; tab = 'logs'; };
+
+  async function refreshInstallInfo() {
+    try {
+      installInfo = await InstallerService.Info();
+      installError = '';
+    } catch (e) {
+      installError = String(e);
+    }
+  }
+
+  async function dismissInstallSetup() {
+    installBusy = true;
+    installError = '';
+    try {
+      await InstallerService.Dismiss();
+      await refreshInstallInfo();
+    } catch (e) {
+      installError = String(e);
+    } finally {
+      installBusy = false;
+    }
+  }
+
+  async function installPackstring() {
+    installBusy = true;
+    installError = '';
+    try {
+      const result = await InstallerService.Install(installOptions);
+      if (!result.relaunched) await refreshInstallInfo();
+    } catch (e) {
+      installError = String(e);
+    } finally {
+      installBusy = false;
+    }
+  }
 
   // ---- Text size: WebView2 zoom, saved in settings ------------------------
   let zoom = $state(1);
@@ -50,6 +89,7 @@
       rollbackError = '';
     });
     UIService.Zoom().then((z) => (zoom = z)).catch(() => {});
+    refreshInstallInfo();
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       if (e.key === '=' || e.key === '+') { e.preventDefault(); zoomBy(1); }
@@ -148,6 +188,31 @@
     </div>
   </header>
 
+  {#if installInfo?.show}
+    <section class="panel install-card" aria-labelledby="install-title">
+      <div class="row between">
+        <div>
+          <h2 id="install-title">{installInfo.update ? 'Update Packstring' : 'Install Packstring'}</h2>
+          <p class="muted small">{installInfo.update ? `The installed copy is ${installInfo.installedVersion}; this one is ${installInfo.runningVersion}.` : 'Packstring is running from a download folder. Install a copy for your account so shortcuts can start it.'}</p>
+        </div>
+        <button class="link" disabled={installBusy} onclick={dismissInstallSetup}>Dismiss</button>
+      </div>
+      <p class="small">Install to <code>{installInfo.installedPath}</code></p>
+      {#if installInfo.serviceInstalled}
+        <p class="warn small">The Windows service has its own Packstring copy. This updates only the desktop copy; to update the service too, use its Settings controls to uninstall it and then install it again.</p>
+      {/if}
+      <div class="install-options">
+        <label class="check"><input type="checkbox" bind:checked={installOptions.desktopShortcut} /> Desktop shortcut</label>
+        <label class="check"><input type="checkbox" bind:checked={installOptions.startMenuShortcut} /> Start Menu shortcut</label>
+        <label class="check"><input type="checkbox" bind:checked={installOptions.startWhenDone} /> Start Packstring when done</label>
+      </div>
+      {#if installError}<p class="err small">{installError}</p>{/if}
+      <div class="buttons">
+        <button class="primary" disabled={installBusy} onclick={installPackstring}>{installInfo.update ? 'Update installed copy' : 'Install Packstring'}</button>
+      </div>
+    </section>
+  {/if}
+
   {#if tab === 'lanes'}
     <div class="tab"><LanesPage onOpenConfig={openConfig} onAddModel={openModels} onOpenLogs={openLogs} /></div>
   {/if}
@@ -176,7 +241,7 @@
   {/if}
 
   <div class="tab" hidden={tab !== 'overview'}>
-  <LlamaSwapPanel />
+  <LlamaSwapPanel onInstallSetup={refreshInstallInfo} />
 
   <section class="panel">
     <div class="row between">
@@ -253,6 +318,15 @@
   .dialog button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); cursor: pointer; }
   .dialog button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   .dialog button:disabled { opacity: 0.45; cursor: default; }
+  .install-card { display: grid; gap: 9px; }
+  .install-card h2, .install-card p { margin: 0; }
+  .install-card code { overflow-wrap: anywhere; }
+  .install-options { display: grid; gap: 6px; }
+  .install-options .check { display: flex; gap: 8px; align-items: center; }
+  .install-card button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); cursor: pointer; }
+  .install-card button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .install-card button.link { border: none; background: none; color: var(--accent); padding: 0; }
+  .install-card button:disabled { opacity: 0.45; cursor: default; }
 
   .gpus { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
   .gpu { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 8px; }

@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Events } from '@wailsio/runtime';
-  import { ExploreService, LANService, SupervisorService, UIService } from '../bindings/github.com/packstring/packstring';
-  import type { FirewallInfo, LANInterface, LANKeyInfo, LANStatus, Settings, SupervisorInfo } from '../bindings/github.com/packstring/packstring/models';
+  import { ExploreService, InstallerService, LANService, SupervisorService, UIService } from '../bindings/github.com/packstring/packstring';
+  import type { FirewallInfo, InstallInfo, LANInterface, LANKeyInfo, LANStatus, Settings, SupervisorInfo } from '../bindings/github.com/packstring/packstring/models';
   import { SupervisorStatus } from '../bindings/events';
+
+  let { onInstallSetup }: { onInstallSetup?: () => void } = $props();
 
   let info = $state<SupervisorInfo | null>(null);
   let busy = $state(false);
@@ -21,6 +23,8 @@
   let generatedKey = $state('');
   let lanNotice = $state(''); // e.g. sharing turned off by revoking the last key
   let version = $state('dev');
+  let installInfo = $state<InstallInfo | null>(null);
+  let installError = $state('');
 
   const swState = $derived(info?.state ?? 'stopped');
   const canStart = $derived(!!info?.binary && (swState === 'stopped' || swState === 'crashed'));
@@ -38,6 +42,7 @@
       refreshLAN();
     });
     UIService.Version().then((v) => (version = v));
+    InstallerService.Info().then((v) => (installInfo = v)).catch((e) => (installError = String(e)));
     const off = Events.On(SupervisorStatus, (e) => (info = e.data));
     const t = setInterval(() => {
       if (showLogs) refreshLogs();
@@ -105,6 +110,25 @@
   async function uninstallService() {
     await run(SupervisorService.UninstallService);
     if (!actionError) info = await SupervisorService.Info();
+  }
+
+  async function reopenInstallSetup() {
+    try {
+      await InstallerService.Reopen();
+      onInstallSetup?.();
+    } catch (e) {
+      installError = String(e);
+    }
+  }
+
+  async function removeShortcuts() {
+    if (!window.confirm('Remove the Packstring shortcuts created by this app?')) return;
+    try {
+      await InstallerService.RemoveShortcuts();
+      installInfo = await InstallerService.Info();
+    } catch (e) {
+      installError = String(e);
+    }
   }
 
   let newKeyLabel = $state('');
@@ -282,6 +306,17 @@
       <p class="muted small">When off, Packstring uses CUDA for NVIDIA, ROCm for AMD, and Vulkan as the fallback.</p>
       <div><button disabled={busy} onclick={save}>Save</button></div>
       <div class="about"><strong>About</strong> Packstring {version} · <button class="link" onclick={openReleases}>GitHub releases</button></div>
+    </div>
+
+    <div class="service-box install-settings">
+      <strong>Packstring installation</strong>
+      <span class="muted small">The first-run card installs a per-user copy and creates only the shortcuts you select.</span>
+      <div class="row">
+        <button disabled={busy} onclick={reopenInstallSetup}>Show installation setup</button>
+        <button class="danger" disabled={busy || !installInfo?.createdShortcuts?.length} onclick={removeShortcuts}>Remove shortcuts</button>
+      </div>
+      {#if installInfo?.createdShortcuts?.length}<span class="muted small">Created: {installInfo.createdShortcuts.join(', ')}</span>{/if}
+      {#if installError}<span class="err small">{installError}</span>{/if}
     </div>
 
     <div class="lan-section">
