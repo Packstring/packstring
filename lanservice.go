@@ -717,6 +717,12 @@ func (s *LANService) RevokeKey(id string) error {
 			}
 		}
 		set.LANKeys = filtered
+		if len(s.keys) == 0 {
+			// Sharing needs a key, so revoking the last one turns it off
+			// rather than leaving sharing "on" with a gateway that can't
+			// start and reporting the revoke as failed (#128).
+			set.LANShare = false
+		}
 	})
 	if err != nil {
 		s.keys = old

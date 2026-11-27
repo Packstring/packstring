@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -36,5 +37,50 @@ func TestServiceOwnershipDisablesLocalGateway(t *testing.T) {
 	}
 	if !shouldStartLocalGateway(false) {
 		t.Fatal("GUI would not reclaim the gateway after service uninstall")
+	}
+}
+
+// #128: revoking the last key turns LAN sharing off and succeeds, instead of
+// deleting the key and then failing with "needs at least one API key".
+func TestRevokeLastKeyTurnsSharingOff(t *testing.T) {
+	dir := t.TempDir()
+	// lanKeysFile and settings live under os.UserConfigDir: APPDATA on
+	// Windows, XDG_CONFIG_HOME or HOME elsewhere.
+	t.Setenv("APPDATA", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	settings := &settingsStore{path: filepath.Join(dir, "settings.json"), s: Settings{
+		LANShare:   true,
+		LANAddress: "127.0.0.1",
+		LANPort:    8081,
+		LANKeys:    []LANKeyInfo{{ID: "a", Label: "test-a"}, {ID: "b", Label: "test-b"}},
+	}}
+	lan := &LANService{settings: settings, keys: map[string]string{"a": "ps-a", "b": "ps-b"}}
+
+	// Revoking one of two keys leaves the other. Sharing is off for this
+	// step so the revoke doesn't bind a real listener.
+	if _, err := settings.update(func(s *Settings) { s.LANShare = false }); err != nil {
+		t.Fatal(err)
+	}
+	if err := lan.RevokeKey("a"); err != nil {
+		t.Fatalf("revoke a: %v", err)
+	}
+	if got := settings.get().LANKeys; len(got) != 1 || got[0].ID != "b" {
+		t.Fatalf("keys after first revoke = %+v", got)
+	}
+
+	// Last key with sharing on: no error, key gone, sharing off.
+	if _, err := settings.update(func(s *Settings) { s.LANShare = true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := lan.RevokeKey("b"); err != nil {
+		t.Fatalf("revoking the last key failed: %v", err)
+	}
+	got := settings.get()
+	if len(got.LANKeys) != 0 || len(lan.keys) != 0 {
+		t.Fatalf("key not removed: settings %+v, keys %d", got.LANKeys, len(lan.keys))
+	}
+	if got.LANShare {
+		t.Fatal("LAN sharing still on with no keys")
 	}
 }

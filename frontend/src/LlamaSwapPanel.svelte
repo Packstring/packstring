@@ -18,6 +18,7 @@
   let firewallRule = $state<boolean | null>(null);
   let lanError = $state('');
   let generatedKey = $state('');
+  let lanNotice = $state(''); // e.g. sharing turned off by revoking the last key
   let version = $state('dev');
 
   const swState = $derived(info?.state ?? 'stopped');
@@ -113,18 +114,22 @@
     if (!settings) return;
     lanBusy = true;
     lanError = '';
+    lanNotice = '';
+    let saveErr = '';
     try {
       await LANService.SaveSharing(settings.lanShare, settings.lanAddress, Number(settings.lanPort) || 8081);
     } catch (e) {
-      lanError = String(e);
+      saveErr = String(e);
     } finally {
       lanBusy = false;
       await refreshLAN();
+      if (saveErr) lanError = saveErr; // refreshLAN clears lanError when it succeeds
     }
   }
 
   async function generateKey() {
     lanError = '';
+    lanNotice = '';
     try {
       const created = await LANService.GenerateKey(newKeyLabel);
       newKeyLabel = '';
@@ -140,14 +145,22 @@
   async function revokeKey(key: LANKeyInfo) {
     confirmRevoke = '';
     lanError = '';
+    lanNotice = '';
+    let revokeErr = '';
     try {
       await LANService.RevokeKey(key.id);
-      lanKeys = lanKeys.filter((item) => item.id !== key.id);
-      if (settings) settings.lanKeys = lanKeys;
-      await refreshLAN();
     } catch (e) {
-      lanError = String(e);
+      revokeErr = String(e);
     }
+    // The key may be gone even when the call reports an error (restarting the
+    // gateway afterwards can fail), so always show the list as it is now, and
+    // decide from that list whether sharing went off with the last key.
+    await refreshLAN();
+    if (lanKeys.length === 0 && settings?.lanShare) {
+      settings.lanShare = false;
+      lanNotice = 'That was the last key, so LAN sharing is now off. Generate a key and enable sharing to turn it back on.';
+    }
+    if (revokeErr) lanError = revokeErr; // refreshLAN clears lanError when it succeeds
   }
 
   async function saveKeySettings(key: LANKeyInfo) {
@@ -355,6 +368,7 @@
         <span class="muted small">Windows asks for administrator permission.</span>
       </div>
       {#if lanStatus?.error}<p class="err">{lanStatus.error}</p>{/if}
+      {#if lanNotice}<p class="muted small">{lanNotice}</p>{/if}
       {#if lanError}<p class="err">{lanError}</p>{/if}
     </div>
   {/if}
