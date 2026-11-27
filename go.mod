@@ -3,6 +3,7 @@ module github.com/packstring/packstring
 go 1.26.0
 
 require (
+	github.com/go-ole/go-ole v1.3.0
 	github.com/gpustack/gguf-parser-go v0.28.4
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/wailsapp/wails/v3 v3.1.0
@@ -13,7 +14,6 @@ require (
 require (
 	github.com/coder/websocket v1.8.14 // indirect
 	github.com/ebitengine/purego v0.11.1 // indirect
-	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/henvic/httpretty v0.1.4 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect

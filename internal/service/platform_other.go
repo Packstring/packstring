@@ -25,3 +25,5 @@ func HasArg(args []string, want string) bool {
 	}
 	return false
 }
+
+func ExePath() (string, error) { return "", ErrUnsupported }

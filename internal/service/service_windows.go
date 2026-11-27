@@ -515,3 +515,13 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 		}
 	}
 }
+
+// ExePath is where the installed service runs from, so firewall rules that
+// name a program can name the right one.
+func ExePath() (string, error) {
+	dir, err := programDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "Packstring.exe"), nil
+}

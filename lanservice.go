@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -771,4 +772,30 @@ func (s *LANService) RemoveFirewallRule() error {
 	}
 	logEvent("", logstore.Info, "Firewall rule %q removed", firewall.RuleName)
 	return nil
+}
+
+// FirewallInfo tells the LAN panel which firewall decides inbound access.
+// When a third-party firewall is on, Windows Firewall rules don't apply and
+// the panel says what to allow in that product instead (#127).
+type FirewallInfo struct {
+	ThirdParty []string `json:"thirdParty"`
+	Program    string   `json:"program"`
+}
+
+func (s *LANService) FirewallInfo() FirewallInfo {
+	var info FirewallInfo
+	if products, err := firewall.Products(); err == nil {
+		for _, p := range products {
+			if p.Enabled {
+				info.ThirdParty = append(info.ThirdParty, p.Name)
+			}
+		}
+	}
+	// In service mode the gateway runs inside the installed service copy.
+	if s.remoteOwned() {
+		info.Program, _ = service.ExePath()
+	} else {
+		info.Program, _ = os.Executable()
+	}
+	return info
 }

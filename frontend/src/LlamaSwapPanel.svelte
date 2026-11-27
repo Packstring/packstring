@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { Events } from '@wailsio/runtime';
   import { ExploreService, LANService, SupervisorService, UIService } from '../bindings/github.com/packstring/packstring';
-  import type { LANInterface, LANKeyInfo, LANStatus, Settings, SupervisorInfo } from '../bindings/github.com/packstring/packstring/models';
+  import type { FirewallInfo, LANInterface, LANKeyInfo, LANStatus, Settings, SupervisorInfo } from '../bindings/github.com/packstring/packstring/models';
   import { SupervisorStatus } from '../bindings/events';
 
   let info = $state<SupervisorInfo | null>(null);
@@ -16,6 +16,7 @@
   let lanKeys = $state<LANKeyInfo[]>([]);
   let lanStatus = $state<LANStatus | null>(null);
   let firewallRule = $state<boolean | null>(null);
+  let firewallInfo = $state<FirewallInfo | null>(null); // third-party firewall, if any (#127)
   let lanError = $state('');
   let generatedKey = $state('');
   let lanNotice = $state(''); // e.g. sharing turned off by revoking the last key
@@ -55,7 +56,7 @@
       lanKeys = keys ?? [];
       lanStatus = status;
       if (settings) settings.lanKeys = lanKeys;
-      firewallRule = await LANService.FirewallStatus().catch(() => null);
+      [firewallRule, firewallInfo] = await Promise.all([LANService.FirewallStatus().catch(() => null), LANService.FirewallInfo().catch(() => null)]);
       lanError = '';
     } catch (e) {
       lanError = String(e);
@@ -361,12 +362,23 @@
       {#if settings.lanAddress}
         <p class="small">Client URL: <code>{lanStatus?.url || `http://${settings.lanAddress}:${settings.lanPort || 8081}/v1`}</code></p>
       {/if}
+      {#if firewallInfo?.thirdParty?.length}
+        {@const fw = firewallInfo.thirdParty.join(' and ')}
+        <p class="small fw-note"><strong>{fw}</strong> is your firewall, so Windows Firewall rules don't apply. In {fw}, allow inbound TCP port <code>{settings.lanPort || 8081}</code> for <code>{firewallInfo.program || 'Packstring.exe'}</code>, or for your home network.</p>
+        {#if firewallRule}
+          <div class="firewall row">
+            <span class="small muted">An unused Windows Firewall rule is still present.</span>
+            <button disabled={lanBusy} onclick={removeFirewallRule}>Remove rule</button>
+          </div>
+        {/if}
+      {:else}
       <div class="firewall row">
         <span class="small">Firewall rule: {firewallRule === true ? 'present' : firewallRule === false ? 'not found' : 'unavailable'}</span>
         <button disabled={lanBusy} onclick={addFirewallRule}>{firewallRule ? `Set rule to port ${settings.lanPort || 8081}` : 'Add a firewall rule'}</button>
         <button disabled={lanBusy || firewallRule !== true} onclick={removeFirewallRule}>Remove rule</button>
         <span class="muted small">Windows asks for administrator permission.</span>
       </div>
+      {/if}
       {#if lanStatus?.error}<p class="err">{lanStatus.error}</p>{/if}
       {#if lanNotice}<p class="muted small">{lanNotice}</p>{/if}
       {#if lanError}<p class="err">{lanError}</p>{/if}
@@ -423,5 +435,6 @@
   .danger { color: var(--err); }
   .ok { color: var(--ok); }
   .firewall { gap: 10px; }
+  .fw-note code { word-break: break-all; }
   .service-box { display: grid; gap: 5px; grid-column: 1 / -1; border: 1px solid var(--border); border-radius: 6px; padding: 9px 10px; }
 </style>
