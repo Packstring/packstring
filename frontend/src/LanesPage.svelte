@@ -381,6 +381,11 @@
   const gib = (mib: number) => (mib / 1024).toFixed(1);
   const calibrationDelta = (m: Model) => m.estimatedMiB ? Math.abs(m.measuredMiB - m.estimatedMiB) / m.estimatedMiB : 0;
   const gpuByIndex = $derived(Object.fromEntries((view?.lanes ?? []).map((l) => [l.gpu.index, l.gpu])) as Record<number, GPU>);
+  // The GPUs any split model uses, in lane order, for the split box's tags.
+  const splitGPUs = $derived.by(() => {
+    const used = new Set((view?.split ?? []).flatMap((m) => m.gpus ?? []));
+    return (view?.lanes ?? []).map((l) => l.gpu).filter((g) => used.has(g.index));
+  });
   const pct = (g: GPU) => {
     const s = samples[g.index];
     return s && g.totalMiB ? Math.min(100, (s.usedMiB / g.totalMiB) * 100) : 0;
@@ -741,19 +746,31 @@
     </div>
 
     {#if view.split?.length}
-      <h3>Split across GPUs</h3>
-      <p class="muted small">Each uses every GPU it lists, so loading one can unload the models in those lanes (depending on your groups).</p>
-      <div class="list">
-        {#each view.split as m (m.id)}
-          <div class="split">
-            <div class="muted small">
-              {(m.gpus ?? []).map((g) => gpuByIndex[g]?.name ?? `GPU ${g}`).join(' + ')}
-              {#if m.cmd.splitMode}· -sm {m.cmd.splitMode}{/if}
-              {#if m.cmd.tensorSplit}· -ts {m.cmd.tensorSplit}{/if}
-            </div>
-            {@render card(m, null)}
+      <!-- Same box as a GPU lane, under all of them, so a split model reads as
+           sitting across the lanes rather than as a loose list. -->
+      <div class="lane split-lane">
+        <div class="lane-head">
+          <div class="row between">
+            <strong>Split across GPUs</strong>
+            <span class="row">
+              {#each splitGPUs as g (g.luid)}<VendorTag vendor={g.vendor} integrated={g.integrated} />{/each}
+            </span>
           </div>
-        {/each}
+          <p class="muted small">Each uses every GPU it lists, so loading one can unload the models in those lanes (depending on your groups).</p>
+        </div>
+        <div class="split-list" role="list" aria-label="Models split across GPUs">
+          {#each view.split as m (m.id)}
+            <!-- role="none": the card inside is the list item. -->
+            <div class="split" role="none">
+              <div class="muted small">
+                {(m.gpus ?? []).map((g) => gpuByIndex[g]?.name ?? `GPU ${g}`).join(' + ')}
+                {#if m.cmd.splitMode}· <code>-sm {m.cmd.splitMode}</code>{/if}
+                {#if m.cmd.tensorSplit}· <code>-ts {m.cmd.tensorSplit}</code>{/if}
+              </div>
+              {@render card(m, null)}
+            </div>
+          {/each}
+        </div>
       </div>
     {/if}
 
@@ -849,6 +866,11 @@
 
   .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
   .split { display: grid; gap: 4px; }
+  .split-lane { margin-top: 12px; }
+  /* One full-width card per split model: it spans the lanes above it. */
+  .split-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  /* Keep "Move to…" the size it is in a lane instead of stretching across. */
+  .split-list .row select.move { flex: 0 1 200px; }
   button { padding: 4px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); cursor: pointer; }
   button:disabled { opacity: 0.5; cursor: default; }
   button.add { border-style: dashed; color: var(--muted); background: none; padding: 8px; }
