@@ -535,8 +535,9 @@ func (s *Scheduler) conflictingModelsLocked(requested string) []string {
 	if s.runtime.Conflicts == nil {
 		return nil
 	}
-	conflicts := make([]string, 0)
-	for _, loaded := range s.loadedModelsLocked(requested) {
+	loadedModels := s.loadedModelsLocked(requested)
+	conflicts := make([]string, 0, len(loadedModels))
+	for _, loaded := range loadedModels {
 		if s.runtime.Conflicts(requested, loaded) {
 			conflicts = append(conflicts, loaded)
 		}
