@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Events } from '@wailsio/runtime';
+  import { Clipboard, Events } from '@wailsio/runtime';
   import { ExploreService, InstallerService, LANService, SupervisorService, UIService } from '../bindings/github.com/packstring/packstring';
   import type { FirewallInfo, InstallInfo, LANInterface, LANKeyInfo, LANStatus, Settings, SupervisorInfo } from '../bindings/github.com/packstring/packstring/models';
   import { SupervisorStatus } from '../bindings/events';
@@ -21,6 +21,8 @@
   let firewallInfo = $state<FirewallInfo | null>(null); // third-party firewall, if any (#127)
   let lanError = $state('');
   let generatedKey = $state('');
+  let generatedKeyLabel = $state('');
+  let generatedKeyStatus = $state('');
   let lanNotice = $state(''); // e.g. sharing turned off by revoking the last key
   let version = $state('dev');
   let installInfo = $state<InstallInfo | null>(null);
@@ -155,15 +157,48 @@
   async function generateKey() {
     lanError = '';
     lanNotice = '';
+    generatedKeyStatus = '';
     try {
       const created = await LANService.GenerateKey(newKeyLabel);
       newKeyLabel = '';
       generatedKey = created.key;
+      generatedKeyLabel = created.info?.label ?? '';
       lanKeys = [...lanKeys, created.info];
       if (settings) settings.lanKeys = lanKeys;
       await refreshLAN();
     } catch (e) {
       lanError = String(e);
+    }
+  }
+
+  let copyTimeout: number | undefined;
+  async function copyGeneratedKey() {
+    if (!generatedKey) return;
+    try {
+      try {
+        await Clipboard.SetText(generatedKey);
+      } catch {
+        if (!navigator.clipboard) throw new Error('clipboard unavailable');
+        await navigator.clipboard.writeText(generatedKey);
+      }
+      generatedKeyStatus = 'Copied';
+      // A new click restarts the timer rather than an old one clearing it early.
+      window.clearTimeout(copyTimeout);
+      copyTimeout = window.setTimeout(() => {
+        if (generatedKeyStatus === 'Copied') generatedKeyStatus = '';
+      }, 2500);
+    } catch {
+      generatedKeyStatus = 'Could not copy the key. Select it and copy manually.';
+    }
+  }
+
+  async function saveGeneratedKey() {
+    if (!generatedKey) return;
+    try {
+      const path = await LANService.SaveKey(generatedKeyLabel, generatedKey);
+      if (path) generatedKeyStatus = 'Saved';
+    } catch (e) {
+      generatedKeyStatus = `Could not save the key: ${String(e)}`;
     }
   }
 
@@ -230,7 +265,11 @@
 
   function toggleSettings() {
     showSettings = !showSettings;
-    if (!showSettings) generatedKey = '';
+    if (!showSettings) {
+      generatedKey = '';
+      generatedKeyLabel = '';
+      generatedKeyStatus = '';
+    }
   }
 
   async function openReleases() {
@@ -243,7 +282,7 @@
     <div class="row">
       <h2>llama-swap</h2>
       <span class="pill {swState}">{swState}</span>
-      {#if info?.version}<span class="muted small">v{info.version}</span>{/if}
+      {#if info?.version}<span class="muted small">{info.version}</span>{/if}
       {#if info?.versionWarning}<span class="version-warning small">{info.versionWarning}</span>{/if}
       {#if running}<span class="muted small">· {info?.url} · pid {info?.pid}</span>{/if}
     </div>
@@ -375,6 +414,11 @@
         <div class="generated-key">
           <strong>Copy this key now. It will not be shown again.</strong>
           <code>{generatedKey}</code>
+          <div class="row">
+            <button onclick={copyGeneratedKey}>Copy</button>
+            <button onclick={saveGeneratedKey}>Save…</button>
+            {#if generatedKeyStatus}<span class="small {generatedKeyStatus === 'Copied' || generatedKeyStatus === 'Saved' ? 'ok' : 'err'}">{generatedKeyStatus}</span>{/if}
+          </div>
         </div>
       {/if}
       {#if lanKeys.length === 0}

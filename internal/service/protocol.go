@@ -94,6 +94,8 @@ type Response struct {
 	OK             bool               `json:"ok"`
 	Error          string             `json:"error,omitempty"`
 	Status         *supervisor.Status `json:"status,omitempty"`
+	Binary         string             `json:"binary,omitempty"`
+	ServiceVersion string             `json:"serviceVersion,omitempty"`
 	Logs           []string           `json:"logs,omitempty"`
 	DeviceOutput   string             `json:"deviceOutput,omitempty"`
 	Lines          []LogLine          `json:"lines,omitempty"`
@@ -102,6 +104,14 @@ type Response struct {
 	RestoreState   string             `json:"restoreState,omitempty"`
 	RestoreMessage string             `json:"restoreMessage,omitempty"`
 	RestoreCount   int                `json:"restoreCount,omitempty"`
+}
+
+// StatusInfo is the status plus details of the binary owned by the service.
+// The fields are optional so older service responses remain readable.
+type StatusInfo struct {
+	Status  supervisor.Status
+	Binary  string
+	Version string
 }
 
 // LogLine is a durable llama-swap or service event with its service sequence.
@@ -219,16 +229,25 @@ func (c *Client) callRequest(ctx context.Context, req Request) (Response, error)
 }
 
 func (c *Client) Status(ctx context.Context) (supervisor.Status, error) {
-	r, err := c.call(ctx, ActionStatus, 0, nil)
+	info, err := c.StatusInfo(ctx)
 	if err != nil {
 		return supervisor.Status{}, err
 	}
+	return info.Status, nil
+}
+
+// StatusInfo returns the service-owned binary details along with its status.
+func (c *Client) StatusInfo(ctx context.Context) (StatusInfo, error) {
+	r, err := c.call(ctx, ActionStatus, 0, nil)
+	if err != nil {
+		return StatusInfo{}, err
+	}
 	if r.Status == nil {
-		return supervisor.Status{}, errors.New("service response has no status")
+		return StatusInfo{}, errors.New("service response has no status")
 	}
 	status := *r.Status
 	status.RestoreState, status.RestoreMessage, status.RestoreCount = r.RestoreState, r.RestoreMessage, r.RestoreCount
-	return status, nil
+	return StatusInfo{Status: status, Binary: r.Binary, Version: r.ServiceVersion}, nil
 }
 
 func (c *Client) Start(ctx context.Context) error {
