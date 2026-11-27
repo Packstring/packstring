@@ -116,6 +116,9 @@ func ReadVersion(exe string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if size == 0 {
+		return "", errors.New("Packstring version resource is missing")
+	}
 	buf := make([]byte, size)
 	if err := windows.GetFileVersionInfo(exe, 0, size, unsafe.Pointer(&buf[0])); err != nil {
 		return "", err
@@ -215,11 +218,10 @@ func WaitForParent(args []string) error {
 
 func waitForProcess(pid uint32) error {
 	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
-	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
-		return nil
-	}
 	if err != nil {
-		return err
+		// Already gone (invalid parameter) or not ours to open (access
+		// denied): don't block startup; the single-instance lock still guards.
+		return nil
 	}
 	defer windows.CloseHandle(h)
 	const waitLimit = 30 * time.Second
