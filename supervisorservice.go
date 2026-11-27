@@ -173,11 +173,20 @@ func (s *SupervisorService) info() SupervisorInfo {
 	if remote != nil {
 		// info runs on UI calls; don't let a busy or hung service freeze them.
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		remoteStatus, err := remote.Status(ctx)
+		remoteInfo, err := remote.StatusInfo(ctx)
 		cancel()
-		snapshot := service.SnapshotFor(installed, &remoteStatus, err)
+		snapshot := service.SnapshotFor(installed, &remoteInfo.Status, err)
 		if err != nil {
 			snapshot = service.SnapshotFor(installed, nil, err)
+		}
+		if err == nil {
+			if remoteInfo.Binary != "" {
+				binary = remoteInfo.Binary
+			}
+			if remoteInfo.Version != "" {
+				version = normalizeVersion(remoteInfo.Version)
+				warning = versionWarning(remoteInfo.Version)
+			}
 		}
 		if snapshot.Status.URL == "" {
 			snapshot.Status.URL = st.URL
@@ -193,7 +202,16 @@ func (s *SupervisorService) info() SupervisorInfo {
 	if st.State == supervisor.Stopped && st.Error == "" && serviceErr != "" {
 		st.Error = serviceErr
 	}
-	return SupervisorInfo{Status: st, Binary: binary, Version: version, VersionWarning: warning, Config: config, ServiceInstalled: installed}
+	return SupervisorInfo{Status: st, Binary: binary, Version: normalizeVersion(version), VersionWarning: warning, Config: config, ServiceInstalled: installed}
+}
+
+func normalizeVersion(version string) string {
+	version = strings.TrimSpace(version)
+	version = strings.TrimLeft(version, "vV")
+	if version == "" {
+		return ""
+	}
+	return "v" + version
 }
 
 func versionWarning(version string) string {
@@ -513,7 +531,8 @@ func (s *SupervisorService) remoteRefresh() {
 	info := s.info()
 	s.mu.Lock()
 	changed := !s.remoteHaveLast || info.State != s.remoteLast.State || info.Error != s.remoteLast.Error || info.PID != s.remoteLast.PID ||
-		info.RestoreState != s.remoteLast.RestoreState || info.RestoreMessage != s.remoteLast.RestoreMessage || info.RestoreCount != s.remoteLast.RestoreCount
+		info.RestoreState != s.remoteLast.RestoreState || info.RestoreMessage != s.remoteLast.RestoreMessage || info.RestoreCount != s.remoteLast.RestoreCount ||
+		info.Binary != s.remoteLast.Binary || info.Version != s.remoteLast.Version
 	s.remoteLast, s.remoteHaveLast = info, true
 	s.mu.Unlock()
 	if changed {

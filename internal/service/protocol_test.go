@@ -96,6 +96,23 @@ func TestClientCopiesRestoreStatus(t *testing.T) {
 	}
 }
 
+func TestClientStatusInfoIncludesServiceDetails(t *testing.T) {
+	c := NewClient(TransportFunc(func(_ context.Context, req Request) (Response, error) {
+		return Response{
+			Version: ProtocolVersion, ID: req.ID, OK: true,
+			Status: &supervisor.Status{State: supervisor.Running, PID: 269, URL: "http://127.0.0.1:8090"},
+			Binary: `C:\dev\llama-standalone\bin\llama-swap-v269.exe`, ServiceVersion: "v269",
+		}, nil
+	}))
+	info, err := c.StatusInfo(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Binary != `C:\dev\llama-standalone\bin\llama-swap-v269.exe` || info.Version != "v269" || info.Status.PID != 269 || info.Status.URL != "http://127.0.0.1:8090" {
+		t.Fatalf("service status info = %#v", info)
+	}
+}
+
 func TestClientLinesSinceUsesSequenceAndReturnsLines(t *testing.T) {
 	var got Request
 	c := NewClient(TransportFunc(func(_ context.Context, req Request) (Response, error) {
