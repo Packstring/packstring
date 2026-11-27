@@ -204,20 +204,13 @@ func (s *LanesService) calibrateWhenReady(id string, readyAt time.Time) {
 		return
 	}
 
-	all, err := procs.Snapshot()
+	// Bounded so a stuck service pipe can't hang this goroutine.
+	listCtx, cancelList := context.WithTimeout(context.Background(), 5*time.Second)
+	servers, err := s.calibrationServers(listCtx, info.PID)
+	cancelList()
 	if err != nil {
 		s.calibrationSkip(id, "process list unavailable: "+err.Error())
 		return
-	}
-	// Read each of llama-swap's child command lines once, not once per model.
-	servers := map[int]lanes.Cmd{}
-	for pid := range all {
-		if !procs.IsDescendant(all, pid, info.PID) {
-			continue
-		}
-		if cmd := lanes.Parse(procs.CommandLine(pid)); cmd.LlamaServer {
-			servers[pid] = cmd
-		}
 	}
 	pids := map[string][]int{}
 	for _, m := range models {
@@ -345,6 +338,43 @@ func (s *LanesService) calibrateWhenReady(id string, readyAt time.Time) {
 	}
 	logEvent(id, logstore.Info, "Measured VRAM for %s: %s estimate, %s measured", id,
 		formatMiB(est.PerGPUMiB), formatMiB(measured))
+}
+
+// calibrationServers uses the service's process view when the service owns
+// llama-swap. A user-session process scan cannot read service-owned command
+// lines; desktop mode keeps the existing descendant scan.
+func (s *LanesService) calibrationServers(ctx context.Context, llamaSwapPID int) (map[int]lanes.Cmd, error) {
+	if s.sup != nil {
+		if remote := s.sup.deviceClient(); remote != nil {
+			processes, err := remote.LlamaServerProcesses(ctx)
+			if err != nil {
+				return nil, err
+			}
+			servers := map[int]lanes.Cmd{}
+			for _, process := range processes {
+				if cmd := lanes.Parse(process.CommandLine); cmd.LlamaServer {
+					servers[process.PID] = cmd
+				}
+			}
+			return servers, nil
+		}
+	}
+
+	all, err := procs.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	// Read each of llama-swap's child command lines once, not once per model.
+	servers := map[int]lanes.Cmd{}
+	for pid := range all {
+		if !procs.IsDescendant(all, pid, llamaSwapPID) {
+			continue
+		}
+		if cmd := lanes.Parse(procs.CommandLine(pid)); cmd.LlamaServer {
+			servers[pid] = cmd
+		}
+	}
+	return servers, nil
 }
 
 func (s *LanesService) calibrationSkip(id, reason string) {

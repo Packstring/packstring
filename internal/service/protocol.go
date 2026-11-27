@@ -26,16 +26,17 @@ const (
 type Action string
 
 const (
-	ActionStart       Action = "start"
-	ActionStop        Action = "stop"
-	ActionRestart     Action = "restart"
-	ActionStatus      Action = "status"
-	ActionLogs        Action = "logs"
-	ActionReload      Action = "reload"
-	ActionSyncRunning Action = "sync-running"
-	ActionLinesSince  Action = "lines-since"
-	ActionListDevices Action = "list-devices"
-	ActionGateway     Action = "gateway"
+	ActionStart         Action = "start"
+	ActionStop          Action = "stop"
+	ActionRestart       Action = "restart"
+	ActionStatus        Action = "status"
+	ActionLogs          Action = "logs"
+	ActionReload        Action = "reload"
+	ActionSyncRunning   Action = "sync-running"
+	ActionLinesSince    Action = "lines-since"
+	ActionListDevices   Action = "list-devices"
+	ActionListProcesses Action = "list-processes"
+	ActionGateway       Action = "gateway"
 )
 
 // Config is the service-owned launch configuration. These are resolved paths,
@@ -87,23 +88,31 @@ type GatewayStatus struct {
 	Queue   []langateway.QueueEntry `json:"queue,omitempty"`
 }
 
+// LlamaServerProcess is the small process view calibration needs. CommandLine
+// is redacted before it crosses the service boundary.
+type LlamaServerProcess struct {
+	PID         int    `json:"pid"`
+	CommandLine string `json:"commandLine"`
+}
+
 // Response is the matching reply. Only fields needed by the action are set.
 type Response struct {
-	Version        int                `json:"version"`
-	ID             string             `json:"id"`
-	OK             bool               `json:"ok"`
-	Error          string             `json:"error,omitempty"`
-	Status         *supervisor.Status `json:"status,omitempty"`
-	Binary         string             `json:"binary,omitempty"`
-	ServiceVersion string             `json:"serviceVersion,omitempty"`
-	Logs           []string           `json:"logs,omitempty"`
-	DeviceOutput   string             `json:"deviceOutput,omitempty"`
-	Lines          []LogLine          `json:"lines,omitempty"`
-	NextSeq        int64              `json:"nextSeq,omitempty"`
-	Gateway        *GatewayStatus     `json:"gateway,omitempty"`
-	RestoreState   string             `json:"restoreState,omitempty"`
-	RestoreMessage string             `json:"restoreMessage,omitempty"`
-	RestoreCount   int                `json:"restoreCount,omitempty"`
+	Version        int                  `json:"version"`
+	ID             string               `json:"id"`
+	OK             bool                 `json:"ok"`
+	Error          string               `json:"error,omitempty"`
+	Status         *supervisor.Status   `json:"status,omitempty"`
+	Binary         string               `json:"binary,omitempty"`
+	ServiceVersion string               `json:"serviceVersion,omitempty"`
+	Logs           []string             `json:"logs,omitempty"`
+	DeviceOutput   string               `json:"deviceOutput,omitempty"`
+	Lines          []LogLine            `json:"lines,omitempty"`
+	NextSeq        int64                `json:"nextSeq,omitempty"`
+	Gateway        *GatewayStatus       `json:"gateway,omitempty"`
+	Processes      []LlamaServerProcess `json:"processes,omitempty"`
+	RestoreState   string               `json:"restoreState,omitempty"`
+	RestoreMessage string               `json:"restoreMessage,omitempty"`
+	RestoreCount   int                  `json:"restoreCount,omitempty"`
 }
 
 // StatusInfo is the status plus details of the binary owned by the service.
@@ -348,4 +357,18 @@ func (c *Client) ListDevices(ctx context.Context, binary string, env []string) (
 		return "", err
 	}
 	return r.DeviceOutput, nil
+}
+
+// LlamaServerProcesses asks the service for the llama-server processes it
+// owns. The service filters by its llama-swap process tree.
+func (c *Client) LlamaServerProcesses(ctx context.Context) ([]LlamaServerProcess, error) {
+	if c == nil || c.transport == nil {
+		return nil, ErrUnavailable
+	}
+	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionListProcesses}
+	r, err := c.callRequest(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return r.Processes, nil
 }
