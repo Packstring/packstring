@@ -8,18 +8,14 @@ import (
 	"github.com/packstring/packstring/internal/procs"
 )
 
-var secretFlagValue = regexp.MustCompile(`(?i)(--(?:api-key|api_key|hf-token|token|password|auth-token))(=|\s+)("[^"]*"|'[^']*'|\S+)`)
+// The separator allows spaces around "=" so "--api-key = x" can't slip the
+// value past as if "=" were it.
+var secretFlagValue = regexp.MustCompile(`(?i)(--(?:api-key|api_key|hf-token|token|password|auth-token))(\s*=\s*|\s+)("[^"]*"|'[^']*'|\S+)`)
 
 // RedactCommandLine removes values of flags that commonly carry credentials.
 // Keep the rest of the command intact so the GUI can still parse --model.
 func RedactCommandLine(commandLine string) string {
-	return secretFlagValue.ReplaceAllStringFunc(commandLine, func(match string) string {
-		parts := secretFlagValue.FindStringSubmatch(match)
-		if len(parts) != 4 {
-			return match
-		}
-		return parts[1] + parts[2] + "<redacted>"
-	})
+	return secretFlagValue.ReplaceAllString(commandLine, "${1}${2}<redacted>")
 }
 
 // ownedLlamaServers filters a process snapshot to llama-server descendants.

@@ -204,7 +204,10 @@ func (s *LanesService) calibrateWhenReady(id string, readyAt time.Time) {
 		return
 	}
 
-	servers, err := s.calibrationServers(context.Background(), info.PID)
+	// Bounded so a stuck service pipe can't hang this goroutine.
+	listCtx, cancelList := context.WithTimeout(context.Background(), 5*time.Second)
+	servers, err := s.calibrationServers(listCtx, info.PID)
+	cancelList()
 	if err != nil {
 		s.calibrationSkip(id, "process list unavailable: "+err.Error())
 		return

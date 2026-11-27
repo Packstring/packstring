@@ -8,14 +8,14 @@ import (
 )
 
 func TestRedactCommandLine(t *testing.T) {
-	raw := `llama-server.exe --model "C:\models\m.gguf" --api-key=top-secret --hf-token "hf-secret" --ctx-size 8192 --password 'pass word'`
+	raw := `llama-server.exe --model "C:\models\m.gguf" --api-key=top-secret --hf-token "hf-secret" --ctx-size 8192 --password 'pass word' --token = spaced-secret`
 	got := RedactCommandLine(raw)
-	for _, secret := range []string{"top-secret", "hf-secret", "pass word"} {
+	for _, secret := range []string{"top-secret", "hf-secret", "pass word", "spaced-secret"} {
 		if strings.Contains(got, secret) {
 			t.Fatalf("secret %q survived: %q", secret, got)
 		}
 	}
-	for _, marker := range []string{"--api-key=<redacted>", "--hf-token <redacted>", "--password <redacted>", "--model \"C:\\models\\m.gguf\"", "--ctx-size 8192"} {
+	for _, marker := range []string{"--api-key=<redacted>", "--hf-token <redacted>", "--password <redacted>", "--token = <redacted>", "--model \"C:\\models\\m.gguf\"", "--ctx-size 8192"} {
 		if !strings.Contains(got, marker) {
 			t.Fatalf("redacted command line lacks %q: %q", marker, got)
 		}
