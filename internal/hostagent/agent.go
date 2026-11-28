@@ -1,0 +1,412 @@
+// Package hostagent adapts Packstring's existing headless-capable packages to
+// the hostapi contract. It intentionally does not import Wails or package main.
+package hostagent
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/packstring/packstring/internal/configstore"
+	"github.com/packstring/packstring/internal/devices"
+	"github.com/packstring/packstring/internal/gpu"
+	"github.com/packstring/packstring/internal/hostapi"
+	"github.com/packstring/packstring/internal/lanes"
+	"github.com/packstring/packstring/internal/library"
+	"github.com/packstring/packstring/internal/logstore"
+	"github.com/packstring/packstring/internal/service"
+	"github.com/packstring/packstring/internal/supervisor"
+)
+
+// Options supplies existing local owners. The callback fields let the Wails
+// application contribute its already-built lanes without making this package
+// depend on GUI service structs.
+type Options struct {
+	HostIDPath       string
+	DisplayName      string
+	OS               string
+	AgentVersion     string
+	APIMin           int
+	APIMax           int
+	Capabilities     []string
+	ConfigPath       string
+	InferenceBaseURL string
+
+	Supervisor StatusSource
+	GPU        gpu.Provider
+	Logs       *logstore.Store
+	Lanes      func() (lanes.View, error)
+	Running    func() map[string]string
+	LoadErrors func() map[string]string
+	Gateway    func() (hostapi.HealthState, string)
+	Now        func() time.Time
+	LogLimit   int
+}
+
+// StatusSource is the small part of a child supervisor or service client the
+// read-only contract needs. Keeping this narrow lets both owners be adapted.
+type StatusSource interface {
+	Status() supervisor.Status
+}
+
+type Agent struct {
+	hostID       string
+	displayName  string
+	os           string
+	agentVersion string
+	apiMin       int
+	apiMax       int
+	capabilities []string
+	configPath   string
+	inferenceURL string
+	supervisor   StatusSource
+	gpu          gpu.Provider
+	logs         *logstore.Store
+	lanes        func() (lanes.View, error)
+	running      func() map[string]string
+	loadErrors   func() map[string]string
+	gateway      func() (hostapi.HealthState, string)
+	now          func() time.Time
+	logLimit     int
+	mu           sync.Mutex
+	generation   uint64
+}
+
+var _ hostapi.Agent = (*Agent)(nil)
+
+func New(opts Options) (*Agent, error) {
+	id, err := hostapi.LoadOrCreateHostID(opts.HostIDPath)
+	if err != nil {
+		return nil, err
+	}
+	if opts.DisplayName == "" {
+		opts.DisplayName, _ = os.Hostname()
+		if opts.DisplayName == "" {
+			opts.DisplayName = "Packstring host"
+		}
+	}
+	if opts.OS == "" {
+		opts.OS = runtime.GOOS
+	}
+	if opts.AgentVersion == "" {
+		opts.AgentVersion = "dev"
+	}
+	if opts.APIMin == 0 {
+		opts.APIMin = hostapi.APIMin
+	}
+	if opts.APIMax == 0 {
+		opts.APIMax = hostapi.APIMax
+	}
+	if opts.ConfigPath != "" {
+		opts.ConfigPath = filepath.Clean(opts.ConfigPath)
+	}
+	if opts.Supervisor == nil {
+		opts.Supervisor = supervisor.New(supervisor.Options{Config: opts.ConfigPath})
+	}
+	if opts.GPU == nil {
+		opts.GPU = gpu.Windows{}
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.LogLimit <= 0 {
+		opts.LogLimit = 200
+	}
+	if opts.Capabilities == nil {
+		opts.Capabilities = []string{"info", "health", "gpus", "lanes", "models", "logs"}
+	}
+	return &Agent{
+		hostID: id, displayName: opts.DisplayName, os: opts.OS, agentVersion: opts.AgentVersion,
+		apiMin: opts.APIMin, apiMax: opts.APIMax, capabilities: append([]string(nil), opts.Capabilities...),
+		configPath: opts.ConfigPath, inferenceURL: opts.InferenceBaseURL, supervisor: opts.Supervisor,
+		gpu: opts.GPU, logs: opts.Logs, lanes: opts.Lanes, running: opts.Running,
+		loadErrors: opts.LoadErrors, gateway: opts.Gateway, now: opts.Now, logLimit: opts.LogLimit,
+	}, nil
+}
+
+func (a *Agent) meta() hostapi.SnapshotMeta {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.generation++
+	return hostapi.SnapshotMeta{HostID: a.hostID, AgentVersion: a.agentVersion, ObservedAt: a.now(), SnapshotGeneration: a.generation}
+}
+
+func (a *Agent) Info() (hostapi.Info, error) {
+	return hostapi.Info{SnapshotMeta: a.meta(), DisplayName: a.displayName, OS: a.os,
+		APIMin: a.apiMin, APIMax: a.apiMax, Capabilities: append([]string(nil), a.capabilities...)}, nil
+}
+
+func (a *Agent) Health() (hostapi.Health, error) {
+	h := hostapi.Health{SnapshotMeta: a.meta(), Agent: hostapi.StateHealthy, Gateway: hostapi.StateUnknown}
+	if a.gateway != nil {
+		h.Gateway, h.LastError = a.gateway()
+	}
+	if a.supervisor == nil {
+		h.LlamaSwap = hostapi.StateUnknown
+		h.LastError = firstError(h.LastError, "llama-swap supervisor is unavailable")
+		return h, errors.New(h.LastError)
+	}
+	status := a.supervisor.Status()
+	switch status.State {
+	case supervisor.Running:
+		h.LlamaSwap = hostapi.StateHealthy
+	case supervisor.Starting, supervisor.Stopping:
+		h.LlamaSwap = hostapi.StateStarting
+	case supervisor.Crashed:
+		h.LlamaSwap = hostapi.StateFailed
+	default:
+		h.LlamaSwap = hostapi.StateStopped
+	}
+	h.LastError = firstError(h.LastError, status.Error)
+	return h, nil
+}
+
+func (a *Agent) GPUs() (hostapi.GPUs, error) {
+	out := hostapi.GPUs{SnapshotMeta: a.meta(), GPUs: []hostapi.GPU{}}
+	if a.gpu == nil {
+		return out, errors.New("GPU provider is unavailable")
+	}
+	list, listErr := a.gpu.List()
+	samples, sampleErr := a.gpu.Sample()
+	for _, item := range list {
+		sample, ok := matchSample(item, samples)
+		out.GPUs = append(out.GPUs, hostapi.GPU{ID: adapterID(item), Name: item.Name, Vendor: item.Vendor,
+			TotalMiB: item.TotalMiB, Integrated: item.Integrated, Available: ok,
+			Sample: sampleContract(sample, a.now())})
+	}
+	return out, joinErrors(listErr, sampleErr)
+}
+
+func (a *Agent) Lanes() (hostapi.Lanes, error) {
+	out := hostapi.Lanes{SnapshotMeta: a.meta(), Lanes: []hostapi.Lane{}, Split: []hostapi.LaneModel{}, Unpinned: []hostapi.LaneModel{}}
+	if a.lanes != nil {
+		view, err := a.lanes()
+		if err != nil {
+			return out, err
+		}
+		return a.convertLanes(out, view, nil), nil
+	}
+	doc, err := a.readConfig()
+	if err != nil {
+		return out, err
+	}
+	models, err := configstore.Models(doc.Text)
+	if err != nil {
+		return out, err
+	}
+	var physical []gpu.GPU
+	var gpuErr error
+	if a.gpu != nil {
+		physical, gpuErr = a.gpu.List()
+	}
+	if gpuErr != nil {
+		return out, gpuErr
+	}
+	input := lanes.Input{Models: models, GlobalMacros: configstore.GlobalMacros(doc.Text), GPUs: physical,
+		Devices: map[string][]devices.Mapped{}, DeviceErrors: map[string]string{}, Running: a.runningState(), FileMiB: lanes.FileMiB}
+	for _, model := range models {
+		command := lanes.Parse(lanes.Expand(model.Cmd, model.ID, model.Macros, input.GlobalMacros))
+		if !command.LlamaServer || len(command.Devices) == 0 || command.Binary == "" {
+			continue
+		}
+		if _, cached := input.Devices[command.Binary]; cached {
+			continue
+		}
+		listed, listErr := devices.List(context.Background(), command.Binary, library.ExpandEnv(model.Env))
+		if listErr != nil {
+			input.DeviceErrors[command.Binary] = listErr.Error()
+			continue
+		}
+		input.Devices[command.Binary] = devices.Match(physical, listed)
+	}
+	return a.convertLanes(out, lanes.Build(input), physical), nil
+}
+
+// convertLanes maps the internal view to the contract. physical may be nil, in
+// which case the adapters are listed once here rather than once per model.
+func (a *Agent) convertLanes(out hostapi.Lanes, view lanes.View, physical []gpu.GPU) hostapi.Lanes {
+	if physical == nil && a.gpu != nil {
+		physical, _ = a.gpu.List()
+	}
+	// Lane models carry physical indexes internally. The public contract only
+	// emits stable adapter identities, never those volatile indexes.
+	byIndex := map[int]string{}
+	for _, item := range physical {
+		byIndex[item.Index] = adapterID(item)
+	}
+	convert := func(model lanes.Model) hostapi.LaneModel { return laneModel(model, byIndex) }
+	for _, lane := range view.Lanes {
+		converted := hostapi.Lane{GPU: hostapi.GPURef{ID: adapterID(lane.GPU), Name: lane.GPU.Name}, Models: []hostapi.LaneModel{},
+			PoolMiB: lane.PoolMiB, PlannedMiB: lane.PlannedMiB, RealFreeMiB: lane.RealFreeMiB}
+		for _, model := range lane.Models {
+			converted.Models = append(converted.Models, convert(model))
+		}
+		out.Lanes = append(out.Lanes, converted)
+	}
+	for _, model := range view.Split {
+		out.Split = append(out.Split, convert(model))
+	}
+	for _, model := range view.Unpinned {
+		out.Unpinned = append(out.Unpinned, convert(model))
+	}
+	return out
+}
+
+func (a *Agent) Models() (hostapi.Models, error) {
+	out := hostapi.Models{SnapshotMeta: a.meta(), Models: []hostapi.Model{}}
+	models, err := a.readModels()
+	if err != nil {
+		return out, err
+	}
+	running, loadErrors := a.runningState(), map[string]string{}
+	if a.loadErrors != nil {
+		loadErrors = a.loadErrors()
+	}
+	for _, model := range models {
+		state := running[model.ID]
+		status := hostapi.ModelStopped
+		if loadErrors[model.ID] != "" {
+			status = hostapi.ModelFailed
+		} else {
+			switch state {
+			case "ready":
+				status = hostapi.ModelReady
+			case "starting", "loading":
+				status = hostapi.ModelLoading
+			case "", "stopped":
+				status = hostapi.ModelStopped
+			default:
+				status = hostapi.ModelUnknown
+			}
+		}
+		out.Models = append(out.Models, hostapi.Model{ID: model.ID, Name: model.Name, Aliases: append([]string(nil), model.Aliases...),
+			Status: status, Ready: status == hostapi.ModelReady, InferenceBaseURL: a.inferenceURL})
+	}
+	return out, nil
+}
+
+func (a *Agent) Logs() (hostapi.Logs, error) {
+	out := hostapi.Logs{SnapshotMeta: a.meta(), Entries: []hostapi.LogEntry{}}
+	if a.logs == nil {
+		return out, nil
+	}
+	entries, err := a.logs.Query(logstore.Filter{Limit: a.logLimit + 1})
+	if err != nil {
+		return out, err
+	}
+	if len(entries) > a.logLimit {
+		out.Truncated = true
+		entries = entries[len(entries)-a.logLimit:]
+	}
+	for _, entry := range entries {
+		out.Entries = append(out.Entries, hostapi.LogEntry{Time: entry.Time, Source: entry.Source, Model: entry.Model,
+			Level: entry.Level, Text: service.RedactCommandLine(entry.Text)})
+	}
+	return out, nil
+}
+
+func (a *Agent) readConfig() (configstore.Doc, error) {
+	if a.configPath == "" {
+		return configstore.Doc{}, nil
+	}
+	d, err := configstore.New(a.configPath).Load()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return configstore.Doc{}, nil
+		}
+		return configstore.Doc{}, err
+	}
+	return d, nil
+}
+
+func (a *Agent) readModels() ([]configstore.ModelSummary, error) {
+	d, err := a.readConfig()
+	if err != nil {
+		return nil, err
+	}
+	return configstore.Models(d.Text)
+}
+
+func (a *Agent) runningState() map[string]string {
+	if a.running == nil {
+		return nil
+	}
+	return a.running()
+}
+
+func laneModel(model lanes.Model, byIndex map[int]string) hostapi.LaneModel {
+	ids := make([]string, 0, len(model.GPUs))
+	for _, index := range model.GPUs {
+		if id := byIndex[index]; id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return hostapi.LaneModel{ID: model.ID, Name: model.Name, GPUIDs: ids, Backend: model.Backend, State: model.State,
+		Notes: append([]string(nil), model.Notes...), LoadStage: model.LoadStage, EstimatedMiB: model.EstimatedMiB, MeasuredMiB: model.MeasuredMiB}
+}
+
+func adapterID(item gpu.GPU) string {
+	if item.UUID != "" {
+		return "uuid:" + strings.ToLower(item.UUID)
+	}
+	if item.PCI != "" {
+		return "pci:" + strings.ToLower(item.PCI)
+	}
+	return "name:" + strings.ToLower(strings.TrimSpace(item.Name))
+}
+
+// matchSample finds an adapter's live sample. The LUID is what joins DXGI and
+// the performance counters on Windows; the PCI bus and name are fallbacks.
+func matchSample(item gpu.GPU, samples []gpu.Sample) (gpu.Sample, bool) {
+	if item.LUID != "" {
+		for _, sample := range samples {
+			if strings.EqualFold(sample.LUID, item.LUID) {
+				return sample, true
+			}
+		}
+	}
+	if item.PCIBus != 0 {
+		for _, sample := range samples {
+			if sample.PCIBus == item.PCIBus {
+				return sample, true
+			}
+		}
+	}
+	for _, sample := range samples {
+		if strings.EqualFold(strings.TrimSpace(sample.Name), strings.TrimSpace(item.Name)) {
+			return sample, true
+		}
+	}
+	return gpu.Sample{}, false
+}
+
+func sampleContract(sample gpu.Sample, at time.Time) hostapi.GPUSample {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	return hostapi.GPUSample{ObservedAt: at, UsedMiB: sample.UsedMiB, FreeMiB: sample.FreeMiB, UtilPct: sample.UtilPct,
+		UtilAvailable: sample.UtilAvailable, TempC: sample.TempC, TempAvailable: sample.TempAvailable,
+		PowerW: sample.PowerW, PowerAvailable: sample.PowerAvailable}
+}
+
+func firstError(current, next string) string {
+	if current != "" {
+		return current
+	}
+	return next
+}
+
+func joinErrors(a, b error) error {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	return errors.Join(a, b)
+}
