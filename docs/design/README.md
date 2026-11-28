@@ -3,7 +3,7 @@
 - [multi-host.md](multi-host.md): managing several inference hosts from one Packstring (#25).
 - [remote-admin.md](remote-admin.md): administering a host from another PC or a phone (#30).
 
-Both are proposals and haven't been approved for implementation.
+Both are approved for implementation, with the decisions and the shared mechanism below.
 
 ## Where the two disagree
 
@@ -16,7 +16,7 @@ mechanism, but they were written in parallel and propose different ones:
 | Client identity | Client certificates issued at pairing (mutual TLS) | A random per-device credential stored as a salted HMAC verifier; browser cookie sessions; passkeys for control |
 | Roles | read-only / control | `view` / `control` |
 
-Suggested resolution, to confirm before either is built:
+Adopted resolution (confirmed 2026-11-28):
 
 - **One API, one prefix:** `/admin/api/v1`, served by the host agent (the
   Windows service, or `packstring-agent` on Linux). #25's read-only endpoints
