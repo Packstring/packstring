@@ -274,6 +274,12 @@ func InstallFromArgs(args []string) error {
 	if err := s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: 5 * time.Second}}, 86400); err != nil {
 		return err
 	}
+	// Before Start: group membership is read when the service's token is made.
+	// Without it GPU memory use is missing from the admin API, but the
+	// service still works, so this doesn't fail the install.
+	if err := setPerfMonitorMember(true); err != nil {
+		fmt.Fprintln(os.Stderr, "warning: couldn't add the service to Performance Monitor Users; GPU memory use won't be reported:", err)
+	}
 	if err := s.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
 		return err
 	}
@@ -310,6 +316,10 @@ func UninstallFromArgs([]string) error {
 	}
 	defer s.Close()
 	stopAndWait(s)
+	// While the service still exists, so its account name still resolves.
+	if err := setPerfMonitorMember(false); err != nil {
+		fmt.Fprintln(os.Stderr, "warning: couldn't remove the service from Performance Monitor Users:", err)
+	}
 	if err := s.Delete(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
 		return err
 	}

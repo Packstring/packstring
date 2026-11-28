@@ -174,6 +174,11 @@ func (a *Agent) GPUs() (hostapi.GPUs, error) {
 	}
 	list, listErr := a.gpu.List()
 	samples, sampleErr := a.gpu.Sample()
+	// A partial error still carries the vendor values; keep those.
+	var partial *gpu.PartialSampleError
+	if sampleErr != nil && !errors.As(sampleErr, &partial) {
+		samples = nil
+	}
 	used := map[int]bool{}
 	for _, item := range list {
 		sample, ok := matchSample(item, samples, used)
@@ -413,7 +418,7 @@ func sampleContract(sample gpu.Sample, at time.Time) hostapi.GPUSample {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	return hostapi.GPUSample{ObservedAt: at, UsedMiB: sample.UsedMiB, FreeMiB: sample.FreeMiB, UtilPct: sample.UtilPct,
+	return hostapi.GPUSample{ObservedAt: at, UsedMiB: sample.UsedMiB, FreeMiB: sample.FreeMiB, MemoryAvailable: sample.MemoryAvailable, UtilPct: sample.UtilPct,
 		UtilAvailable: sample.UtilAvailable, TempC: sample.TempC, TempAvailable: sample.TempAvailable,
 		PowerW: sample.PowerW, PowerAvailable: sample.PowerAvailable}
 }

@@ -92,6 +92,7 @@ type Sample struct {
 	PCIBus          int              `json:"pciBus,omitempty"`
 	UsedMiB         int              `json:"usedMiB"`
 	FreeMiB         int              `json:"freeMiB"`
+	MemoryAvailable bool             `json:"memoryAvailable"` // UsedMiB/FreeMiB came from a real counter
 	UtilPct         int              `json:"utilPct"`
 	UtilAvailable   bool             `json:"utilAvailable"`
 	TempC           int              `json:"tempC"`
@@ -105,6 +106,15 @@ type Sample struct {
 	History         []TelemetryPoint `json:"history,omitempty"`
 	Throttling      bool             `json:"throttling"`
 }
+
+// PartialSampleError comes with samples that are missing the Windows counter
+// values (VRAM use, engine load) but still carry whatever the vendor APIs
+// reported. Callers that only check err != nil keep treating it as a failure;
+// callers that can use partial data take the samples via errors.As.
+type PartialSampleError struct{ Err error }
+
+func (e *PartialSampleError) Error() string { return e.Err.Error() }
+func (e *PartialSampleError) Unwrap() error { return e.Err }
 
 // TelemetryPoint is the small, serialisable history retained for one GPU.
 type TelemetryPoint struct {

@@ -73,8 +73,10 @@ type Health struct {
 type GPUs struct {
 	SnapshotMeta
 	GPUs []GPU `json:"gpus"`
-	// SampleError says why live samples are missing when the adapters could
-	// still be listed; each GPU then reports available: false.
+	// SampleError says why live samples are missing or partial when the
+	// adapters could still be listed. With no samples at all each GPU reports
+	// available: false; with partial ones, the missing values' own
+	// *Available flags are false.
 	SampleError string `json:"sampleError,omitempty"`
 }
 
@@ -89,15 +91,16 @@ type GPU struct {
 }
 
 type GPUSample struct {
-	ObservedAt     time.Time `json:"observedAt"`
-	UsedMiB        int       `json:"usedMiB"`
-	FreeMiB        int       `json:"freeMiB"`
-	UtilPct        int       `json:"utilPct"`
-	UtilAvailable  bool      `json:"utilAvailable"`
-	TempC          int       `json:"tempC"`
-	TempAvailable  bool      `json:"tempAvailable"`
-	PowerW         float64   `json:"powerW"`
-	PowerAvailable bool      `json:"powerAvailable"`
+	ObservedAt      time.Time `json:"observedAt"`
+	UsedMiB         int       `json:"usedMiB"`
+	FreeMiB         int       `json:"freeMiB"`
+	MemoryAvailable bool      `json:"memoryAvailable"`
+	UtilPct         int       `json:"utilPct"`
+	UtilAvailable   bool      `json:"utilAvailable"`
+	TempC           int       `json:"tempC"`
+	TempAvailable   bool      `json:"tempAvailable"`
+	PowerW          float64   `json:"powerW"`
+	PowerAvailable  bool      `json:"powerAvailable"`
 }
 
 type Lanes struct {
