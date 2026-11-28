@@ -22,6 +22,7 @@ import (
 const (
 	ServiceName        = "PackstringLlamaSwap"
 	ServiceDisplayName = "Packstring llama-swap service"
+	DefaultAdminListen = "127.0.0.1:8091"
 	pipeName           = `\\.\pipe\PackstringLlamaSwap`
 )
 
@@ -167,7 +168,11 @@ func InstallElevated(cfg Config) error {
 	if err != nil {
 		return err
 	}
-	return firewall.RunElevated(exe, []string{"--install-service", "--binary", cfg.Binary, "--config", cfg.Config, "--listen", cfg.Listen})
+	adminListen := cfg.AdminListen
+	if adminListen == "" {
+		adminListen = DefaultAdminListen
+	}
+	return firewall.RunElevated(exe, []string{"--install-service", "--binary", cfg.Binary, "--config", cfg.Config, "--listen", cfg.Listen, "--admin-listen", adminListen})
 }
 
 func UninstallElevated() error {
@@ -179,7 +184,10 @@ func UninstallElevated() error {
 }
 
 func InstallFromArgs(args []string) error {
-	cfg := Config{Binary: arg(args, "--binary"), Config: arg(args, "--config"), Listen: arg(args, "--listen")}
+	cfg := Config{Binary: arg(args, "--binary"), Config: arg(args, "--config"), Listen: arg(args, "--listen"), AdminListen: arg(args, "--admin-listen")}
+	if cfg.AdminListen == "" {
+		cfg.AdminListen = DefaultAdminListen
+	}
 	cfg.RestoreLastModels = true
 	if err := validateLaunchConfig(cfg); err != nil {
 		return err
@@ -328,6 +336,11 @@ func validateLaunchConfig(cfg Config) error {
 	if cfg.Binary == "" || cfg.Config == "" || cfg.Listen == "" {
 		return errors.New("service configuration is incomplete")
 	}
+	if cfg.AdminListen != "" {
+		if err := validateAdminListen(cfg.AdminListen); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -448,6 +461,9 @@ func loadConfig() (Config, error) {
 		if _, ok := fields["restoreLastModels"]; !ok {
 			cfg.RestoreLastModels = true
 		}
+	}
+	if cfg.AdminListen == "" {
+		cfg.AdminListen = DefaultAdminListen
 	}
 	if err := validateConfig(cfg); err != nil {
 		return Config{}, err

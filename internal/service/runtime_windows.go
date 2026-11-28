@@ -16,9 +16,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/packstring/packstring/internal/adminapi"
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
+	"github.com/packstring/packstring/internal/gpu"
+	"github.com/packstring/packstring/internal/hostagent"
+	"github.com/packstring/packstring/internal/hostapi"
 	"github.com/packstring/packstring/internal/langateway"
+	"github.com/packstring/packstring/internal/logstore"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -42,6 +47,7 @@ type runtime struct {
 
 	restoreMu          sync.Mutex
 	remembered         []string
+	active             map[string]string
 	restore            RestoreState
 	crashes            []time.Time
 	restoring          bool
@@ -53,6 +59,10 @@ type runtime struct {
 	restoreCancel      context.CancelFunc
 	persistMu          sync.Mutex
 	rememberedVersion  uint64
+	admin              *adminapi.Authority
+	adminAgent         *hostagent.Agent
+	adminServer        *adminapi.Server
+	adminError         error
 }
 
 func newRuntime(cfg Config) (*runtime, error) {
@@ -68,7 +78,22 @@ func newRuntime(cfg Config) (*runtime, error) {
 		return nil, fmt.Errorf("open service log: %w", err)
 	}
 	version, _ := supervisor.Version(cfg.Binary)
-	r := &runtime{cfg: cfg, version: version, logs: logs, restore: RestoreState{State: RestoreIdle}}
+	r := &runtime{cfg: cfg, version: version, logs: logs, active: map[string]string{}, restore: RestoreState{State: RestoreIdle}}
+	if authority, authorityErr := adminapi.NewAuthority(dir); authorityErr != nil {
+		r.adminError = authorityErr
+		r.logs.add("packstring", "error", "admin API unavailable: "+authorityErr.Error(), time.Now())
+	} else {
+		r.admin = authority
+		r.adminAgent, err = hostagent.New(hostagent.Options{
+			HostIDPath: filepath.Join(dir, "host-id"), AgentVersion: version, ConfigPath: cfg.Config,
+			InferenceBaseURL: "http://" + cfg.Listen + "/v1", Supervisor: r, GPU: gpu.Windows{},
+			Running: r.runningState, Gateway: r.gatewayState, LogEntries: r.adminLogs,
+		})
+		if err != nil {
+			r.adminError = err
+			r.logs.add("packstring", "error", "admin API unavailable: "+err.Error(), time.Now())
+		}
+	}
 	if path, err := rememberedModelsPath(); err == nil {
 		if saved, loadErr := LoadRememberedModels(path); loadErr != nil {
 			r.restore = RestoreState{State: RestoreFailed, Message: loadErr.Error()}
@@ -163,7 +188,10 @@ func (r *runtime) startSupervisor(ctx context.Context) error {
 	return s.Start(ctx)
 }
 
-func (r *runtime) Serve(context.Context) error { return r.pipe.Serve() }
+func (r *runtime) Serve(context.Context) error {
+	r.startAdmin()
+	return r.pipe.Serve()
+}
 
 func (r *runtime) Close() {
 	r.mu.Lock()
@@ -172,12 +200,15 @@ func (r *runtime) Close() {
 		return
 	}
 	r.closed = true
-	s, p, g := r.sup, r.pipe, r.gateway
+	s, p, g, adminServer := r.sup, r.pipe, r.gateway, r.adminServer
 	r.mu.Unlock()
 	r.restoreMu.Lock()
 	r.restoreGeneration++
 	r.restoreMu.Unlock()
 	p.Close()
+	if adminServer != nil {
+		_ = adminServer.HTTP.Close()
+	}
 	r.stopPolling()
 	r.cancelRestore()
 	if g != nil {
@@ -187,6 +218,49 @@ func (r *runtime) Close() {
 	}
 	_ = s.Stop(context.Background())
 	r.logs.close()
+}
+
+func (r *runtime) Status() supervisor.Status {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sup == nil {
+		return supervisor.Status{State: supervisor.Stopped}
+	}
+	return r.sup.Status()
+}
+
+func (r *runtime) runningState() map[string]string {
+	r.restoreMu.Lock()
+	defer r.restoreMu.Unlock()
+	out := make(map[string]string, len(r.active))
+	for id, state := range r.active {
+		out[id] = state
+	}
+	return out
+}
+
+func (r *runtime) gatewayState() (hostapi.HealthState, string) {
+	status := r.gatewayStatus()
+	if status.Error != "" {
+		return hostapi.StateFailed, status.Error
+	}
+	if status.Running {
+		return hostapi.StateHealthy, ""
+	}
+	if status.URL != "" {
+		return hostapi.StateStopped, ""
+	}
+	return hostapi.StateUnknown, ""
+}
+
+func (r *runtime) adminLogs() ([]hostapi.LogEntry, error) {
+	lines := r.logs.since(0)
+	out := make([]hostapi.LogEntry, 0, len(lines))
+	for _, line := range lines {
+		out = append(out, hostapi.LogEntry{Time: line.Time, Source: line.Source, Level: line.Level,
+			Text: logstore.RedactCommandLine(logstore.Redact(line.Text))})
+	}
+	return out, nil
 }
 
 func (r *runtime) restartAfterCrash(s *supervisor.Supervisor) {
@@ -277,6 +351,34 @@ func (r *runtime) handle(req Request) Response {
 		pid := r.sup.Status().PID
 		r.mu.Unlock()
 		resp.Processes, err = listOwnedLlamaServers(pid)
+	case ActionAdminEnroll:
+		if r.admin == nil {
+			err = errors.New("admin API is unavailable")
+			break
+		}
+		var enrollment adminapi.Enrollment
+		enrollment, err = r.admin.Enroll(req.AdminLabel, req.AdminCSR, req.AdminPublicKey)
+		if err == nil {
+			resp.AdminCertificate = enrollment.Certificate
+			resp.AdminCACertificate = enrollment.CACertificate
+			resp.AdminFingerprint = enrollment.Fingerprint
+			resp.AdminDevice = &enrollment.Device
+			r.mu.Lock()
+			resp.AdminListen = r.cfg.AdminListen
+			r.mu.Unlock()
+		}
+	case ActionAdminDevices:
+		if r.admin == nil {
+			err = errors.New("admin API is unavailable")
+		} else {
+			resp.AdminDevices = r.admin.Devices()
+		}
+	case ActionAdminRevoke:
+		if r.admin == nil {
+			err = errors.New("admin API is unavailable")
+		} else {
+			err = r.admin.Revoke(req.AdminDeviceID)
+		}
 	default:
 		err = fmt.Errorf("unknown service action %q", req.Action)
 	}
@@ -548,6 +650,10 @@ func (r *runtime) running(ctx context.Context, base string) ([]string, error) {
 
 func (r *runtime) observeRunning(ids []string) {
 	r.restoreMu.Lock()
+	r.active = make(map[string]string, len(ids))
+	for _, id := range ids {
+		r.active[id] = "ready"
+	}
 	if r.restoring || (r.preserveRemembered && len(ids) == 0) {
 		r.restoreMu.Unlock()
 		return
@@ -587,6 +693,7 @@ func (r *runtime) clearRemembered() {
 	r.cancelRestore()
 	r.restoreMu.Lock()
 	r.remembered = nil
+	r.active = map[string]string{}
 	r.preserveRemembered = false
 	r.restoring = false
 	r.restoreGeneration++

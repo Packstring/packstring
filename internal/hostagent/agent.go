@@ -19,7 +19,6 @@ import (
 	"github.com/packstring/packstring/internal/lanes"
 	"github.com/packstring/packstring/internal/library"
 	"github.com/packstring/packstring/internal/logstore"
-	"github.com/packstring/packstring/internal/service"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -40,6 +39,7 @@ type Options struct {
 	Supervisor StatusSource
 	GPU        gpu.Provider
 	Logs       *logstore.Store
+	LogEntries func() ([]hostapi.LogEntry, error)
 	Lanes      func() (lanes.View, error)
 	Running    func() map[string]string
 	LoadErrors func() map[string]string
@@ -67,6 +67,7 @@ type Agent struct {
 	supervisor   StatusSource
 	gpu          gpu.Provider
 	logs         *logstore.Store
+	logEntries   func() ([]hostapi.LogEntry, error)
 	lanes        func() (lanes.View, error)
 	running      func() map[string]string
 	loadErrors   func() map[string]string
@@ -124,7 +125,7 @@ func New(opts Options) (*Agent, error) {
 		hostID: id, displayName: opts.DisplayName, os: opts.OS, agentVersion: opts.AgentVersion,
 		apiMin: opts.APIMin, apiMax: opts.APIMax, capabilities: append([]string(nil), opts.Capabilities...),
 		configPath: opts.ConfigPath, inferenceURL: opts.InferenceBaseURL, supervisor: opts.Supervisor,
-		gpu: opts.GPU, logs: opts.Logs, lanes: opts.Lanes, running: opts.Running,
+		gpu: opts.GPU, logs: opts.Logs, logEntries: opts.LogEntries, lanes: opts.Lanes, running: opts.Running,
 		loadErrors: opts.LoadErrors, gateway: opts.Gateway, now: opts.Now, logLimit: opts.LogLimit,
 	}, nil
 }
@@ -293,6 +294,18 @@ func (a *Agent) Models() (hostapi.Models, error) {
 
 func (a *Agent) Logs() (hostapi.Logs, error) {
 	out := hostapi.Logs{SnapshotMeta: a.meta(), Entries: []hostapi.LogEntry{}}
+	if a.logEntries != nil {
+		entries, err := a.logEntries()
+		if err != nil {
+			return out, err
+		}
+		if len(entries) > a.logLimit {
+			out.Truncated = true
+			entries = entries[len(entries)-a.logLimit:]
+		}
+		out.Entries = append(out.Entries, entries...)
+		return out, nil
+	}
 	if a.logs == nil {
 		return out, nil
 	}
@@ -306,7 +319,7 @@ func (a *Agent) Logs() (hostapi.Logs, error) {
 	}
 	for _, entry := range entries {
 		out.Entries = append(out.Entries, hostapi.LogEntry{Time: entry.Time, Source: entry.Source, Model: entry.Model,
-			Level: entry.Level, Text: service.RedactCommandLine(entry.Text)})
+			Level: entry.Level, Text: logstore.RedactCommandLine(entry.Text)})
 	}
 	return out, nil
 }

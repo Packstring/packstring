@@ -41,6 +41,30 @@ func main() {
 		}
 		return
 	}
+	if label, ok := argValue(os.Args, "--admin-enroll"); ok {
+		if err := runAdminEnroll(label); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if service.HasArg(os.Args, "--admin-status") {
+		if err := runAdminStatus(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if service.HasArg(os.Args, "--admin-devices") {
+		if err := runAdminDevices(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if id, ok := argValue(os.Args, "--admin-revoke"); ok {
+		if err := runAdminRevoke(id); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if service.HasArg(os.Args, "--service") {
 		if err := service.Run(); err != nil {
 			log.Fatal(err)
@@ -188,4 +212,13 @@ func main() {
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func argValue(args []string, name string) (string, bool) {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == name {
+			return args[i+1], true
+		}
+	}
+	return "", false
 }

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/packstring/packstring/internal/adminapi"
 	"github.com/packstring/packstring/internal/langateway"
 	"github.com/packstring/packstring/internal/supervisor"
 )
@@ -37,6 +38,9 @@ const (
 	ActionListDevices   Action = "list-devices"
 	ActionListProcesses Action = "list-processes"
 	ActionGateway       Action = "gateway"
+	ActionAdminEnroll   Action = "admin-enroll"
+	ActionAdminDevices  Action = "admin-devices"
+	ActionAdminRevoke   Action = "admin-revoke"
 )
 
 // Config is the service-owned launch configuration. These are resolved paths,
@@ -47,18 +51,23 @@ type Config struct {
 	Listen            string `json:"listen"`
 	UserSID           string `json:"userSid"`
 	RestoreLastModels bool   `json:"restoreLastModels"`
+	AdminListen       string `json:"adminListen,omitempty"`
 }
 
 // Request is a single newline-delimited JSON message.
 type Request struct {
-	Version int            `json:"version"`
-	ID      string         `json:"id"`
-	Action  Action         `json:"action"`
-	Lines   int            `json:"lines,omitempty"`
-	Config  *Config        `json:"config,omitempty"`
-	Binary  string         `json:"binary,omitempty"`
-	Env     []string       `json:"env,omitempty"`
-	Gateway *GatewayConfig `json:"gateway,omitempty"`
+	Version        int            `json:"version"`
+	ID             string         `json:"id"`
+	Action         Action         `json:"action"`
+	Lines          int            `json:"lines,omitempty"`
+	Config         *Config        `json:"config,omitempty"`
+	Binary         string         `json:"binary,omitempty"`
+	Env            []string       `json:"env,omitempty"`
+	Gateway        *GatewayConfig `json:"gateway,omitempty"`
+	AdminLabel     string         `json:"adminLabel,omitempty"`
+	AdminCSR       []byte         `json:"adminCsr,omitempty"`
+	AdminPublicKey []byte         `json:"adminPublicKey,omitempty"`
+	AdminDeviceID  string         `json:"adminDeviceId,omitempty"`
 }
 
 // GatewayConfig contains only the service-safe LAN gateway settings. Key
@@ -97,22 +106,42 @@ type LlamaServerProcess struct {
 
 // Response is the matching reply. Only fields needed by the action are set.
 type Response struct {
-	Version        int                  `json:"version"`
-	ID             string               `json:"id"`
-	OK             bool                 `json:"ok"`
-	Error          string               `json:"error,omitempty"`
-	Status         *supervisor.Status   `json:"status,omitempty"`
-	Binary         string               `json:"binary,omitempty"`
-	ServiceVersion string               `json:"serviceVersion,omitempty"`
-	Logs           []string             `json:"logs,omitempty"`
-	DeviceOutput   string               `json:"deviceOutput,omitempty"`
-	Lines          []LogLine            `json:"lines,omitempty"`
-	NextSeq        int64                `json:"nextSeq,omitempty"`
-	Gateway        *GatewayStatus       `json:"gateway,omitempty"`
-	Processes      []LlamaServerProcess `json:"processes,omitempty"`
-	RestoreState   string               `json:"restoreState,omitempty"`
-	RestoreMessage string               `json:"restoreMessage,omitempty"`
-	RestoreCount   int                  `json:"restoreCount,omitempty"`
+	Version            int                  `json:"version"`
+	ID                 string               `json:"id"`
+	OK                 bool                 `json:"ok"`
+	Error              string               `json:"error,omitempty"`
+	Status             *supervisor.Status   `json:"status,omitempty"`
+	Binary             string               `json:"binary,omitempty"`
+	ServiceVersion     string               `json:"serviceVersion,omitempty"`
+	Logs               []string             `json:"logs,omitempty"`
+	DeviceOutput       string               `json:"deviceOutput,omitempty"`
+	Lines              []LogLine            `json:"lines,omitempty"`
+	NextSeq            int64                `json:"nextSeq,omitempty"`
+	Gateway            *GatewayStatus       `json:"gateway,omitempty"`
+	Processes          []LlamaServerProcess `json:"processes,omitempty"`
+	RestoreState       string               `json:"restoreState,omitempty"`
+	RestoreMessage     string               `json:"restoreMessage,omitempty"`
+	RestoreCount       int                  `json:"restoreCount,omitempty"`
+	AdminCertificate   []byte               `json:"adminCertificate,omitempty"`
+	AdminCACertificate []byte               `json:"adminCaCertificate,omitempty"`
+	AdminFingerprint   string               `json:"adminFingerprint,omitempty"`
+	AdminListen        string               `json:"adminListen,omitempty"`
+	AdminDevice        *adminapi.Device     `json:"adminDevice,omitempty"`
+	AdminDevices       []adminapi.Device    `json:"adminDevices,omitempty"`
+}
+
+type AdminEnrollmentRequest struct {
+	Label     string
+	CSR       []byte
+	PublicKey []byte
+}
+
+type AdminEnrollment struct {
+	Certificate   []byte
+	CACertificate []byte
+	Fingerprint   string
+	Listen        string
+	Device        adminapi.Device
 }
 
 // StatusInfo is the status plus details of the binary owned by the service.
@@ -371,4 +400,42 @@ func (c *Client) LlamaServerProcesses(ctx context.Context) ([]LlamaServerProcess
 		return nil, err
 	}
 	return r.Processes, nil
+}
+
+func (c *Client) AdminEnroll(ctx context.Context, enrollment AdminEnrollmentRequest) (AdminEnrollment, error) {
+	if c == nil || c.transport == nil {
+		return AdminEnrollment{}, ErrUnavailable
+	}
+	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionAdminEnroll,
+		AdminLabel: enrollment.Label, AdminCSR: enrollment.CSR, AdminPublicKey: enrollment.PublicKey}
+	r, err := c.callRequest(ctx, req)
+	if err != nil {
+		return AdminEnrollment{}, err
+	}
+	if r.AdminDevice == nil {
+		return AdminEnrollment{}, errors.New("service response has no admin device")
+	}
+	return AdminEnrollment{Certificate: r.AdminCertificate, CACertificate: r.AdminCACertificate, Fingerprint: r.AdminFingerprint,
+		Listen: r.AdminListen, Device: *r.AdminDevice}, nil
+}
+
+func (c *Client) AdminDevices(ctx context.Context) ([]adminapi.Device, error) {
+	if c == nil || c.transport == nil {
+		return nil, ErrUnavailable
+	}
+	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionAdminDevices}
+	r, err := c.callRequest(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return append([]adminapi.Device(nil), r.AdminDevices...), nil
+}
+
+func (c *Client) AdminRevoke(ctx context.Context, id string) error {
+	if c == nil || c.transport == nil {
+		return ErrUnavailable
+	}
+	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionAdminRevoke, AdminDeviceID: id}
+	_, err := c.callRequest(ctx, req)
+	return err
 }

@@ -5,6 +5,7 @@ package service
 import "errors"
 
 const ServiceName = "PackstringLlamaSwap"
+const DefaultAdminListen = "127.0.0.1:8091"
 
 var ErrUnsupported = errors.New("Windows service mode is only available on Windows")
 

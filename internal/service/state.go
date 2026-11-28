@@ -7,8 +7,21 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/packstring/packstring/internal/adminapi"
 	"github.com/packstring/packstring/internal/supervisor"
 )
+
+// validateAdminListen also rejects port 0: a configured port must be fixed so
+// enrolled clients can find it again.
+func validateAdminListen(address string) error {
+	if err := adminapi.ValidateLoopbackAddress(address); err != nil {
+		return err
+	}
+	if _, port, _ := net.SplitHostPort(address); port == "0" {
+		return errors.New("admin API listen port is invalid")
+	}
+	return nil
+}
 
 // ErrReloadNeedsReinstall: a pipe reload tried to change what the service
 // runs. Only an elevated reinstall may do that.
@@ -27,8 +40,11 @@ func checkReload(current Config, next *Config) error {
 	if next.Config == "" {
 		next.Config = current.Config
 	}
+	if next.AdminListen == "" {
+		next.AdminListen = current.AdminListen
+	}
 	same := func(a, b string) bool { return strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) }
-	if !same(next.Binary, current.Binary) || !same(next.Config, current.Config) || next.UserSID != current.UserSID {
+	if !same(next.Binary, current.Binary) || !same(next.Config, current.Config) || next.UserSID != current.UserSID || next.AdminListen != current.AdminListen {
 		return ErrReloadNeedsReinstall
 	}
 	return nil
