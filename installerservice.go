@@ -176,6 +176,7 @@ func (s *InstallerService) Install(options InstallOptions) (InstallResult, error
 		if s.quit != nil {
 			go func() {
 				time.Sleep(75 * time.Millisecond)
+				setQuitReason("restarting as the installed copy")
 				s.quit()
 			}()
 		}
