@@ -4,29 +4,60 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 )
 
 // quitReason records why Packstring is shutting down, for the "Packstring
-// quit" log line. The last caller wins: each quit path sets it just before
-// quitting, so an earlier, harmless message can't take the blame.
+// quit" log line. Explicit quit paths (the tray menu, the installer's
+// relaunch) set the reason directly and always win. Windows messages are only
+// a fallback, and only if the quit follows them closely: WM_CLOSE also
+// arrives when the window is hidden to the tray, and WM_DESTROY during any
+// normal shutdown, so an old one mustn't take the blame.
 var quitReason struct {
 	sync.Mutex
-	text string
+	explicit   string
+	fallback   string
+	fallbackAt time.Time
 }
+
+// fallbackWindow is how recent a Windows message must be to explain a quit.
+const fallbackWindow = 10 * time.Second
 
 func setQuitReason(text string) {
 	quitReason.Lock()
-	quitReason.text = text
+	quitReason.explicit = text
 	quitReason.Unlock()
 }
 
-func quitReasonText() string {
+func noteQuitFallback(text string, at time.Time) {
+	quitReason.Lock()
+	quitReason.fallback, quitReason.fallbackAt = text, at
+	quitReason.Unlock()
+}
+
+func clearQuitFallback() {
+	quitReason.Lock()
+	quitReason.fallback, quitReason.fallbackAt = "", time.Time{}
+	quitReason.Unlock()
+}
+
+func resetQuitReason() {
+	setQuitReason("")
+	clearQuitFallback()
+}
+
+func quitReasonText() string { return quitReasonAt(time.Now()) }
+
+func quitReasonAt(now time.Time) string {
 	quitReason.Lock()
 	defer quitReason.Unlock()
-	if quitReason.text == "" {
-		return "reason not recorded"
+	if quitReason.explicit != "" {
+		return quitReason.explicit
 	}
-	return quitReason.text
+	if quitReason.fallback != "" && now.Sub(quitReason.fallbackAt) <= fallbackWindow {
+		return quitReason.fallback
+	}
+	return "reason not recorded"
 }
 
 // Window messages that end the app (Wails quits on WM_CLOSE, WM_DESTROY and
@@ -45,16 +76,18 @@ const (
 // noteQuitMessage is the Windows WndProcInterceptor. It only records; it
 // never handles the message.
 func noteQuitMessage(_ uintptr, msg uint32, wParam, lParam uintptr) (uintptr, bool) {
+	now := time.Now()
 	switch msg {
 	case wmClose:
-		setQuitReason("Windows sent WM_CLOSE (another program asked Packstring to close)")
+		noteQuitFallback("Windows sent WM_CLOSE (another program asked Packstring to close)", now)
 	case wmDestroy:
-		setQuitReason("the app window was destroyed (WM_DESTROY)")
+		noteQuitFallback("the app window was destroyed (WM_DESTROY)", now)
 	case wmQueryEndSession, wmEndSession:
 		if msg == wmEndSession && wParam == 0 {
-			return 0, false // the session isn't ending after all
+			clearQuitFallback() // the end of session was cancelled
+			return 0, false
 		}
-		setQuitReason("Windows is ending the session (" + endSessionCause(lParam) + ")")
+		noteQuitFallback("Windows is ending the session ("+endSessionCause(lParam)+")", now)
 	}
 	return 0, false
 }
