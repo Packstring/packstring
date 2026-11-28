@@ -179,11 +179,11 @@ func (w Windows) Sample() ([]Sample, error) {
 		}
 		at = time.Now()
 	}
-	usage, err := adapterDedicatedUsage()
-	if err != nil {
-		return nil, err
-	}
-	if missingCounter(gpus, usage) && time.Since(at) > staleAfter {
+	// The counters need the Perflib name strings, which some accounts can't
+	// read (the service's virtual account unless it's in Performance Monitor
+	// Users). Carry on with the vendor APIs rather than returning nothing.
+	usage, usageErr := adapterDedicatedUsage()
+	if usageErr == nil && missingCounter(gpus, usage) && time.Since(at) > staleAfter {
 		if fresh, err := w.List(); err == nil {
 			gpus = fresh
 		}
@@ -191,10 +191,13 @@ func (w Windows) Sample() ([]Sample, error) {
 	engineUtil, _ := adapterEngineUtilization()
 	out := make([]Sample, 0, len(gpus))
 	for _, g := range gpus {
-		used := int(usage[g.LUID] >> 20)
 		util, utilOK := engineUtil[g.LUID]
-		out = append(out, Sample{Index: g.Index, Name: g.Name, LUID: g.LUID, PCIBus: g.PCIBus,
-			UsedMiB: used, FreeMiB: max(g.TotalMiB-used, 0), UtilPct: util, UtilAvailable: utilOK})
+		s := Sample{Index: g.Index, Name: g.Name, LUID: g.LUID, PCIBus: g.PCIBus, UtilPct: util, UtilAvailable: utilOK}
+		if usageErr == nil {
+			used := int(usage[g.LUID] >> 20)
+			s.UsedMiB, s.FreeMiB, s.MemoryAvailable = used, max(g.TotalMiB-used, 0), true
+		}
+		out = append(out, s)
 	}
 	// Vendor APIs provide the values that Windows counters do not, asked only
 	// when such a GPU is present (no nvidia-smi process every 2 s on an
@@ -212,6 +215,9 @@ func (w Windows) Sample() ([]Sample, error) {
 	if hasNvidia {
 		rows, _ := (NvidiaSMI{}).Sample()
 		mergeVendorSamples(out, rows)
+	}
+	if usageErr != nil {
+		return out, &PartialSampleError{Err: fmt.Errorf("GPU memory counters: %w", usageErr)}
 	}
 	return out, nil
 }

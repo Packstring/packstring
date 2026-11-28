@@ -121,3 +121,25 @@ func TestGPUsKeepsAdaptersWhenSamplingFails(t *testing.T) {
 		t.Fatalf("snapshot = %+v", snapshot)
 	}
 }
+
+type partialGPU struct{ sampleFailGPU }
+
+func (partialGPU) Sample() ([]gpu.Sample, error) {
+	return []gpu.Sample{{Index: 0, Name: "Card", TempC: 55, TempAvailable: true}},
+		&gpu.PartialSampleError{Err: errors.New("GPU memory counters: denied")}
+}
+
+func TestGPUsUsesPartialVendorSamples(t *testing.T) {
+	agent, err := New(Options{HostIDPath: filepath.Join(t.TempDir(), "host-id"), GPU: partialGPU{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := agent.GPUs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := snapshot.GPUs[0]
+	if !g.Available || !g.Sample.TempAvailable || g.Sample.TempC != 55 || g.Sample.MemoryAvailable || snapshot.SampleError == "" {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+}
