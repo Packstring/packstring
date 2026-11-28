@@ -56,6 +56,12 @@ func NewHandler(agent hostapi.Agent) http.Handler {
 }
 
 func (a *Authority) Handler(agent hostapi.Agent) http.Handler {
+	if a == nil || a.devices == nil {
+		// Fail closed rather than panic if the authority wasn't built.
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeError(w, http.StatusServiceUnavailable, "admin authority is unavailable")
+		})
+	}
 	public := NewHandler(agent)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
