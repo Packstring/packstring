@@ -142,6 +142,8 @@ func main() {
 		Windows: application.WindowsOptions{
 			// Keep running in the tray when the window is closed.
 			DisableQuitOnLastWindowClosed: true,
+			// Records which Windows message (if any) ended the app.
+			WndProcInterceptor: noteQuitMessage,
 		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "io.github.packstring",
@@ -186,7 +188,10 @@ func main() {
 	restart := menu.Add("Restart llama-swap").OnClick(func(*application.Context) { go sup.Restart() })
 	openUI := menu.Add("Open llama-swap UI").OnClick(func(*application.Context) { _ = sup.OpenLlamaSwapUI() })
 	menu.AddSeparator()
-	menu.Add("Quit").OnClick(func(*application.Context) { app.Quit() })
+	menu.Add("Quit").OnClick(func(*application.Context) {
+		setQuitReason("Quit in the tray menu")
+		app.Quit()
+	})
 	tray.SetMenu(menu)
 	tray.OnClick(show)
 

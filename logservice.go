@@ -127,7 +127,7 @@ func (l *LogService) ServiceShutdown() error {
 		l.cancel()
 	}
 	l.followWG.Wait()
-	logEvent("", logstore.Info, "Packstring quit")
+	logEvent("", logstore.Info, "Packstring quit: %s", quitReasonText())
 	l.store.Close()
 	return nil
 }
