@@ -41,6 +41,7 @@ func main() {
 		}
 		return
 	}
+	service.AppVersion = packstringVersion
 	if label, ok := argValue(os.Args, "--admin-enroll"); ok {
 		if err := runAdminEnroll(label); err != nil {
 			log.Fatal(err)

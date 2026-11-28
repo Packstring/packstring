@@ -12,6 +12,15 @@ type Authority struct {
 	identity *Identity
 	devices  *DeviceStore
 	now      func() time.Time
+	logError func(path string, err error)
+}
+
+// SetErrorLog records why snapshots fail, on the host only: clients just see
+// "snapshot unavailable". Call it before Listen.
+func (a *Authority) SetErrorLog(log func(path string, err error)) {
+	if a != nil {
+		a.logError = log
+	}
 }
 
 func NewAuthority(dir string) (*Authority, error) {

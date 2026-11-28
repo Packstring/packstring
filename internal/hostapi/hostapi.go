@@ -73,6 +73,9 @@ type Health struct {
 type GPUs struct {
 	SnapshotMeta
 	GPUs []GPU `json:"gpus"`
+	// SampleError says why live samples are missing when the adapters could
+	// still be listed; each GPU then reports available: false.
+	SampleError string `json:"sampleError,omitempty"`
 }
 
 type GPU struct {
