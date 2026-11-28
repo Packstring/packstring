@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -47,6 +48,25 @@ func TestGatewayMessageRoundTrip(t *testing.T) {
 	}
 	if out.Action != ActionGateway || out.Gateway == nil || !out.Gateway.Enabled || out.Gateway.Listen != in.Gateway.Listen {
 		t.Fatalf("gateway round trip mismatch: %#v", out)
+	}
+}
+
+func TestAdminMessagesAreAdditive(t *testing.T) {
+	in := Request{Version: ProtocolVersion, ID: "admin-1", Action: ActionAdminEnroll, AdminLabel: "laptop", AdminPublicKey: []byte{1, 2, 3}}
+	b, err := EncodeMessage(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out Request
+	if err := DecodeMessage(bytes.TrimSuffix(b, []byte{'\n'}), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Action != ActionAdminEnroll || out.AdminLabel != "laptop" || !bytes.Equal(out.AdminPublicKey, in.AdminPublicKey) {
+		t.Fatalf("admin request mismatch: %+v", out)
+	}
+	var older Response
+	if err := json.Unmarshal([]byte(`{"version":1,"id":"old","ok":true}`), &older); err != nil || !older.OK {
+		t.Fatalf("older response no longer decodes: %+v, %v", older, err)
 	}
 }
 
@@ -214,6 +234,19 @@ func TestReloadCannotChangeWhatTheServiceRuns(t *testing.T) {
 	} {
 		if err := checkReload(current, &bad); !errors.Is(err, ErrReloadNeedsReinstall) {
 			t.Errorf("reload %+v accepted", bad)
+		}
+	}
+}
+
+func TestAdminListenIsLoopbackOnly(t *testing.T) {
+	for _, address := range []string{"127.0.0.1:8091", "[::1]:8091"} {
+		if err := validateAdminListen(address); err != nil {
+			t.Errorf("loopback %q rejected: %v", address, err)
+		}
+	}
+	for _, address := range []string{"0.0.0.0:8091", "192.168.1.20:8091", "8091", "localhost:8091", "127.0.0.1:0"} {
+		if err := validateAdminListen(address); err == nil {
+			t.Errorf("non-loopback %q accepted", address)
 		}
 	}
 }

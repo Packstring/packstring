@@ -266,7 +266,12 @@ func (s *Store) files() []string {
 
 // fileKey sorts packstring-DAY.jsonl before packstring-DAY-2.jsonl ... -10.
 func fileKey(p string) string {
-	base := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), "packstring-"), ".jsonl")
+	baseName := filepath.Base(p)
+	// Tests and imported Windows journals can carry Windows paths on Linux.
+	if i := strings.LastIndexAny(p, `/\\`); i >= 0 {
+		baseName = p[i+1:]
+	}
+	base := strings.TrimSuffix(strings.TrimPrefix(baseName, "packstring-"), ".jsonl")
 	day, part := base, "1"
 	if len(base) > 10 {
 		day, part = base[:10], strings.TrimPrefix(base[10:], "-")
@@ -433,10 +438,17 @@ var redactions = []struct {
 	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}\b`), `sk-<redacted>`},
 }
 
+var commandSecretFlag = regexp.MustCompile(`(?i)(--(?:api-key|api_key|hf-token|token|password|auth-token))(\s*=\s*|\s+)("[^"]*"|'[^']*'|\S+)`)
+
 // Redact removes API keys, Hugging Face tokens and bearer tokens from line.
 func Redact(line string) string {
 	for _, r := range redactions {
 		line = r.re.ReplaceAllString(line, r.with)
 	}
 	return line
+}
+
+// RedactCommandLine removes values of credential-bearing command flags.
+func RedactCommandLine(line string) string {
+	return commandSecretFlag.ReplaceAllString(line, `${1}${2}<redacted>`)
 }

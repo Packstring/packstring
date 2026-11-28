@@ -1,21 +1,20 @@
 package service
 
 import (
-	"regexp"
 	"sort"
 	"strings"
 
+	"github.com/packstring/packstring/internal/logstore"
 	"github.com/packstring/packstring/internal/procs"
 )
 
 // The separator allows spaces around "=" so "--api-key = x" can't slip the
 // value past as if "=" were it.
-var secretFlagValue = regexp.MustCompile(`(?i)(--(?:api-key|api_key|hf-token|token|password|auth-token))(\s*=\s*|\s+)("[^"]*"|'[^']*'|\S+)`)
 
 // RedactCommandLine removes values of flags that commonly carry credentials.
 // Keep the rest of the command intact so the GUI can still parse --model.
 func RedactCommandLine(commandLine string) string {
-	return secretFlagValue.ReplaceAllString(commandLine, "${1}${2}<redacted>")
+	return logstore.RedactCommandLine(commandLine)
 }
 
 // ownedLlamaServers filters a process snapshot to llama-server descendants.
