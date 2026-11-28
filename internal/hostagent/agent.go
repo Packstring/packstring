@@ -174,10 +174,9 @@ func (a *Agent) GPUs() (hostapi.GPUs, error) {
 	}
 	list, listErr := a.gpu.List()
 	samples, sampleErr := a.gpu.Sample()
+	// A partial error still carries the vendor values; keep those.
 	var partial *gpu.PartialSampleError
-	if errors.As(sampleErr, &partial) {
-		// Vendor values without the Windows counters: keep them.
-	} else if sampleErr != nil {
+	if sampleErr != nil && !errors.As(sampleErr, &partial) {
 		samples = nil
 	}
 	used := map[int]bool{}
