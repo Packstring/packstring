@@ -142,30 +142,43 @@ func runAdminStatus() error {
 	}}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	// Read every endpoint even if one fails, so a single broken snapshot
+	// doesn't hide the state of the others.
 	result := map[string]json.RawMessage{}
+	var failures []string
 	for _, path := range []string{hostapi.InfoPath, hostapi.HealthPath, hostapi.GPUsPath, hostapi.LanesPath, hostapi.ModelsPath, hostapi.LogsPath} {
-		req, err := http.NewRequest(http.MethodGet, "https://"+address+path, nil)
+		body, err := adminGet(client, "https://"+address+path)
 		if err != nil {
-			return err
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return err
-		}
-		var body json.RawMessage
-		decodeErr := json.NewDecoder(resp.Body).Decode(&body)
-		resp.Body.Close()
-		if decodeErr != nil {
-			return decodeErr
-		}
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("admin endpoint %s: %s", path, resp.Status)
+			failures = append(failures, path+": "+err.Error())
+			continue
 		}
 		result[path] = body
 	}
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
-	return encoder.Encode(result)
+	if err := encoder.Encode(result); err != nil {
+		return err
+	}
+	if len(failures) > 0 {
+		return errors.New("admin endpoints failed: " + strings.Join(failures, "; "))
+	}
+	return nil
+}
+
+func adminGet(client *http.Client, url string) (json.RawMessage, error) {
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var body json.RawMessage
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, fmt.Errorf("%s: %w", resp.Status, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s: %s", resp.Status, body)
+	}
+	return body, nil
 }
 
 func pemEncode(kind string, der []byte) string {

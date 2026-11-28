@@ -43,6 +43,10 @@ const (
 	ActionAdminRevoke   Action = "admin-revoke"
 )
 
+// AppVersion is Packstring's own version, set by main before the service
+// starts; the host contract reports it as the agent version.
+var AppVersion = "dev"
+
 // Config is the service-owned launch configuration. These are resolved paths,
 // not environment-relative defaults: the service account has its own profile.
 type Config struct {

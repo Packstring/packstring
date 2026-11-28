@@ -84,8 +84,11 @@ func newRuntime(cfg Config) (*runtime, error) {
 		r.logs.add("packstring", "error", "admin API unavailable: "+authorityErr.Error(), time.Now())
 	} else {
 		r.admin = authority
+		authority.SetErrorLog(func(path string, err error) {
+			r.logs.add("packstring", "error", "admin API "+path+": "+err.Error(), time.Now())
+		})
 		r.adminAgent, err = hostagent.New(hostagent.Options{
-			HostIDPath: filepath.Join(dir, "host-id"), AgentVersion: version, ConfigPath: cfg.Config,
+			HostIDPath: filepath.Join(dir, "host-id"), AgentVersion: AppVersion, ConfigPath: cfg.Config,
 			InferenceBaseURL: "http://" + cfg.Listen + "/v1", Supervisor: r, GPU: gpu.Windows{},
 			Running: r.runningState, Gateway: r.gatewayState, LogEntries: r.adminLogs,
 		})
@@ -247,10 +250,7 @@ func (r *runtime) gatewayState() (hostapi.HealthState, string) {
 	if status.Running {
 		return hostapi.StateHealthy, ""
 	}
-	if status.URL != "" {
-		return hostapi.StateStopped, ""
-	}
-	return hostapi.StateUnknown, ""
+	return hostapi.StateStopped, ""
 }
 
 func (r *runtime) adminLogs() ([]hostapi.LogEntry, error) {

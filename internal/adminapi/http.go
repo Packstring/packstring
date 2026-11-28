@@ -26,14 +26,24 @@ type jsonError struct {
 
 // NewHandler creates the unprotected router. It is useful for routing tests;
 // production callers should use Authority.Handler so mTLS is enforced.
-func NewHandler(agent hostapi.Agent) http.Handler {
+func NewHandler(agent hostapi.Agent) http.Handler { return newHandler(agent, nil) }
+
+// newHandler is NewHandler with an optional log of snapshot failures.
+func newHandler(agent hostapi.Agent, logError func(path string, err error)) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc(hostapi.InfoPath, func(w http.ResponseWriter, r *http.Request) { serveSnapshot(w, r, agent.Info) })
-	mux.HandleFunc(hostapi.HealthPath, func(w http.ResponseWriter, r *http.Request) { serveSnapshot(w, r, agent.Health) })
-	mux.HandleFunc(hostapi.GPUsPath, func(w http.ResponseWriter, r *http.Request) { serveSnapshot(w, r, agent.GPUs) })
-	mux.HandleFunc(hostapi.LanesPath, func(w http.ResponseWriter, r *http.Request) { serveSnapshot(w, r, agent.Lanes) })
-	mux.HandleFunc(hostapi.ModelsPath, func(w http.ResponseWriter, r *http.Request) { serveSnapshot(w, r, agent.Models) })
-	mux.HandleFunc(hostapi.LogsPath, func(w http.ResponseWriter, r *http.Request) { serveSnapshot(w, r, agent.Logs) })
+	route := func(path string, serve func(http.ResponseWriter, *http.Request) error) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			if err := serve(w, r); err != nil && logError != nil {
+				logError(path, err)
+			}
+		})
+	}
+	route(hostapi.InfoPath, func(w http.ResponseWriter, r *http.Request) error { return serveSnapshot(w, r, agent.Info) })
+	route(hostapi.HealthPath, func(w http.ResponseWriter, r *http.Request) error { return serveSnapshot(w, r, agent.Health) })
+	route(hostapi.GPUsPath, func(w http.ResponseWriter, r *http.Request) error { return serveSnapshot(w, r, agent.GPUs) })
+	route(hostapi.LanesPath, func(w http.ResponseWriter, r *http.Request) error { return serveSnapshot(w, r, agent.Lanes) })
+	route(hostapi.ModelsPath, func(w http.ResponseWriter, r *http.Request) error { return serveSnapshot(w, r, agent.Models) })
+	route(hostapi.LogsPath, func(w http.ResponseWriter, r *http.Request) error { return serveSnapshot(w, r, agent.Logs) })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Body != nil {
@@ -62,7 +72,7 @@ func (a *Authority) Handler(agent hostapi.Agent) http.Handler {
 			writeError(w, http.StatusServiceUnavailable, "admin authority is unavailable")
 		})
 	}
-	public := NewHandler(agent)
+	public := newHandler(agent, a.logError)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
 			writeError(w, http.StatusUnauthorized, "client certificate required")
@@ -135,17 +145,18 @@ func isKnownPath(path string) bool {
 	}
 }
 
-func serveSnapshot[T any](w http.ResponseWriter, r *http.Request, load func() (T, error)) {
+func serveSnapshot[T any](w http.ResponseWriter, r *http.Request, load func() (T, error)) error {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
+		return nil
 	}
 	value, err := load()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "snapshot unavailable")
-		return
+		return err
 	}
 	writeJSON(w, http.StatusOK, value)
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

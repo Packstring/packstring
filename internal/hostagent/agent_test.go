@@ -2,6 +2,7 @@ package hostagent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -97,5 +98,26 @@ func TestMatchSampleGivesIdenticalCardsOneSampleEach(t *testing.T) {
 	}
 	if _, ok := matchSample(gpu.GPU{Name: "Same Card"}, samples, used); ok {
 		t.Fatal("a third card must not reuse a taken sample")
+	}
+}
+
+type sampleFailGPU struct{ gpu.Provider }
+
+func (sampleFailGPU) List() ([]gpu.GPU, error) {
+	return []gpu.GPU{{Index: 0, Name: "Card", Vendor: "amd", TotalMiB: 1024}}, nil
+}
+func (sampleFailGPU) Sample() ([]gpu.Sample, error) { return nil, errors.New("counters unavailable") }
+
+func TestGPUsKeepsAdaptersWhenSamplingFails(t *testing.T) {
+	agent, err := New(Options{HostIDPath: filepath.Join(t.TempDir(), "host-id"), GPU: sampleFailGPU{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := agent.GPUs()
+	if err != nil {
+		t.Fatalf("a sample failure must not fail the snapshot: %v", err)
+	}
+	if len(snapshot.GPUs) != 1 || snapshot.GPUs[0].Available || snapshot.SampleError != "counters unavailable" {
+		t.Fatalf("snapshot = %+v", snapshot)
 	}
 }

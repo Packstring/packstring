@@ -181,7 +181,13 @@ func (a *Agent) GPUs() (hostapi.GPUs, error) {
 			TotalMiB: item.TotalMiB, Integrated: item.Integrated, Available: ok,
 			Sample: sampleContract(sample, a.now())})
 	}
-	return out, joinErrors(listErr, sampleErr)
+	if listErr != nil {
+		return out, joinErrors(listErr, sampleErr)
+	}
+	if sampleErr != nil {
+		out.SampleError = sampleErr.Error()
+	}
+	return out, nil
 }
 
 func (a *Agent) Lanes() (hostapi.Lanes, error) {
