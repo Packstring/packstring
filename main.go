@@ -35,6 +35,12 @@ func main() {
 		log.Print(err)
 		return
 	}
+	if service.HasArg(os.Args, "--print-host-contract") {
+		if err := printHostContract(); err != nil {
+			log.Print(err)
+		}
+		return
+	}
 	if service.HasArg(os.Args, "--service") {
 		if err := service.Run(); err != nil {
 			log.Fatal(err)
