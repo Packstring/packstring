@@ -173,8 +173,9 @@ func (a *Agent) GPUs() (hostapi.GPUs, error) {
 	}
 	list, listErr := a.gpu.List()
 	samples, sampleErr := a.gpu.Sample()
+	used := map[int]bool{}
 	for _, item := range list {
-		sample, ok := matchSample(item, samples)
+		sample, ok := matchSample(item, samples, used)
 		out.GPUs = append(out.GPUs, hostapi.GPU{ID: adapterID(item), Name: item.Name, Vendor: item.Vendor,
 			TotalMiB: item.TotalMiB, Integrated: item.Integrated, Available: ok,
 			Sample: sampleContract(sample, a.now())})
@@ -362,27 +363,31 @@ func adapterID(item gpu.GPU) string {
 
 // matchSample finds an adapter's live sample. The LUID is what joins DXGI and
 // the performance counters on Windows; the PCI bus and name are fallbacks.
-func matchSample(item gpu.GPU, samples []gpu.Sample) (gpu.Sample, bool) {
+// used marks samples already taken, so two identical cards matched by name
+// get one sample each rather than sharing the first.
+func matchSample(item gpu.GPU, samples []gpu.Sample, used map[int]bool) (gpu.Sample, bool) {
+	take := func(match func(gpu.Sample) bool) (gpu.Sample, bool) {
+		for i, sample := range samples {
+			if !used[i] && match(sample) {
+				used[i] = true
+				return sample, true
+			}
+		}
+		return gpu.Sample{}, false
+	}
 	if item.LUID != "" {
-		for _, sample := range samples {
-			if strings.EqualFold(sample.LUID, item.LUID) {
-				return sample, true
-			}
-		}
-	}
-	if item.PCIBus != 0 {
-		for _, sample := range samples {
-			if sample.PCIBus == item.PCIBus {
-				return sample, true
-			}
-		}
-	}
-	for _, sample := range samples {
-		if strings.EqualFold(strings.TrimSpace(sample.Name), strings.TrimSpace(item.Name)) {
+		if sample, ok := take(func(s gpu.Sample) bool { return strings.EqualFold(s.LUID, item.LUID) }); ok {
 			return sample, true
 		}
 	}
-	return gpu.Sample{}, false
+	if item.PCIBus != 0 {
+		if sample, ok := take(func(s gpu.Sample) bool { return s.PCIBus == item.PCIBus }); ok {
+			return sample, true
+		}
+	}
+	return take(func(s gpu.Sample) bool {
+		return strings.EqualFold(strings.TrimSpace(s.Name), strings.TrimSpace(item.Name))
+	})
 }
 
 func sampleContract(sample gpu.Sample, at time.Time) hostapi.GPUSample {

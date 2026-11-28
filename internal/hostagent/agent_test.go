@@ -86,3 +86,16 @@ func TestAgentBuildsHeadlessSnapshots(t *testing.T) {
 		t.Fatalf("snapshot generations are not monotonic: %d, %d, %d", info.SnapshotGeneration, health.SnapshotGeneration, gpus.SnapshotGeneration)
 	}
 }
+
+func TestMatchSampleGivesIdenticalCardsOneSampleEach(t *testing.T) {
+	samples := []gpu.Sample{{Name: "Same Card", UsedMiB: 1}, {Name: "Same Card", UsedMiB: 2}}
+	used := map[int]bool{}
+	first, ok1 := matchSample(gpu.GPU{Name: "Same Card"}, samples, used)
+	second, ok2 := matchSample(gpu.GPU{Name: "Same Card"}, samples, used)
+	if !ok1 || !ok2 || first.UsedMiB != 1 || second.UsedMiB != 2 {
+		t.Fatalf("samples = %+v %v, %+v %v", first, ok1, second, ok2)
+	}
+	if _, ok := matchSample(gpu.GPU{Name: "Same Card"}, samples, used); ok {
+		t.Fatal("a third card must not reuse a taken sample")
+	}
+}

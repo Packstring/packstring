@@ -45,7 +45,10 @@ type probeStatusSource struct{ base string }
 func (p probeStatusSource) Status() supervisor.Status {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, p.base+"/health", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.base+"/health", nil)
+	if err != nil {
+		return supervisor.Status{State: supervisor.Stopped, URL: p.base, Error: err.Error()}
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return supervisor.Status{State: supervisor.Stopped, URL: p.base}
@@ -61,7 +64,10 @@ func (p probeStatusSource) Status() supervisor.Status {
 func probeRunning(base string) map[string]string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/running", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/running", nil)
+	if err != nil {
+		return nil
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil
