@@ -36,3 +36,45 @@ Suggested resolution, to confirm before either is built:
   the same list.
 - **The host certificate** is pinned by every client at pairing in both designs;
   that part already agrees.
+
+## Decisions (2026-11-28)
+
+The owner's answers to the open questions in both documents. Where a
+document's text disagrees with these, these win.
+
+### multi-host.md (#25)
+
+1. **Linux packaging:** the same `packstring-agent` binary with a systemd
+   unit, installed by a script. No distro package first.
+2. **Operators:** a single trusted owner. No multi-admin roles for now.
+3. **Inference URL:** the first usable release shows a combined model catalog
+   in the GUI with each host's own URL. A federated `/v1` endpoint comes later,
+   after #28's scheduling policy.
+4. **Federation gateway:** any agent the owner designates (Desk-PC to start). If
+   it's down, clients use the direct per-host URLs; there is no silent failover.
+5. **Provisioning:** remote download of llama.cpp builds and models is in scope.
+   The desktop can tell an agent to download them (a `control` action).
+6. **Networks:** private IPv4 (plus loopback) only for now, never on a public or
+   metered network profile. VPN interfaces (e.g. Tailscale, WireGuard) are to
+   be added later.
+7. **Unavailable models:** a federated `/v1/models` keeps models whose host is
+   down, with an extension status field.
+8. **Aggregated logs and history:** body-free, as today. The desktop fetches
+   redacted logs and summaries live and doesn't store them.
+
+### remote-admin.md (#30)
+
+1. **Passkeys:** not required at first. A local one-time code plus an explicit
+   local approval of the scope is enough; passkeys come in a later phase.
+2. **Listener:** the proposed default (loopback-only until local approval, then
+   one selected private IPv4 address, with a firewall rule only after UAC) on
+   port **8091**, which the owner can change.
+3. **Key store:** in service mode the service owns inference-key metadata and
+   verifiers, and the GUI becomes a client. Remote key management depends on
+   this migration.
+4. **History:** `control` devices can view body-free request-history summaries
+   (time, model, status, tokens). Bodies and captures stay local and off.
+5. **Raw config:** local-only for now. A later issue may add a reviewed remote
+   snapshot / preview / apply / rollback workflow, never arbitrary file access.
+6. **Desktop scope:** a Packstring desktop managing other hosts pairs like any
+   device, with the same `view` / `control` choice. No special scope.
