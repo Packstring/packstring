@@ -191,9 +191,9 @@ func (i *Identity) Enroll(store *DeviceStore, label string, csrDER, publicKeyDER
 	if i == nil || i.CAKey == nil || i.CACertificate == nil {
 		return Enrollment{}, errors.New("admin identity is incomplete")
 	}
-	label = strings.TrimSpace(label)
-	if label == "" || len(label) > 128 {
-		return Enrollment{}, errors.New("admin device label is invalid")
+	label, err := ValidateLabel(label)
+	if err != nil {
+		return Enrollment{}, err
 	}
 	var publicKey *ecdsa.PublicKey
 	if len(csrDER) > 0 {
@@ -241,6 +241,16 @@ func (i *Identity) Enroll(store *DeviceStore, label string, csrDER, publicKeyDER
 	}
 	return Enrollment{Device: device, Certificate: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
 		CACertificate: append([]byte(nil), i.CACertificatePEM...), Fingerprint: i.Fingerprint}, nil
+}
+
+// ValidateLabel keeps labels safe to use in device lists and audit messages.
+// It is shared by local, pipe, and SSH enrollment clients.
+func ValidateLabel(label string) (string, error) {
+	label = strings.TrimSpace(label)
+	if label == "" || len(label) > 128 || strings.ContainsAny(label, "\r\n") {
+		return "", errors.New("admin device label is invalid")
+	}
+	return label, nil
 }
 
 func certificateTemplate(name string, ca bool) (*x509.Certificate, error) {

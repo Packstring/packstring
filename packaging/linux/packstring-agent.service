@@ -1,0 +1,25 @@
+[Unit]
+Description=Packstring read-only host agent
+After=network.target
+
+[Service]
+Type=simple
+User=packstring-agent
+Group=packstring-agent
+ExecStart=/usr/local/bin/packstring-agent serve --config /etc/packstring-agent/agent.yaml
+StateDirectory=packstring-agent
+RuntimeDirectory=packstring-agent
+# Group members (the installing user) reach the control socket to pair.
+RuntimeDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

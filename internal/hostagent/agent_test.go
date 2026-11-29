@@ -143,3 +143,22 @@ func TestGPUsUsesPartialVendorSamples(t *testing.T) {
 		t.Fatalf("snapshot = %+v", snapshot)
 	}
 }
+
+func TestUnreachableLlamaSwapIsStoppedButAgentRemainsValid(t *testing.T) {
+	agent, err := New(Options{HostIDPath: filepath.Join(t.TempDir(), "host-id"), Supervisor: HTTPStatusSource{Base: "http://127.0.0.1:1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, err := agent.Health()
+	if err != nil || health.LlamaSwap != hostapi.StateStopped || health.Agent != hostapi.StateHealthy {
+		t.Fatalf("health = %+v, %v", health, err)
+	}
+	lanesSnapshot, err := agent.Lanes()
+	if err != nil || len(lanesSnapshot.Lanes) != 0 || len(lanesSnapshot.Split) != 0 || len(lanesSnapshot.Unpinned) != 0 {
+		t.Fatalf("empty lanes = %+v, %v", lanesSnapshot, err)
+	}
+	models, err := agent.Models()
+	if err != nil || len(models.Models) != 0 {
+		t.Fatalf("empty models = %+v, %v", models, err)
+	}
+}

@@ -1,0 +1,6 @@
+llamaSwapURL: http://127.0.0.1:8080
+# Set this to the host's llama-swap config to report models and lanes.
+llamaSwapConfig: ""
+adminListen: 127.0.0.1:8091
+stateDir: /var/lib/packstring-agent
+controlSocket: /run/packstring-agent/control.sock

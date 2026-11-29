@@ -48,8 +48,17 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--admin-enroll-ssh" {
+		if len(os.Args) != 4 {
+			log.Fatal("usage: --admin-enroll-ssh <ssh-host> <label>")
+		}
+		if err := runAdminEnrollSSH(os.Args[2], os.Args[3]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if service.HasArg(os.Args, "--admin-status") {
-		if err := runAdminStatus(); err != nil {
+		if err := runAdminStatus(argsAfter(os.Args, "--admin-status")); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -227,4 +236,14 @@ func argValue(args []string, name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// argsAfter returns the arguments that follow flag.
+func argsAfter(args []string, flag string) []string {
+	for i, arg := range args {
+		if arg == flag {
+			return args[i+1:]
+		}
+	}
+	return nil
 }
