@@ -214,6 +214,9 @@ func findSavedHost(baseDir, name string) (string, error) {
 	}
 	entries, err := os.ReadDir(hostsDir)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("saved host %q was not found", name)
+		}
 		return "", fmt.Errorf("find saved host: %w", err)
 	}
 	for _, entry := range entries {

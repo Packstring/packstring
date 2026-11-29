@@ -5,7 +5,6 @@
 package admincontrol
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,7 +47,7 @@ func NewServer(socket string, authority *adminapi.Authority, group int) (*Server
 }
 
 func (s *Server) Listen() error {
-	if err := os.MkdirAll(filepath.Dir(s.socket), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.socket), 0o750); err != nil {
 		return err
 	}
 	if info, err := os.Lstat(s.socket); err == nil {
@@ -113,7 +112,7 @@ func (s *Server) handle(conn net.Conn) {
 	if !ok || s.check(unixConn) != nil {
 		return
 	}
-	decoder := json.NewDecoder(io.LimitReader(bufio.NewReader(conn), 1<<20))
+	decoder := json.NewDecoder(io.LimitReader(conn, 1<<20))
 	var request Request
 	if err := decoder.Decode(&request); err != nil {
 		return
@@ -180,7 +179,7 @@ func (c Client) Call(ctx context.Context, request Request) (Response, error) {
 		return Response{}, err
 	}
 	var response Response
-	if err := json.NewDecoder(io.LimitReader(bufio.NewReader(conn), 1<<20)).Decode(&response); err != nil {
+	if err := json.NewDecoder(io.LimitReader(conn, 1<<20)).Decode(&response); err != nil {
 		return Response{}, err
 	}
 	if !response.OK {

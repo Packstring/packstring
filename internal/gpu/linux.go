@@ -115,12 +115,9 @@ func (l Linux) Sample() ([]Sample, error) {
 		if value, ok := firstHwmon(card.dev, "temp1_input"); ok {
 			s.TempC, s.TempAvailable = int(value/1000), true
 		}
-		if value, ok := firstHwmon(card.dev, "power1_average"); !ok {
-			value, ok = firstHwmon(card.dev, "power1_input")
-			if ok {
-				s.PowerW, s.PowerAvailable = float64(value)/1_000_000, true
-			}
-		} else {
+		if value, ok := firstHwmon(card.dev, "power1_average"); ok {
+			s.PowerW, s.PowerAvailable = float64(value)/1_000_000, true
+		} else if value, ok := firstHwmon(card.dev, "power1_input"); ok {
 			s.PowerW, s.PowerAvailable = float64(value)/1_000_000, true
 		}
 		out = append(out, s)
