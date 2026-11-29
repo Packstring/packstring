@@ -102,6 +102,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go test ./internal/... -v
 
+      # Dry run of the release's Linux agent tarball (release.yml runs the
+      # same command on tags), so packaging breaks show up before a release.
+      - name: Package Linux agent (dry run)
+        run: |
+          go run ./internal/cmd/package-agent -version 0.0.0-ci -out dist
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          tar -tvzf dist/packstring-agent-0.0.0-ci-linux-amd64.tar.gz
+
       - name: Generate bindings
         run: wails3 generate bindings -ts -i -clean=true
 
@@ -127,3 +135,8 @@ jobs:
         with:
           name: packstring-windows-amd64
           path: bin/*.exe
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packstring-agent-linux-amd64
+          path: dist/packstring-agent-*
