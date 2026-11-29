@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -39,56 +38,6 @@ func (s serviceStatusSource) Status() supervisor.Status {
 	return status
 }
 
-// probeStatusSource reports llama-swap from its /health endpoint.
-type probeStatusSource struct{ base string }
-
-func (p probeStatusSource) Status() supervisor.Status {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.base+"/health", nil)
-	if err != nil {
-		return supervisor.Status{State: supervisor.Stopped, URL: p.base, Error: err.Error()}
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return supervisor.Status{State: supervisor.Stopped, URL: p.base}
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return supervisor.Status{State: supervisor.Starting, URL: p.base, Error: "llama-swap /health: " + resp.Status}
-	}
-	return supervisor.Status{State: supervisor.Running, URL: p.base}
-}
-
-// probeRunning reads llama-swap's loaded models; nil when it isn't reachable.
-func probeRunning(base string) map[string]string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/running", nil)
-	if err != nil {
-		return nil
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil
-	}
-	defer resp.Body.Close()
-	var body struct {
-		Running []struct {
-			Model string `json:"model"`
-			State string `json:"state"`
-		} `json:"running"`
-	}
-	if json.NewDecoder(resp.Body).Decode(&body) != nil {
-		return nil
-	}
-	out := map[string]string{}
-	for _, r := range body.Running {
-		out[r.Model] = r.State
-	}
-	return out
-}
-
 // printHostContract is deliberately assembled without NewSupervisorService:
 // that Wails-facing constructor resolves missing config files by creating one.
 func printHostContract() error {
@@ -111,7 +60,7 @@ func printHostContract() error {
 	base := "http://" + listenOrDefault(settings)
 	// This process doesn't own llama-swap (the GUI or the service does), so ask
 	// the running one rather than an unstarted supervisor.
-	var statusSource hostagent.StatusSource = probeStatusSource{base: base}
+	var statusSource hostagent.StatusSource = hostagent.HTTPStatusSource{Base: base}
 	var gateway func() (hostapi.HealthState, string)
 	if installed, _ := service.Installed(); installed {
 		client := service.NewWindowsClient()
@@ -140,7 +89,7 @@ func printHostContract() error {
 		GPU:              gpu.Windows{},
 		Logs:             logstore.New(logsDir()),
 		Gateway:          gateway,
-		Running:          func() map[string]string { return probeRunning(base) },
+		Running:          func() map[string]string { return hostagent.ProbeRunning(base) },
 		InferenceBaseURL: inferenceURL,
 	})
 	if err != nil {

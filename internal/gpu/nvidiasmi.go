@@ -100,7 +100,9 @@ func parseSample(rows [][]string) ([]Sample, error) {
 		if len(r) >= 10 {
 			s.Name = r[1]
 			// With the extended query, memory fields start at columns 2 and 3.
-			s.UsedMiB, s.FreeMiB = atoi(r[2]), atoi(r[3])
+			used, usedOK := atoiAvailable(r[2])
+			free, freeOK := atoiAvailable(r[3])
+			s.UsedMiB, s.FreeMiB, s.MemoryAvailable = used, free, usedOK && freeOK
 			s.UtilPct, s.UtilAvailable = atoiAvailable(r[4])
 			s.TempC, s.TempAvailable = atoiAvailable(r[5])
 			s.PowerW, s.PowerAvailable = floatAvailable(r[6])

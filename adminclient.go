@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,11 +96,49 @@ func runAdminRevoke(id string) error {
 	return service.NewWindowsClient().AdminRevoke(ctx, id)
 }
 
-func runAdminStatus() error {
-	dir, err := appDataDir()
+func runAdminStatus(args ...[]string) error {
+	var argv []string
+	if len(args) > 0 {
+		argv = args[0]
+	}
+	fs := flag.NewFlagSet("admin-status", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	host := fs.String("host", "", "saved host ID or SSH host name")
+	requestedURL := fs.String("url", "", "loopback HTTPS URL, usually an SSH tunnel")
+	if err := fs.Parse(argv); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("--admin-status has unexpected arguments")
+	}
+	baseDir, err := appDataDir()
 	if err != nil {
 		return err
 	}
+	dir := baseDir
+	if *host != "" {
+		dir, err = findSavedHost(baseDir, *host)
+		if err != nil {
+			return err
+		}
+	}
+	address := ""
+	if *requestedURL != "" {
+		address, err = loopbackHTTPSAddress(*requestedURL)
+		if err != nil {
+			return err
+		}
+	}
+	if address == "" {
+		address = adminapi.DefaultListen
+		if b, readErr := os.ReadFile(filepath.Join(dir, adminClientAddressFile)); readErr == nil && strings.TrimSpace(string(b)) != "" {
+			address = strings.TrimSpace(string(b))
+		}
+	}
+	return runAdminStatusAt(dir, address)
+}
+
+func runAdminStatusAt(dir, address string) error {
 	keyText, err := (secret.File{Path: filepath.Join(dir, adminClientKeyFile), Purpose: "Packstring admin client key v1"}).Load()
 	if err != nil {
 		return fmt.Errorf("load admin client key: %w", err)
@@ -118,10 +158,6 @@ func runAdminStatus() error {
 	pinnedFingerprint := strings.TrimSpace(string(pinned))
 	if pinnedFingerprint == "" {
 		return errors.New("admin host fingerprint is empty")
-	}
-	address := adminapi.DefaultListen
-	if b, readErr := os.ReadFile(filepath.Join(dir, adminClientAddressFile)); readErr == nil && strings.TrimSpace(string(b)) != "" {
-		address = strings.TrimSpace(string(b))
 	}
 	keyPair, err := tls.X509KeyPair(certPEM, []byte(keyText))
 	if err != nil {
@@ -163,6 +199,47 @@ func runAdminStatus() error {
 		return errors.New("admin endpoints failed: " + strings.Join(failures, "; "))
 	}
 	return nil
+}
+
+func findSavedHost(baseDir, name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", errors.New("--host needs a host ID or label")
+	}
+	hostsDir := filepath.Join(baseDir, "hosts")
+	if validSavedHostID(name) {
+		if info, err := os.Stat(filepath.Join(hostsDir, name)); err == nil && info.IsDir() {
+			return filepath.Join(hostsDir, name), nil
+		}
+	}
+	entries, err := os.ReadDir(hostsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("saved host %q was not found", name)
+		}
+		return "", fmt.Errorf("find saved host: %w", err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		sshHost, readErr := os.ReadFile(filepath.Join(hostsDir, entry.Name(), "ssh-host"))
+		if readErr == nil && strings.EqualFold(strings.TrimSpace(string(sshHost)), name) {
+			return filepath.Join(hostsDir, entry.Name()), nil
+		}
+	}
+	return "", fmt.Errorf("saved host %q was not found", name)
+}
+
+func loopbackHTTPSAddress(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return "", errors.New("--url must be an HTTPS loopback URL")
+	}
+	if err := adminapi.ValidateLoopbackAddress(u.Host); err != nil {
+		return "", err
+	}
+	return u.Host, nil
 }
 
 func adminGet(client *http.Client, url string) (json.RawMessage, error) {

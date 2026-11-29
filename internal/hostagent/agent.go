@@ -4,7 +4,9 @@ package hostagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -52,6 +54,72 @@ type Options struct {
 // read-only contract needs. Keeping this narrow lets both owners be adapted.
 type StatusSource interface {
 	Status() supervisor.Status
+}
+
+// HTTPStatusSource observes an already-running llama-swap. It deliberately
+// treats an unreachable proxy as stopped so a headless agent can still serve
+// its own status and GPU snapshots during first-run setup.
+type HTTPStatusSource struct {
+	Base   string
+	Client *http.Client
+}
+
+func (p HTTPStatusSource) Status() supervisor.Status {
+	base := strings.TrimRight(p.Base, "/")
+	if base == "" {
+		return supervisor.Status{State: supervisor.Stopped, Error: "llama-swap URL is empty"}
+	}
+	client := p.Client
+	if client == nil {
+		client = &http.Client{Timeout: 2 * time.Second}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/health", nil)
+	if err != nil {
+		return supervisor.Status{State: supervisor.Stopped, URL: base, Error: err.Error()}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return supervisor.Status{State: supervisor.Stopped, URL: base, Error: "llama-swap unavailable: " + err.Error()}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return supervisor.Status{State: supervisor.Starting, URL: base, Error: "llama-swap /health: " + resp.Status}
+	}
+	return supervisor.Status{State: supervisor.Running, URL: base}
+}
+
+// ProbeRunning reads llama-swap's loaded models; nil means it is unavailable.
+func ProbeRunning(base string) map[string]string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/running", nil)
+	if err != nil {
+		return nil
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var body struct {
+		Running []struct {
+			Model string `json:"model"`
+			State string `json:"state"`
+		} `json:"running"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&body) != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for _, item := range body.Running {
+		out[item.Model] = item.State
+	}
+	return out
 }
 
 type Agent struct {
@@ -110,7 +178,7 @@ func New(opts Options) (*Agent, error) {
 		opts.Supervisor = supervisor.New(supervisor.Options{Config: opts.ConfigPath})
 	}
 	if opts.GPU == nil {
-		opts.GPU = gpu.Windows{}
+		opts.GPU = gpu.Default()
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -207,6 +275,9 @@ func (a *Agent) Lanes() (hostapi.Lanes, error) {
 	doc, err := a.readConfig()
 	if err != nil {
 		return out, err
+	}
+	if strings.TrimSpace(doc.Text) == "" {
+		return out, nil
 	}
 	models, err := configstore.Models(doc.Text)
 	if err != nil {
@@ -353,6 +424,9 @@ func (a *Agent) readModels() ([]configstore.ModelSummary, error) {
 	d, err := a.readConfig()
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(d.Text) == "" {
+		return []configstore.ModelSummary{}, nil
 	}
 	return configstore.Models(d.Text)
 }
