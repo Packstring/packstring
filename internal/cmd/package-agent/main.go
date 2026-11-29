@@ -103,10 +103,12 @@ func buildAgent(version, out string) error {
 
 // writeTarball packs files under dir/ in a gzipped tar at path.
 func writeTarball(path, dir string, files []file, modTime time.Time) (err error) {
-	out, err := os.Create(path)
+	var out *os.File
+	out, err = os.Create(path)
 	if err != nil {
 		return err
 	}
+	// Close the file and drop it on any failure, so no partial tarball stays.
 	defer func() {
 		if cerr := out.Close(); err == nil {
 			err = cerr
@@ -117,34 +119,37 @@ func writeTarball(path, dir string, files []file, modTime time.Time) (err error)
 	}()
 	gz := gzip.NewWriter(out)
 	tw := tar.NewWriter(gz)
-	if err := tw.WriteHeader(&tar.Header{
+	if err = tw.WriteHeader(&tar.Header{
 		Typeflag: tar.TypeDir, Name: dir + "/", Mode: 0o755, ModTime: modTime,
 		Uname: "root", Gname: "root", Format: tar.FormatPAX,
 	}); err != nil {
 		return err
 	}
 	for _, f := range files {
-		data, err := os.ReadFile(f.src)
+		var data []byte
+		data, err = os.ReadFile(f.src)
 		if err != nil {
 			return err
 		}
-		if f.text && bytes.IndexByte(data, '\r') >= 0 {
-			return fmt.Errorf("%s has CR line endings; check out packaging/linux with LF (see .gitattributes)", f.src)
+		if f.text && bytes.IndexByte(data, '') >= 0 {
+			err = fmt.Errorf("%s has CR line endings; check out packaging/linux with LF (see .gitattributes)", f.src)
+			return err
 		}
-		if err := tw.WriteHeader(&tar.Header{
+		if err = tw.WriteHeader(&tar.Header{
 			Typeflag: tar.TypeReg, Name: dir + "/" + f.name, Mode: f.mode, Size: int64(len(data)),
 			ModTime: modTime, Uname: "root", Gname: "root", Format: tar.FormatPAX,
 		}); err != nil {
 			return err
 		}
-		if _, err := tw.Write(data); err != nil {
+		if _, err = tw.Write(data); err != nil {
 			return err
 		}
 	}
-	if err := tw.Close(); err != nil {
+	if err = tw.Close(); err != nil {
 		return err
 	}
-	return gz.Close()
+	err = gz.Close()
+	return err
 }
 
 func sha256File(path string) (string, error) {
@@ -170,7 +175,7 @@ func checkELF(path string) error {
 	}
 	defer f.Close()
 	magic := make([]byte, 4)
-	if _, err := io.ReadFull(f, magic); err != nil || string(magic) != "ELF" {
+	if _, err := io.ReadFull(f, magic); err != nil || !bytes.Equal(magic, []byte{0x7f, 'E', 'L', 'F'}) {
 		return errNotELF
 	}
 	return nil
