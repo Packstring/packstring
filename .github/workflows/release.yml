@@ -106,6 +106,13 @@ jobs:
           # sha256sum format with a plain LF (Out-File would end it with CRLF).
           [IO.File]::WriteAllText((Join-Path $PWD $checksumName), "$($hash.Hash.ToLowerInvariant())  $zipName`n", [Text.Encoding]::ASCII)
 
+      # Cross-compiled here on Windows; the tool sets the Unix modes and
+      # refuses packaging/linux files with CR line endings.
+      - name: Package Linux agent
+        env:
+          VERSION: ${{ steps.metadata.outputs.version }}
+        run: go run ./internal/cmd/package-agent -version $env:VERSION -out dist
+
       - name: Generate release notes
         env:
           RELEASE_TAG: ${{ steps.metadata.outputs.tag }}
@@ -134,7 +141,8 @@ jobs:
           }
           $zipName = "packstring-$env:VERSION-windows-amd64.zip"
           $checksumName = "$zipName.sha256"
-          $ghArgs = @('release', 'create', $env:RELEASE_TAG, $zipName, $checksumName, '--title', "Packstring $env:VERSION", '--notes-file', 'release-notes.md')
+          $agentName = "dist/packstring-agent-$env:VERSION-linux-amd64.tar.gz"
+          $ghArgs = @('release', 'create', $env:RELEASE_TAG, $zipName, $checksumName, $agentName, "$agentName.sha256", '--title', "Packstring $env:VERSION", '--notes-file', 'release-notes.md')
           if ($env:VERSION -match '-') { $ghArgs += '--prerelease' }
           gh @ghArgs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
