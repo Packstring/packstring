@@ -187,11 +187,11 @@
 </script>
 
 <main class:wide={remote || tab === 'config' || tab === 'models' || tab === 'explore' || tab === 'logs' || tab === 'history'}>
-  <header>
+  <header class:with-hosts={hosts.length > 0}>
     <h1>Packstring</h1>
     {#if hosts.length}
       <label class="host-pick" title="Which machine to show. Paired hosts are read-only.">
-        <span class="muted small">Host</span>
+        <span class="sr-only">Host</span>
         <select bind:value={hostID} onfocus={refreshHosts}>
           <option value="">This PC</option>
           {#each hosts as h (h.id)}
@@ -210,11 +210,15 @@
       <button class:active={tab === 'config'} onclick={openConfig}>Config</button>
       <button class:active={tab === 'logs'} onclick={() => openLogs('')}>Logs</button>
     </nav>
+    <!-- One group, pushed right: when the row is full it wraps with the tabs
+         as a unit instead of being clipped at the window edge. -->
+    <div class="header-end">
     <span class="muted">early preview</span>
     <div class="zoom" role="group" aria-label="Text size">
       <button onclick={() => zoomBy(-1)} disabled={zoom <= 0.5} title="Smaller text (Ctrl+−)" aria-label="Smaller text">A−</button>
       <button class="pct" onclick={() => zoomBy(0)} title="Reset text size (Ctrl+0)">{Math.round(zoom * 100)}%</button>
       <button onclick={() => zoomBy(1)} disabled={zoom >= 2} title="Larger text (Ctrl++)" aria-label="Larger text">A+</button>
+    </div>
     </div>
   </header>
 
@@ -326,14 +330,24 @@
   main.wide { max-width: 1500px; }
   .tab { display: grid; gap: 16px; }
   .tab[hidden] { display: none; }
-  header { display: flex; align-items: center; gap: 16px; }
-  nav { display: flex; gap: 4px; }
+  /* Wraps as whole groups (title, host, tabs, text size) rather than
+     squeezing them: tab labels never break mid-label and nothing is clipped. */
+  header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+  h1 { white-space: nowrap; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  nav { display: flex; flex-wrap: wrap; gap: 4px; }
+  nav button { white-space: nowrap; }
+  /* With the host picker there's no room for everything on one row at the
+     app's content width, so the tabs get a row of their own under the title,
+     picker and text size. */
+  header.with-hosts nav { order: 1; flex-basis: 100%; }
+  .header-end { margin-left: auto; display: flex; align-items: center; gap: 16px; white-space: nowrap; }
   nav[hidden] { display: none; }
-  .host-pick { display: flex; align-items: center; gap: 6px; }
-  .host-pick select { padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); }
+  .host-pick { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .host-pick select { max-width: 180px; text-overflow: ellipsis; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); }
   nav button { border: 1px solid transparent; background: none; padding: 5px 12px; border-radius: 6px; cursor: pointer; color: var(--muted); }
   nav button.active { border-color: var(--border); background: var(--panel); color: var(--text); }
-  .zoom { margin-left: auto; display: flex; align-items: center; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .zoom { display: flex; align-items: center; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
   .zoom button { border: none; border-radius: 0; padding: 4px 9px; background: var(--panel); color: var(--muted); }
   .zoom button:hover:not(:disabled) { color: var(--text); }
   .zoom button:disabled { opacity: 0.4; cursor: default; }
