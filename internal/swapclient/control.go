@@ -64,10 +64,7 @@ func (c *Controller) Unload(ctx context.Context, id string) error {
 // has no separate load endpoint. done gets the outcome when the model is
 // ready or the load failed.
 func (c *Controller) StartLoad(id string, done func(error)) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	err := c.request(ctx, http.MethodGet, c.base()+"/health")
-	cancel()
-	if err != nil {
+	if err := c.checkUp(); err != nil {
 		return fmt.Errorf("llama-swap isn't answering: %w", err)
 	}
 	c.mu.Lock()
@@ -96,6 +93,12 @@ func (c *Controller) StartLoad(id string, done func(error)) error {
 		}
 	}()
 	return nil
+}
+
+func (c *Controller) checkUp() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return c.request(ctx, http.MethodGet, c.base()+"/health")
 }
 
 // LoadErrors returns the last load failure per model, cleared by a later

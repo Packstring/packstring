@@ -107,7 +107,6 @@ func (f *AuditFile) Write(record AuditRecord) error {
 		limit = DefaultAuditMaxSize
 	}
 	if info, err := os.Stat(f.Path); err == nil && info.Size()+int64(len(line)) > limit {
-		_ = os.Remove(f.Path + ".1")
 		if err := os.Rename(f.Path, f.Path+".1"); err != nil {
 			return err
 		}
@@ -284,8 +283,9 @@ func (a *Authority) serveAction(w http.ResponseWriter, r *http.Request, device D
 
 func trimText(s string, n int) string {
 	s = strings.TrimSpace(s)
-	if len(s) <= n {
+	runes := []rune(s)
+	if len(runes) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return string(runes[:n]) + "…"
 }

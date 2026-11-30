@@ -232,6 +232,7 @@ func (c *adminConn) act(ctx context.Context, address string, request hostapi.Act
 	msg := resp.Status
 	switch {
 	case decodeErr != nil:
+		msg += ": decode response: " + decodeErr.Error()
 	case answer.Error != "":
 		msg += ": " + answer.Error
 	case answer.Message != "":
