@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,5 +117,49 @@ func TestListenRefusesNonLoopback(t *testing.T) {
 		if _, err := Listen(address, authority, testAgent{}); err == nil {
 			t.Errorf("Listen(%q) accepted a non-loopback address", address)
 		}
+	}
+}
+
+// TestActionsOverMutualTLS checks the scope boundary on a real listener: the
+// same certificate is refused before the grant and allowed after it.
+func TestActionsOverMutualTLS(t *testing.T) {
+	authority, err := NewAuthority(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := &fakeController{models: []string{"gemma4-12b"}}
+	audit := &auditLog{}
+	authority.SetControl(control, audit.add)
+	server, err := Listen("127.0.0.1:0", authority, testAgent{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go server.HTTP.Serve(server.Listener)
+	t.Cleanup(func() { server.HTTP.Close() })
+	url := "https://" + server.Listener.Addr().String() + hostapi.ActionsPath
+	cert, enrollment := enrolledClient(t, authority)
+	client := mtlsClient(enrollment.CACertificate, enrollment.Fingerprint, cert)
+	post := func() int {
+		resp, err := client.Post(url, "application/json", strings.NewReader(`{"requestId":"t1","action":"unload","model":"gemma4-12b"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := post(); code != http.StatusForbidden {
+		t.Fatalf("view device action = %d", code)
+	}
+	if _, err := authority.SetScope(enrollment.Device.ID, ScopeControl); err != nil {
+		t.Fatal(err)
+	}
+	if code := post(); code != http.StatusOK {
+		t.Fatalf("control device action = %d", code)
+	}
+	if calls := control.callList(); len(calls) != 1 || calls[0] != "unload gemma4-12b" {
+		t.Fatalf("calls = %v", calls)
+	}
+	if records := audit.list(); len(records) != 2 || records[0].Result != hostapi.ResultRefused || records[1].Result != hostapi.ResultOK {
+		t.Fatalf("audit = %+v", records)
 	}
 }

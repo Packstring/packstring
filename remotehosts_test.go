@@ -72,9 +72,19 @@ func (f *fakeTunnel) isClosed() bool { f.mu.Lock(); defer f.mu.Unlock(); return 
 // it under base/hosts/<hostID>, as runAdminEnrollSSH would.
 func pairedHost(t *testing.T, base string) (authority *adminapi.Authority, serverAddr string, deviceID string) {
 	t.Helper()
+	return pairedHostWith(t, base, nil)
+}
+
+// pairedHostWith is pairedHost with a hook to configure the authority (a
+// controller, say) before it starts listening.
+func pairedHostWith(t *testing.T, base string, setup func(*adminapi.Authority)) (authority *adminapi.Authority, serverAddr string, deviceID string) {
+	t.Helper()
 	authority, err := adminapi.NewAuthority(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if setup != nil {
+		setup(authority)
 	}
 	server, err := adminapi.Listen("127.0.0.1:0", authority, remoteTestAgent{})
 	if err != nil {

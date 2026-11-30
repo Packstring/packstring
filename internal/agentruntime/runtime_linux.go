@@ -20,6 +20,7 @@ import (
 	"github.com/packstring/packstring/internal/hostagent"
 	"github.com/packstring/packstring/internal/hostapi"
 	"github.com/packstring/packstring/internal/logstore"
+	"github.com/packstring/packstring/internal/swapclient"
 )
 
 // ContractReport is every snapshot at once, as "status" prints it.
@@ -89,7 +90,7 @@ type Runtime struct {
 }
 
 func New(cfg Config) (*Runtime, error) {
-	agent, logs, err := NewAgent(cfg)
+	agent, logs, control, err := newAgent(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -110,13 +111,24 @@ func New(cfg Config) (*Runtime, error) {
 	authority.SetErrorLog(func(path string, err error) {
 		logEvent(logs, logstore.Error, "admin API "+path+": "+err.Error())
 	})
+	audit := &adminapi.AuditFile{Path: filepath.Join(cfg.StateDir, "audit.jsonl")}
+	authority.SetControl(control, func(record adminapi.AuditRecord) {
+		level := logstore.Info
+		if record.Result == hostapi.ResultFailed || record.Result == hostapi.ResultRefused {
+			level = logstore.Error
+		}
+		logs.Add(logstore.Entry{Time: record.Time, Source: logstore.Packstring, Model: record.Model, Level: level, Text: record.String()})
+		if err := audit.Write(record); err != nil {
+			logEvent(logs, logstore.Error, "couldn't write the audit file: "+err.Error())
+		}
+	})
 	adminServer, err := adminapi.Listen(cfg.AdminListen, authority, agent)
 	if err != nil {
 		logEvent(logs, logstore.Error, "admin API couldn't listen on "+cfg.AdminListen+": "+err.Error())
 		logs.Close()
 		return nil, err
 	}
-	control, err := admincontrol.NewServer(cfg.ControlSocket, authority, os.Getgid())
+	controlSocket, err := admincontrol.NewServer(cfg.ControlSocket, authority, os.Getgid())
 	if err != nil {
 		adminServer.Listener.Close()
 		logs.Close()
@@ -128,19 +140,25 @@ func New(cfg Config) (*Runtime, error) {
 		logs.Close()
 		return nil, err
 	}
-	control.SetHost(info.HostID, func() (json.RawMessage, error) { return json.Marshal(Contract(agent)) })
+	controlSocket.SetHost(info.HostID, func() (json.RawMessage, error) { return json.Marshal(Contract(agent)) })
 	logEvent(logs, logstore.Info, "packstring-agent "+cfg.AgentVersion+" started; admin API on "+cfg.AdminListen)
 	if url, note := InferenceStatus(cfg.InferenceURL, hostHolds); url != "" {
 		logEvent(logs, logstore.Info, "advertising inference URL "+url)
 	} else if cfg.InferenceURL != "" {
 		logEvent(logs, logstore.Error, note)
 	}
-	return &Runtime{Agent: agent, Authority: authority, Admin: adminServer, Control: control, Logs: logs}, nil
+	return &Runtime{Agent: agent, Authority: authority, Admin: adminServer, Control: controlSocket, Logs: logs}, nil
 }
 
-// NewAgent builds snapshots without binding either listener. The status
-// command uses this path so inspection never collides with a running agent.
+// NewAgent builds snapshots without binding either listener.
 func NewAgent(cfg Config) (*hostagent.Agent, *logstore.Store, error) {
+	agent, logs, _, err := newAgent(cfg)
+	return agent, logs, err
+}
+
+// newAgent also returns the llama-swap controller the admin API's model
+// actions use; its load errors feed the Models snapshot.
+func newAgent(cfg Config) (*hostagent.Agent, *logstore.Store, *swapclient.Controller, error) {
 	if cfg.LlamaSwapURL == "" {
 		cfg.LlamaSwapURL = "http://127.0.0.1:8080"
 	}
@@ -157,24 +175,37 @@ func NewAgent(cfg Config) (*hostagent.Agent, *logstore.Store, error) {
 		cfg.AgentVersion = "dev"
 	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	logs := logstore.New(filepath.Join(cfg.StateDir, "logs"))
+	control := &swapclient.Controller{Base: cfg.LlamaSwapURL}
 	status := hostagent.HTTPStatusSource{Base: strings.TrimRight(cfg.LlamaSwapURL, "/"), Client: &http.Client{Timeout: 2 * time.Second}}
 	agent, err := hostagent.New(hostagent.Options{
 		HostIDPath: filepath.Join(cfg.StateDir, "host-id"), DisplayName: "", OS: "linux", AgentVersion: cfg.AgentVersion,
 		ConfigPath: cfg.LlamaSwapConfig, Supervisor: status, GPU: gpu.Default(), Logs: logs,
 		Running:      func() map[string]string { return hostagent.ProbeRunning(cfg.LlamaSwapURL) },
+		LoadErrors:   control.LoadErrors,
 		Inference:    func() (string, string) { return InferenceStatus(cfg.InferenceURL, hostHolds) },
-		Capabilities: []string{"info", "health", "gpus", "lanes", "models", "logs"},
+		Capabilities: []string{"info", "health", "gpus", "lanes", "models", "logs", hostapi.CapabilityActions},
 		// The Linux agent has no inference gateway of its own yet.
 		Gateway: func() (hostapi.HealthState, string) { return hostapi.StateStopped, "" },
 	})
 	if err != nil {
 		logs.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return agent, logs, nil
+	control.Models = func() ([]string, error) {
+		models, err := agent.Models()
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]string, 0, len(models.Models))
+		for _, m := range models.Models {
+			ids = append(ids, m.ID)
+		}
+		return ids, nil
+	}
+	return agent, logs, control, nil
 }
 
 func (r *Runtime) Serve(ctx context.Context) error {

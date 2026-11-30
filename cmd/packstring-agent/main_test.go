@@ -17,6 +17,11 @@ func TestSubcommandArgumentParsing(t *testing.T) {
 	if err := run([]string{"revoke"}, strings.NewReader(""), &out); err == nil {
 		t.Fatal("missing revoke ID accepted")
 	}
+	for _, args := range [][]string{{"grant"}, {"grant", "id"}, {"grant", "id", "root"}, {"grant", "id", "control", "extra"}} {
+		if err := run(args, strings.NewReader(""), &out); err == nil {
+			t.Fatalf("%v accepted", args)
+		}
+	}
 	if err := run([]string{"unknown"}, strings.NewReader(""), &out); err == nil {
 		t.Fatal("unknown subcommand accepted")
 	}

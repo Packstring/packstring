@@ -141,6 +141,15 @@ func (s *Server) dispatch(request Request) Response {
 		response.AdminDevices = s.authority.Devices()
 	case "admin-revoke":
 		err = s.authority.Revoke(request.AdminDeviceID)
+	case "admin-scope":
+		// Granting control is host-local on purpose: pairing only ever
+		// issues view, and this socket admits only root, the agent's user
+		// and its group.
+		var device adminapi.Device
+		device, err = s.authority.SetScope(request.AdminDeviceID, request.AdminScope)
+		if err == nil {
+			response.AdminDevice = &device
+		}
 	case "host-contract":
 		// Served by the running agent so "status" never writes into the
 		// agent's state directory as another user (e.g. root via sudo).
