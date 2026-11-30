@@ -57,6 +57,10 @@ func ValidateInferenceURL(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("inference URL host %q must be a private IPv4 address, not a name", host)
 	}
+	if !ip.Is4() {
+		// IPv6, including IPv4-mapped forms like [::ffff:10.0.0.1].
+		return "", fmt.Errorf("inference URL host %s must be a plain IPv4 address", host)
+	}
 	if !IsPrivateIPv4(ip) {
 		return "", fmt.Errorf("inference URL host %s is not a private IPv4 address (10/8, 172.16/12, 192.168/16)", host)
 	}

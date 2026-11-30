@@ -34,7 +34,8 @@ func TestValidateInferenceURL(t *testing.T) {
 		"http://255.255.255.255/v1",     // broadcast
 		"http://[::1]:8080/v1",          // IPv6 loopback
 		"http://[fd00::1]:8080/v1",      // IPv6 ULA: IPv4 only
-		"http://[::ffff:8.8.8.8]:80/v1", // mapped public
+		"http://[::ffff:8.8.8.8]:80/v1",
+		"http://[::ffff:192.168.50.40]:8080/v1", // mapped private: plain IPv4 only // mapped public
 		"http://localhost:8080/v1",      // name
 		"http://gpu-box.lan:8080/v1",    // name
 		"http://user:pw@192.168.50.40/v1",   // credentials
