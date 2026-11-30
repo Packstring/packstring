@@ -20,10 +20,10 @@ import (
 
 // Catalog host states.
 const (
-	CatalogHostOnline     = "online"      // agent and llama-swap answer
-	CatalogHostSwapDown   = "swap-down"   // reachable, but llama-swap isn't running
-	CatalogHostOffline    = "offline"     // couldn't read the host
-	CatalogHostConnecting = "connecting"  // the first read hasn't finished yet
+	CatalogHostOnline     = "online"     // agent and llama-swap answer
+	CatalogHostSwapDown   = "swap-down"  // reachable, but llama-swap isn't running
+	CatalogHostOffline    = "offline"    // couldn't read the host
+	CatalogHostConnecting = "connecting" // the first read hasn't finished yet
 	CatalogHostPairing    = "needs-pairing"
 )
 
@@ -209,13 +209,29 @@ func localCatalog(view LanesView, set Settings, lan LANStatus, now time.Time) ca
 type remoteCache struct {
 	Models hostapi.Models `json:"models"`
 	Lanes  *hostapi.Lanes `json:"lanes,omitempty"`
-	At     time.Time      `json:"at"`
+	// DisplayName is the host's own name (its hostname).
+	DisplayName string    `json:"displayName,omitempty"`
+	At          time.Time `json:"at"`
+}
+
+// remoteLabel names a paired host. SavedHost.Label is the name this PC was
+// given on that host when pairing, so the host's own name comes first.
+func remoteLabel(saved SavedHost, snap *RemoteSnapshot, cache *remoteCache) string {
+	switch {
+	case snap != nil && snap.Info != nil && snap.Info.DisplayName != "":
+		return snap.Info.DisplayName
+	case cache != nil && cache.DisplayName != "":
+		return cache.DisplayName
+	case saved.SSHHost != "":
+		return saved.SSHHost
+	}
+	return saved.Label
 }
 
 // remoteCatalog builds a paired host's entries. snap is nil while the first
 // read is still in progress. It returns the cache to keep.
 func remoteCatalog(saved SavedHost, snap *RemoteSnapshot, cache *remoteCache, now time.Time) (catalogPart, *remoteCache) {
-	host := CatalogHost{ID: saved.ID, Label: saved.Label, FetchedAt: now}
+	host := CatalogHost{ID: saved.ID, Label: remoteLabel(saved, snap, cache), FetchedAt: now}
 	var models *hostapi.Models
 	var lanesSnap *hostapi.Lanes
 	switch {
@@ -244,6 +260,9 @@ func remoteCatalog(saved SavedHost, snap *RemoteSnapshot, cache *remoteCache, no
 			lanesSnap = cache.Lanes
 		}
 		cache = &remoteCache{Models: *models, Lanes: lanesSnap, At: now}
+		if snap.Info != nil {
+			cache.DisplayName = snap.Info.DisplayName
+		}
 	}
 	if models == nil && cache != nil {
 		models, lanesSnap = &cache.Models, cache.Lanes

@@ -86,6 +86,25 @@ func TestRemoteCatalogUnreachableKeepsCachedModels(t *testing.T) {
 	}
 }
 
+func TestRemoteCatalogLabel(t *testing.T) {
+	// The saved label is this PC's name on the host, so it comes last.
+	saved := SavedHost{ID: "h1", Label: "Desk-PC", SSHHost: "gpu-host-ssh"}
+	snap := remoteSnap("http://192.168.50.40:8080/v1")
+	snap.Info = &hostapi.Info{DisplayName: "GPU-Host"}
+	part, cache := remoteCatalog(saved, snap, nil, catalogNow)
+	if part.Host.Label != "GPU-Host" || part.Models[0].HostLabel != "GPU-Host" {
+		t.Fatalf("label = %q", part.Host.Label)
+	}
+	part, _ = remoteCatalog(saved, &RemoteSnapshot{Error: "down"}, cache, catalogNow)
+	if part.Host.Label != "GPU-Host" {
+		t.Fatalf("cached label = %q", part.Host.Label)
+	}
+	part, _ = remoteCatalog(saved, nil, nil, catalogNow)
+	if part.Host.Label != "gpu-host-ssh" {
+		t.Fatalf("ssh label = %q", part.Host.Label)
+	}
+}
+
 func TestRemoteCatalogLlamaSwapDown(t *testing.T) {
 	snap := remoteSnap("http://192.168.50.40:8080/v1")
 	snap.Health.LlamaSwap = hostapi.StateStopped
