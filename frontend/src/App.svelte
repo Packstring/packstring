@@ -10,8 +10,9 @@
   import LogsPage from './LogsPage.svelte';
   import PerformancePage from './PerformancePage.svelte';
   import HistoryPage from './HistoryPage.svelte';
-  import { ConfigService, GPUService, InstallerService, UIService } from '../bindings/github.com/packstring/packstring';
-  import type { ConfigRejection, InstallInfo, InstallOptions } from '../bindings/github.com/packstring/packstring/models';
+  import RemoteHostPage from './RemoteHostPage.svelte';
+  import { ConfigService, GPUService, InstallerService, RemoteHostsService, UIService } from '../bindings/github.com/packstring/packstring';
+  import type { ConfigRejection, InstallInfo, InstallOptions, SavedHost } from '../bindings/github.com/packstring/packstring/models';
   import { ConfigRejected } from '../bindings/events';
   import { guardSave } from './saveGuardState.svelte';
 
@@ -30,6 +31,19 @@
   let installBusy = $state(false);
   let installError = $state('');
   const openConfig = () => { tab = 'config'; configMounted = true; };
+  // Paired hosts (read-only). '' is this PC; the selector shows only when
+  // at least one host is paired.
+  let hosts = $state<SavedHost[]>([]);
+  let hostID = $state('');
+  const remoteHost = $derived(hosts.find((h) => h.id === hostID) ?? null);
+  const remote = $derived(remoteHost !== null);
+  async function refreshHosts() {
+    try {
+      hosts = (await RemoteHostsService.List()) ?? [];
+    } catch {
+      hosts = [];
+    }
+  }
   // "+ Add model" on a lane opens Models with that GPU chosen.
   let preselect = $state<number | null>(null);
   let modelsKey = $state(0);
@@ -90,6 +104,7 @@
     });
     UIService.Zoom().then((z) => (zoom = z)).catch(() => {});
     refreshInstallInfo();
+    refreshHosts();
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       if (e.key === '=' || e.key === '+') { e.preventDefault(); zoomBy(1); }
@@ -167,10 +182,21 @@
   const gib = (mib: number) => (mib / 1024).toFixed(1);
 </script>
 
-<main class:wide={tab === 'config' || tab === 'models' || tab === 'explore' || tab === 'logs' || tab === 'history'}>
+<main class:wide={remote || tab === 'config' || tab === 'models' || tab === 'explore' || tab === 'logs' || tab === 'history'}>
   <header>
     <h1>Packstring</h1>
-    <nav>
+    {#if hosts.length}
+      <label class="host-pick" title="Which machine to show. Paired hosts are read-only.">
+        <span class="muted small">Host</span>
+        <select bind:value={hostID} onfocus={refreshHosts}>
+          <option value="">This PC</option>
+          {#each hosts as h (h.id)}
+            <option value={h.id} disabled={!!h.problem} title={h.problem || h.sshHost}>{h.label}{h.label !== h.sshHost ? ` (${h.sshHost})` : ''}{h.problem ? ' – needs pairing' : ''}</option>
+          {/each}
+        </select>
+      </label>
+    {/if}
+    <nav hidden={remote}>
       <button class:active={tab === 'lanes'} onclick={() => (tab = 'lanes')}>GPU lanes</button>
       <button class:active={tab === 'performance'} onclick={() => (tab = 'performance')}>Performance</button>
       <button class:active={tab === 'history'} onclick={() => (tab = 'history')}>History</button>
@@ -213,34 +239,38 @@
     </section>
   {/if}
 
-  {#if tab === 'lanes'}
+  {#if remoteHost}
+    {#key remoteHost.id}<div class="tab"><RemoteHostPage host={remoteHost} /></div>{/key}
+  {/if}
+
+  {#if tab === 'lanes' && !remote}
     <div class="tab"><LanesPage onOpenConfig={openConfig} onAddModel={openModels} onOpenLogs={openLogs} /></div>
   {/if}
-  {#if tab === 'performance'}
+  {#if tab === 'performance' && !remote}
     <div class="tab"><PerformancePage /></div>
   {/if}
-  {#if tab === 'history'}
+  {#if tab === 'history' && !remote}
     <div class="tab"><HistoryPage /></div>
   {/if}
-  {#if tab === 'logs'}
+  {#if tab === 'logs' && !remote}
     {#key logsKey}<div class="tab"><LogsPage initialModel={logsModel} /></div>{/key}
   {/if}
-  {#if tab === 'models'}
+  {#if tab === 'models' && !remote}
     {#key modelsKey}
       <div class="tab"><ModelsPage {preselect} /></div>
     {/key}
   {/if}
   <!-- Explore stays mounted once opened, so searches and downloads keep their place. -->
   {#if exploreMounted}
-    <div class="tab" hidden={tab !== 'explore'}><ExplorePage onOpenModels={() => openModels(null)} /></div>
+    <div class="tab" hidden={tab !== 'explore' || remote}><ExplorePage onOpenModels={() => openModels(null)} /></div>
   {/if}
 
   <!-- Config stays mounted once opened so unsaved edits survive tab switches. -->
   {#if configMounted}
-    <div class="tab" hidden={tab !== 'config'}><ConfigPage /></div>
+    <div class="tab" hidden={tab !== 'config' || remote}><ConfigPage /></div>
   {/if}
 
-  <div class="tab" hidden={tab !== 'overview'}>
+  <div class="tab" hidden={tab !== 'overview' || remote}>
   <LlamaSwapPanel onInstallSetup={refreshInstallInfo} />
 
   <section class="panel">
@@ -294,6 +324,9 @@
   .tab[hidden] { display: none; }
   header { display: flex; align-items: center; gap: 16px; }
   nav { display: flex; gap: 4px; }
+  nav[hidden] { display: none; }
+  .host-pick { display: flex; align-items: center; gap: 6px; }
+  .host-pick select { padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); }
   nav button { border: 1px solid transparent; background: none; padding: 5px 12px; border-radius: 6px; cursor: pointer; color: var(--muted); }
   nav button.active { border-color: var(--border); background: var(--panel); color: var(--text); }
   .zoom { margin-left: auto; display: flex; align-items: center; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
