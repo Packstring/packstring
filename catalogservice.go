@@ -523,8 +523,16 @@ func (s *CatalogService) saveCache(id string, c *remoteCache) {
 	if err != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, path)
+	// A unique temp file per write: two Get calls may save the same host
+	// at once, and a shared name would let one truncate the other's file.
+	tmp, err := os.CreateTemp(filepath.Dir(path), "catalog-cache-*.tmp")
+	if err != nil {
+		return
+	}
+	name := tmp.Name()
+	defer os.Remove(name) // no-op once renamed
+	_, werr := tmp.Write(b)
+	if cerr := tmp.Close(); werr == nil && cerr == nil {
+		_ = os.Rename(name, path)
 	}
 }

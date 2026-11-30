@@ -45,12 +45,18 @@ func localIPv4s() ([]netip.Addr, error) {
 	}
 	var out []netip.Addr
 	for _, a := range raw {
-		prefix, err := netip.ParsePrefix(a.String())
-		if err != nil {
-			continue
+		// Point-to-point and tunnel interfaces may report a bare *net.IPAddr.
+		var ip net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
 		}
-		if ip := prefix.Addr().Unmap(); ip.Is4() {
-			out = append(out, ip)
+		if addr, ok := netip.AddrFromSlice(ip); ok {
+			if addr = addr.Unmap(); addr.Is4() {
+				out = append(out, addr)
+			}
 		}
 	}
 	return out, nil
