@@ -1,17 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -104,39 +107,154 @@ func runAdminStatus(args ...[]string) error {
 	}
 	fs := flag.NewFlagSet("admin-status", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	host := fs.String("host", "", "saved host ID or SSH host name")
-	requestedURL := fs.String("url", "", "loopback HTTPS URL, usually an SSH tunnel")
+	target := addAdminTargetFlags(fs)
 	if err := fs.Parse(argv); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("--admin-status has unexpected arguments")
 	}
-	baseDir, err := appDataDir()
+	dir, address, err := target.resolve()
 	if err != nil {
 		return err
 	}
-	dir := baseDir
-	if *host != "" {
-		dir, err = findSavedHost(baseDir, *host)
-		if err != nil {
-			return err
-		}
-	}
-	address := ""
-	if *requestedURL != "" {
-		address, err = loopbackHTTPSAddress(*requestedURL)
-		if err != nil {
-			return err
-		}
-	}
-	if address == "" {
-		address = adminapi.DefaultListen
-		if b, readErr := os.ReadFile(filepath.Join(dir, adminClientAddressFile)); readErr == nil && strings.TrimSpace(string(b)) != "" {
-			address = strings.TrimSpace(string(b))
-		}
-	}
 	return runAdminStatusAt(dir, address)
+}
+
+// adminTarget is the --host and --url pair the admin CLI flags share.
+type adminTarget struct{ host, url *string }
+
+func addAdminTargetFlags(fs *flag.FlagSet) adminTarget {
+	return adminTarget{
+		host: fs.String("host", "", "saved host ID or SSH host name"),
+		url:  fs.String("url", "", "loopback HTTPS URL, usually an SSH tunnel"),
+	}
+}
+
+// resolve finds the pairing directory and the admin API address: --url if
+// given, else the pairing's saved address, else the default.
+func (t adminTarget) resolve() (dir, address string, err error) {
+	baseDir, err := appDataDir()
+	if err != nil {
+		return "", "", err
+	}
+	dir = baseDir
+	if *t.host != "" {
+		if dir, err = findSavedHost(baseDir, *t.host); err != nil {
+			return "", "", err
+		}
+	}
+	if *t.url != "" {
+		if address, err = loopbackHTTPSAddress(*t.url); err != nil {
+			return "", "", err
+		}
+		return dir, address, nil
+	}
+	address = adminapi.DefaultListen
+	if b, readErr := os.ReadFile(filepath.Join(dir, adminClientAddressFile)); readErr == nil && strings.TrimSpace(string(b)) != "" {
+		address = strings.TrimSpace(string(b))
+	}
+	return dir, address, nil
+}
+
+// runAdminAction sends one model action (load, unload or swap) to a paired
+// host and prints the agent's answer. The device must have control scope
+// there: packstring-agent grant <device-id> control.
+func runAdminAction(argv []string) error {
+	fs := flag.NewFlagSet("admin-action", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	target := addAdminTargetFlags(fs)
+	action := fs.String("action", "", "load, unload or swap")
+	model := fs.String("model", "", "model ID to load or unload (for swap, the one to load)")
+	from := fs.String("from", "", "for swap, the model ID to unload first")
+	if err := fs.Parse(argv); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("--admin-action has unexpected arguments")
+	}
+	request := hostapi.ActionRequest{RequestID: newAdminRequestID(), Action: *action, Model: *model, From: *from}
+	if err := request.Validate(); err != nil {
+		return err
+	}
+	dir, address, err := target.resolve()
+	if err != nil {
+		return err
+	}
+	conn, err := newAdminConn(dir)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	result, err := conn.act(ctx, address, request)
+	if err != nil {
+		return err
+	}
+	encoder := json.NewEncoder(os.Stdout)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(result)
+}
+
+// newAdminRequestID makes the ID the agent echoes and audits.
+func newAdminRequestID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return "desk-" + hex.EncodeToString(b)
+}
+
+// act POSTs one model action. A refusal or llama-swap failure comes back as
+// an error with the agent's message.
+func (c *adminConn) act(ctx context.Context, address string, request hostapi.ActionRequest) (hostapi.ActionResult, error) {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return hostapi.ActionResult{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+address+hostapi.ActionsPath, bytes.NewReader(body))
+	if err != nil {
+		return hostapi.ActionResult{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return hostapi.ActionResult{}, err
+	}
+	defer resp.Body.Close()
+	var answer struct {
+		hostapi.ActionResult
+		Error string `json:"error"`
+	}
+	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&answer)
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && decodeErr == nil {
+		return answer.ActionResult, nil
+	}
+	msg := resp.Status
+	switch {
+	case decodeErr != nil:
+	case answer.Error != "":
+		msg += ": " + answer.Error
+	case answer.Message != "":
+		msg += ": " + answer.Message
+	}
+	return answer.ActionResult, adminStatusError{msg}
+}
+
+// session reads the calling device's own scope. A host whose agent predates
+// actions answers 404, which is reported as (nil, nil): view only.
+func (c *adminConn) session(ctx context.Context, address string) (*hostapi.Session, error) {
+	body, err := adminGet(ctx, c.client, "https://"+address+hostapi.SessionPath)
+	if err != nil {
+		if isAdminHTTPStatus(err) && strings.HasPrefix(err.Error(), "404 ") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var session hostapi.Session
+	if err := json.Unmarshal(body, &session); err != nil {
+		return nil, fmt.Errorf("decode session: %w", err)
+	}
+	return &session, nil
 }
 
 func runAdminStatusAt(dir, address string) error {

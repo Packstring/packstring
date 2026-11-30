@@ -1,7 +1,8 @@
 <script lang="ts">
-  // Read-only view of one paired host. The backend opens an SSH tunnel to the
-  // host's agent on the first Snapshot and keeps it while this page polls;
-  // the page closes it when it unmounts or the window is hidden.
+  // View of one paired host. The backend opens an SSH tunnel to the host's
+  // agent on the first Snapshot and keeps it while this page polls; the page
+  // closes it when it unmounts or the window is hidden. If the host granted
+  // this PC control, cards also offer Load, Unload and Swap in.
   import { onMount } from 'svelte';
   import { RemoteHostsService } from '../bindings/github.com/packstring/packstring';
   import type { RemoteSnapshot, SavedHost } from '../bindings/github.com/packstring/packstring/models';
@@ -89,6 +90,57 @@
   const updated = $derived(snap ? new Date(snap.fetchedAt).toLocaleTimeString() : '');
   const sectionErrors = $derived(Object.entries(snap?.errors ?? {}));
 
+  // Model actions. The agent checks scope and model IDs on every request;
+  // these flags only decide which buttons to show.
+  const session = $derived(snap?.session ?? null);
+  const canAct = $derived(!!session?.actions?.includes('load') && !snap?.error);
+  const llamaUp = $derived(snap?.health?.llamaSwap === 'healthy');
+  let busy = $state<Record<string, boolean>>({});
+  let actionError = $state('');
+  let actionNote = $state('');
+  // Unload and swap cut off requests in progress, so they take a second
+  // click within a few seconds. confirming is "action:model".
+  let confirming = $state('');
+  let confirmTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function needConfirm(key: string): boolean {
+    if (confirming === key) {
+      confirming = '';
+      if (confirmTimer) clearTimeout(confirmTimer);
+      return false;
+    }
+    confirming = key;
+    if (confirmTimer) clearTimeout(confirmTimer);
+    confirmTimer = setTimeout(() => (confirming = ''), 4000);
+    return true;
+  }
+
+  async function act(action: 'load' | 'unload' | 'swap', model: string, from = '') {
+    if (action !== 'load' && needConfirm(`${action}:${model}`)) return;
+    busy = { ...busy, [model]: true, ...(from ? { [from]: true } : {}) };
+    actionError = '';
+    actionNote = '';
+    try {
+      const r = await RemoteHostsService.Act(host.id, action, model, from);
+      actionNote =
+        action === 'unload'
+          ? `Unloaded ${model}.`
+          : r.message || (action === 'swap' ? `Unloaded ${from}; loading ${model}…` : `Loading ${model}…`);
+    } catch (e) {
+      actionError = String(e);
+    } finally {
+      const next = { ...busy };
+      delete next[model];
+      if (from) delete next[from];
+      busy = next;
+      retry();
+    }
+  }
+  const isUp = (m: LaneModel) => ['ready', 'loading', 'starting'].includes(modelState(m));
+  // The model a "Swap in" on m would replace: a running one in the same lane.
+  const swapFrom = (m: LaneModel, peers: LaneModel[]) => (isUp(m) ? undefined : peers.find((p) => p.id !== m.id && isUp(p)));
+  const grantCmd = $derived(session ? `ssh ${host.sshHost} packstring-agent grant ${session.deviceId} control` : '');
+
   const hint: Record<string, string> = $derived({
     'ssh-missing': 'Packstring reaches paired hosts through ssh.exe.',
     tunnel: 'Check that `ssh ' + host.sshHost + '` works from a terminal without asking for a password (key-based login).',
@@ -102,7 +154,7 @@
   <span class="health {value || 'unknown'}" title="{label}: {value || 'unknown'}"><small>{label}</small>{value || 'unknown'}</span>
 {/snippet}
 
-{#snippet card(m: LaneModel)}
+{#snippet card(m: LaneModel, peers: LaneModel[] = [])}
   <div class="card" class:on={modelState(m) === 'ready'} role="listitem">
     <div class="row between">
       <strong title={m.id}>{m.name || m.id}</strong>
@@ -115,6 +167,28 @@
       {#if m.loadStage && modelState(m) !== 'ready'}<span>{m.loadStage}</span>{/if}
     </div>
     {#each m.notes ?? [] as n}<p class="note">{n}</p>{/each}
+    {#if canAct}
+      {@const from = swapFrom(m, peers)}
+      <div class="row actions">
+        {#if isUp(m)}
+          <button class:confirm={confirming === `unload:${m.id}`} disabled={busy[m.id] || !llamaUp} onclick={() => act('unload', m.id)}>
+            {confirming === `unload:${m.id}` ? 'Click again to unload' : 'Unload'}
+          </button>
+        {:else}
+          <button disabled={busy[m.id] || !llamaUp} onclick={() => act('load', m.id)}>Load</button>
+          {#if from}
+            <button
+              class:confirm={confirming === `swap:${m.id}`}
+              disabled={busy[m.id] || busy[from.id] || !llamaUp}
+              title="Unload {from.name || from.id}, then load {m.name || m.id}. If the load fails, {from.name || from.id} is loaded again."
+              onclick={() => act('swap', m.id, from.id)}
+            >
+              {confirming === `swap:${m.id}` ? `Click again to replace ${from.name || from.id}` : 'Swap in'}
+            </button>
+          {/if}
+        {/if}
+      </div>
+    {/if}
   </div>
 {/snippet}
 
@@ -122,7 +196,11 @@
   <div class="row between">
     <div class="title">
       <h2>{snap?.info?.displayName || host.label}</h2>
-      <span class="ro" title="Packstring can only read this host: no load, unload or config changes">read-only</span>
+      {#if canAct}
+        <span class="ro control" title="This PC may load, unload and swap models on this host. The host logs each action in its audit file.">control</span>
+      {:else}
+        <span class="ro" title={session ? `This PC can only read this host. To allow load, unload and swap, run on this PC: ${grantCmd}` : 'Packstring can only read this host: no load, unload or config changes'}>read-only</span>
+      {/if}
     </div>
     <span class="muted small">
       {#if paused}paused while hidden{:else if updated}updated {updated}{/if}
@@ -136,6 +214,9 @@
   {#if callError}
     <p class="err">{callError}</p>
   {/if}
+  {#if actionError}<p class="err" role="alert">{actionError}</p>{/if}
+  {#if actionNote}<p class="muted small" role="status">{actionNote}</p>{/if}
+  {#if canAct && snap?.health && !llamaUp}<p class="warn small">llama-swap isn't healthy on this host, so Load and Unload are off.</p>{/if}
   {#if snap?.error}
     <div class="problem" role="alert">
       <p>{snap.error}</p>
@@ -191,7 +272,7 @@
             {/if}
           </div>
           {#each l.models as m (m.id)}
-            {@render card(m)}
+            {@render card(m, l.models)}
           {:else}
             <p class="muted small empty">No models pinned here.</p>
           {/each}
@@ -251,6 +332,10 @@
   h2 { font-size: 16px; margin: 0; }
   h3 { font-size: 14px; margin-top: 8px; }
   .title { display: flex; align-items: center; gap: 10px; }
+  .ro.control { border-style: solid; border-color: var(--accent); color: var(--accent); }
+  .actions { gap: 6px; }
+  .actions button { padding: 3px 10px; font-size: 12px; }
+  button.confirm { border-color: var(--warn); color: var(--warn); }
   .ro { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px dashed var(--muted); color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
   .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .between { justify-content: space-between; }

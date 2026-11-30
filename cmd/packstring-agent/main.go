@@ -44,7 +44,7 @@ func main() {
 
 func run(args []string, input io.Reader, output io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: packstring-agent {serve|enroll|devices|revoke|status|version}")
+		return errors.New("usage: packstring-agent {serve|enroll|devices|grant|revoke|status|version}")
 	}
 	switch args[0] {
 	case "version":
@@ -61,6 +61,8 @@ func run(args []string, input io.Reader, output io.Writer) error {
 		return runDevices(args[1:], output)
 	case "revoke":
 		return runRevoke(args[1:], output)
+	case "grant":
+		return runGrant(args[1:], output)
 	case "status":
 		return runStatus(args[1:], output)
 	default:
@@ -151,6 +153,28 @@ func runRevoke(args []string, output io.Writer) error {
 		return err
 	}
 	return json.NewEncoder(output).Encode(response)
+}
+
+// runGrant sets a paired device's scope: "control" lets it load, unload and
+// swap models; "view" takes that away again.
+func runGrant(args []string, output io.Writer) error {
+	fs := flag.NewFlagSet("grant", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	socket := fs.String("socket", agentruntime.DefaultControlSocket, "control socket")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 2 || strings.TrimSpace(fs.Arg(0)) == "" {
+		return errors.New("usage: packstring-agent grant <device-id> {view|control}")
+	}
+	if !adminapi.ValidScope(fs.Arg(1)) {
+		return fmt.Errorf("scope must be %q or %q", adminapi.ScopeView, adminapi.ScopeControl)
+	}
+	response, err := (admincontrol.Client{Socket: *socket}).Call(context.Background(), admincontrol.Request{Version: admincontrol.ProtocolVersion, ID: "cli", Action: "admin-scope", AdminDeviceID: fs.Arg(0), AdminScope: fs.Arg(1)})
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(output).Encode(response.AdminDevice)
 }
 
 // runStatus asks the running agent for its snapshots over the control

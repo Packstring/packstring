@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -13,6 +14,27 @@ type Authority struct {
 	devices  *DeviceStore
 	now      func() time.Time
 	logError func(path string, err error)
+	control  Controller
+	audit    func(AuditRecord)
+	// acting serializes the synchronous part of model actions.
+	acting sync.Mutex
+}
+
+// SetControl lets control-scope devices call model actions through c, with
+// every attempt passed to audit. Without it the actions route answers 501.
+// Call it before Listen.
+func (a *Authority) SetControl(c Controller, audit func(AuditRecord)) {
+	if a != nil {
+		a.control, a.audit = c, audit
+	}
+}
+
+// SetScope changes a paired device's scope; see DeviceStore.SetScope.
+func (a *Authority) SetScope(id, scope string) (Device, error) {
+	if a == nil || a.devices == nil {
+		return Device{}, errors.New("admin authority is incomplete")
+	}
+	return a.devices.SetScope(id, scope)
 }
 
 // SetErrorLog records why snapshots fail, on the host only: clients just see

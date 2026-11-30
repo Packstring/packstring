@@ -79,7 +79,7 @@ func (a *Authority) Handler(agent hostapi.Agent) http.Handler {
 			return
 		}
 		cert := r.TLS.PeerCertificates[0]
-		_, err := a.devices.Authorize(CertificateFingerprint(cert.Raw), cert.SerialNumber.String(), a.now())
+		device, err := a.devices.Authorize(CertificateFingerprint(cert.Raw), cert.SerialNumber.String(), a.now())
 		if err != nil {
 			status := http.StatusUnauthorized
 			if errors.Is(err, ErrRevokedDevice) || errors.Is(err, ErrInvalidScope) {
@@ -88,7 +88,19 @@ func (a *Authority) Handler(agent hostapi.Agent) http.Handler {
 			writeError(w, status, err.Error())
 			return
 		}
-		public.ServeHTTP(w, r)
+		switch r.URL.Path {
+		case hostapi.SessionPath:
+			w.Header().Set("Cache-Control", "no-store")
+			a.serveSession(w, r, device)
+		case hostapi.ActionsPath:
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Body != nil {
+				defer r.Body.Close()
+			}
+			a.serveAction(w, r, device)
+		default:
+			public.ServeHTTP(w, r)
+		}
 	})
 }
 

@@ -63,6 +63,12 @@ func main() {
 		}
 		return
 	}
+	if service.HasArg(os.Args, "--admin-action") {
+		if err := runAdminAction(argsAfter(os.Args, "--admin-action")); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if service.HasArg(os.Args, "--admin-devices") {
 		if err := runAdminDevices(); err != nil {
 			log.Fatal(err)

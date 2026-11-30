@@ -3,6 +3,9 @@
 Status: design proposal for issue #30. This is not an approved security or
 implementation decision yet.
 
+The first implemented cut, model load/unload/swap from the desktop to a
+paired Linux agent, is described in [remote-admin-v1.md](remote-admin-v1.md).
+
 The goal is to let an operator manage a Packstring host from another PC or a
 phone on the private LAN. It is deliberately separate from the OpenAI-
 compatible inference API. Remote administration should be built only after

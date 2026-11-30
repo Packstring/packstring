@@ -1,5 +1,5 @@
 [Unit]
-Description=Packstring read-only host agent
+Description=Packstring host agent
 After=network.target
 
 [Service]

@@ -22,6 +22,10 @@ const (
 	LanesPath  = APIPrefix + "/lanes"
 	ModelsPath = APIPrefix + "/models"
 	LogsPath   = APIPrefix + "/logs"
+	// SessionPath tells a client its own device ID and scope.
+	SessionPath = APIPrefix + "/session"
+	// ActionsPath takes POSTed model actions from control-scope devices.
+	ActionsPath = APIPrefix + "/actions"
 
 	// APIMin and APIMax describe the first contract version implemented here.
 	APIMin = 1

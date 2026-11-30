@@ -1,4 +1,5 @@
-// Package adminapi implements Packstring's authenticated, read-only host API.
+// Package adminapi implements Packstring's authenticated host API: read-only
+// snapshots for every paired device, model actions for control devices.
 package adminapi
 
 import (
@@ -13,12 +14,19 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/packstring/packstring/internal/hostapi"
 )
 
+// A view device reads snapshots; a control device can also call model
+// actions. Pairing always issues view; control is granted on the host.
 const (
-	ScopeView    = "view"
-	ScopeControl = "control"
+	ScopeView    = hostapi.ScopeView
+	ScopeControl = hostapi.ScopeControl
 )
+
+// ValidScope reports whether scope is one the store accepts.
+func ValidScope(scope string) bool { return scope == ScopeView || scope == ScopeControl }
 
 const lastUsedPersistInterval = time.Minute
 
@@ -93,7 +101,7 @@ func (s *DeviceStore) Add(device Device) error {
 	if device.Scope == "" {
 		device.Scope = ScopeView
 	}
-	if device.Scope != ScopeView {
+	if !ValidScope(device.Scope) {
 		return ErrInvalidScope
 	}
 	if device.CreatedAt.IsZero() {
@@ -129,6 +137,34 @@ func (s *DeviceStore) Revoke(id string) error {
 	return ErrUnknownDevice
 }
 
+// SetScope changes a device's scope. A revoked device stays revoked: its
+// scope can change, but it is still refused.
+func (s *DeviceStore) SetScope(id, scope string) (Device, error) {
+	if !ValidScope(scope) {
+		return Device{}, ErrInvalidScope
+	}
+	if s == nil || id == "" {
+		return Device{}, ErrUnknownDevice
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.devices {
+		if s.devices[i].ID != id {
+			continue
+		}
+		if s.devices[i].Scope != scope {
+			previous := s.devices[i].Scope
+			s.devices[i].Scope = scope
+			if err := s.writeLocked(); err != nil {
+				s.devices[i].Scope = previous
+				return Device{}, err
+			}
+		}
+		return s.devices[i], nil
+	}
+	return Device{}, ErrUnknownDevice
+}
+
 // Authorize matches both the certificate fingerprint and serial. It updates
 // last-used only after the complete certificate identity matches.
 func (s *DeviceStore) Authorize(certFingerprint, serial string, now time.Time) (Device, error) {
@@ -145,7 +181,7 @@ func (s *DeviceStore) Authorize(certFingerprint, serial string, now time.Time) (
 		if d.Revoked {
 			return *d, ErrRevokedDevice
 		}
-		if d.Scope != ScopeView {
+		if !ValidScope(d.Scope) {
 			return *d, ErrInvalidScope
 		}
 		if now.IsZero() {

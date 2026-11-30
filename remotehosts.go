@@ -40,18 +40,22 @@ const (
 	RemoteErrPairing     = "pairing"
 )
 
-// RemoteSnapshot is everything the read-only host view shows. A section is
+// RemoteSnapshot is everything the host view shows. A section is
 // nil when its endpoint failed; Errors says why, keyed by section name.
 type RemoteSnapshot struct {
-	HostID    string            `json:"hostId"`
-	FetchedAt time.Time         `json:"fetchedAt"`
-	Info      *hostapi.Info     `json:"info"`
-	Health    *hostapi.Health   `json:"health"`
-	GPUs      *hostapi.GPUs     `json:"gpus"`
-	Lanes     *hostapi.Lanes    `json:"lanes"`
-	Models    *hostapi.Models   `json:"models"`
-	Logs      *hostapi.Logs     `json:"logs"`
-	Errors    map[string]string `json:"errors,omitempty"`
+	HostID    string          `json:"hostId"`
+	FetchedAt time.Time       `json:"fetchedAt"`
+	Info      *hostapi.Info   `json:"info"`
+	Health    *hostapi.Health `json:"health"`
+	GPUs      *hostapi.GPUs   `json:"gpus"`
+	Lanes     *hostapi.Lanes  `json:"lanes"`
+	Models    *hostapi.Models `json:"models"`
+	Logs      *hostapi.Logs   `json:"logs"`
+	// Session is this PC's own pairing on the host: its scope says whether
+	// the view offers load, unload and swap. Nil for an agent that predates
+	// actions (view only).
+	Session *hostapi.Session  `json:"session"`
+	Errors  map[string]string `json:"errors,omitempty"`
 	// Error is set when nothing could be read; ErrorKind classifies it.
 	Error     string `json:"error,omitempty"`
 	ErrorKind string `json:"errorKind,omitempty"`
@@ -84,7 +88,8 @@ type remoteSession struct {
 	retired bool
 }
 
-// RemoteHostsService gives the GUI a read-only view of paired hosts. Each
+// RemoteHostsService gives the GUI a view of paired hosts, and model actions
+// on hosts that granted this PC control. Each
 // host's admin API listens only on the host's loopback, so the service opens
 // an SSH local forward (ssh -N -L) on a free local port the first time the
 // view asks for that host, reuses it while the view keeps polling, and
@@ -179,26 +184,24 @@ func readSavedHost(dir, id string) SavedHost {
 // Snapshot reads every endpoint of a saved host, opening its SSH tunnel if
 // needed. Problems are reported in the snapshot, not as an error, so the view
 // keeps showing what it can; only an unknown host ID is an error.
-func (s *RemoteHostsService) Snapshot(hostID string) (RemoteSnapshot, error) {
+// savedHostDir finds a pairing directory and reads it.
+func (s *RemoteHostsService) savedHostDir(hostID string) (string, SavedHost, error) {
 	if !validSavedHostID(hostID) {
-		return RemoteSnapshot{}, errors.New("invalid host ID")
+		return "", SavedHost{}, errors.New("invalid host ID")
 	}
 	base, err := s.baseDir()
 	if err != nil {
-		return RemoteSnapshot{}, err
+		return "", SavedHost{}, err
 	}
 	dir := filepath.Join(base, "hosts", hostID)
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return RemoteSnapshot{}, fmt.Errorf("saved host %s was not found", hostID)
+		return "", SavedHost{}, fmt.Errorf("saved host %s was not found", hostID)
 	}
-	host := readSavedHost(dir, hostID)
-	snap := RemoteSnapshot{HostID: hostID}
-	if host.Problem != "" {
-		snap.Error, snap.ErrorKind = host.Problem, RemoteErrPairing
-		snap.FetchedAt = s.now()
-		return snap, nil
-	}
+	return dir, readSavedHost(dir, hostID), nil
+}
 
+// lockSession returns the host's live session, locked, and marks it used.
+func (s *RemoteHostsService) lockSession(hostID string) *remoteSession {
 	var session *remoteSession
 	for {
 		session = s.session(hostID)
@@ -208,9 +211,25 @@ func (s *RemoteHostsService) Snapshot(hostID string) (RemoteSnapshot, error) {
 		}
 		session.mu.Unlock()
 	}
-	defer session.mu.Unlock()
 	session.lastUsed = s.now()
 	s.startReaper()
+	return session
+}
+
+func (s *RemoteHostsService) Snapshot(hostID string) (RemoteSnapshot, error) {
+	dir, host, err := s.savedHostDir(hostID)
+	if err != nil {
+		return RemoteSnapshot{}, err
+	}
+	snap := RemoteSnapshot{HostID: hostID}
+	if host.Problem != "" {
+		snap.Error, snap.ErrorKind = host.Problem, RemoteErrPairing
+		snap.FetchedAt = s.now()
+		return snap, nil
+	}
+
+	session := s.lockSession(hostID)
+	defer session.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
@@ -237,10 +256,51 @@ func (s *RemoteHostsService) Snapshot(hostID string) (RemoteSnapshot, error) {
 			break
 		}
 		snap.fill(result, errs)
+		if own, err := session.conn.session(ctx, session.tunnel.LocalAddress()); err != nil {
+			if snap.Errors == nil {
+				snap.Errors = map[string]string{}
+			}
+			snap.Errors["session"] = err.Error()
+		} else {
+			snap.Session = own
+		}
 		break
 	}
 	snap.FetchedAt = s.now()
 	return snap, nil
+}
+
+// Act asks a paired host to load, unload or swap a model: action is
+// "load", "unload" or "swap"; from is the model a swap unloads first. The
+// host checks this PC's scope and the model IDs itself. A load returns once
+// llama-swap has started it ("accepted"); the next Snapshot shows progress.
+func (s *RemoteHostsService) Act(hostID, action, model, from string) (hostapi.ActionResult, error) {
+	request := hostapi.ActionRequest{RequestID: newAdminRequestID(), Action: action, Model: model, From: from}
+	if err := request.Validate(); err != nil {
+		return hostapi.ActionResult{}, err
+	}
+	dir, host, err := s.savedHostDir(hostID)
+	if err != nil {
+		return hostapi.ActionResult{}, err
+	}
+	if host.Problem != "" {
+		return hostapi.ActionResult{}, errors.New(host.Problem)
+	}
+	session := s.lockSession(hostID)
+	defer session.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	if err := s.ensureOpen(ctx, session, dir, host); err != nil {
+		return hostapi.ActionResult{}, err
+	}
+	// No retry: if the tunnel dropped mid-request the action may have run.
+	// Load and unload are idempotent, so the user can repeat it once the
+	// next snapshot shows the real state.
+	result, err := session.conn.act(ctx, session.tunnel.LocalAddress(), request)
+	if err != nil && !isAdminHTTPStatus(err) {
+		return result, classifyAdminError(err, host)
+	}
+	return result, err
 }
 
 // Close stops the host's tunnel, if any. The view calls it when it is hidden.

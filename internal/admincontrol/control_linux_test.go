@@ -57,8 +57,19 @@ func TestControlSocketRoundTripAndPeerRejection(t *testing.T) {
 		t.Fatalf("contract = %+v, %v", contract, err)
 	}
 	devices, err := client.Call(context.Background(), Request{Version: ProtocolVersion, ID: "two", Action: "admin-devices"})
-	if err != nil || len(devices.AdminDevices) != 1 {
+	if err != nil || len(devices.AdminDevices) != 1 || devices.AdminDevices[0].Scope != adminapi.ScopeView {
 		t.Fatalf("devices = %+v, %v", devices, err)
+	}
+	id := response.AdminDevice.ID
+	granted, err := client.Call(context.Background(), Request{Version: ProtocolVersion, ID: "g", Action: "admin-scope", AdminDeviceID: id, AdminScope: adminapi.ScopeControl})
+	if err != nil || granted.AdminDevice == nil || granted.AdminDevice.Scope != adminapi.ScopeControl {
+		t.Fatalf("grant = %+v, %v", granted, err)
+	}
+	if _, err := client.Call(context.Background(), Request{Version: ProtocolVersion, ID: "g2", Action: "admin-scope", AdminDeviceID: id, AdminScope: "root"}); err == nil {
+		t.Fatal("an unknown scope was granted")
+	}
+	if _, err := client.Call(context.Background(), Request{Version: ProtocolVersion, ID: "g3", Action: "admin-scope", AdminDeviceID: "nope", AdminScope: adminapi.ScopeControl}); err == nil {
+		t.Fatal("an unknown device was granted")
 	}
 
 	server.check = func(*net.UnixConn) error { return os.ErrPermission }

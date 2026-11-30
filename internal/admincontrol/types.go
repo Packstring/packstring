@@ -17,6 +17,8 @@ type Request struct {
 	AdminCSR       []byte `json:"adminCsr,omitempty"`
 	AdminPublicKey []byte `json:"adminPublicKey,omitempty"`
 	AdminDeviceID  string `json:"adminDeviceId,omitempty"`
+	// AdminScope is the scope "admin-scope" gives AdminDeviceID.
+	AdminScope string `json:"adminScope,omitempty"`
 }
 
 type Response struct {
