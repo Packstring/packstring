@@ -11,7 +11,7 @@ import (
 )
 
 type Config struct {
-	LlamaSwapURL, LlamaSwapConfig, AdminListen, StateDir, ControlSocket, AgentVersion string
+	LlamaSwapURL, LlamaSwapConfig, AdminListen, StateDir, ControlSocket, AgentVersion, InferenceURL string
 }
 
 const DefaultControlSocket = ""

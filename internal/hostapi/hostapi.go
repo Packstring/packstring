@@ -157,6 +157,9 @@ type Model struct {
 	Status           ModelStatus `json:"status"`
 	Ready            bool        `json:"ready"`
 	InferenceBaseURL string      `json:"inferenceBaseUrl"`
+	// InferenceURLNote says why InferenceBaseURL is empty (not configured,
+	// refused, or the address isn't on this host), so the GUI can show it.
+	InferenceURLNote string `json:"inferenceUrlNote,omitempty"`
 }
 
 type Logs struct {

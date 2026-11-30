@@ -37,6 +37,9 @@ type Options struct {
 	Capabilities     []string
 	ConfigPath       string
 	InferenceBaseURL string
+	// Inference, when set, overrides InferenceBaseURL on every Models call
+	// and returns the URL or, when it is empty, a note saying why.
+	Inference func() (url, note string)
 
 	Supervisor StatusSource
 	GPU        gpu.Provider
@@ -132,6 +135,7 @@ type Agent struct {
 	capabilities []string
 	configPath   string
 	inferenceURL string
+	inference    func() (string, string)
 	supervisor   StatusSource
 	gpu          gpu.Provider
 	logs         *logstore.Store
@@ -192,7 +196,7 @@ func New(opts Options) (*Agent, error) {
 	return &Agent{
 		hostID: id, displayName: opts.DisplayName, os: opts.OS, agentVersion: opts.AgentVersion,
 		apiMin: opts.APIMin, apiMax: opts.APIMax, capabilities: append([]string(nil), opts.Capabilities...),
-		configPath: opts.ConfigPath, inferenceURL: opts.InferenceBaseURL, supervisor: opts.Supervisor,
+		configPath: opts.ConfigPath, inferenceURL: opts.InferenceBaseURL, inference: opts.Inference, supervisor: opts.Supervisor,
 		gpu: opts.GPU, logs: opts.Logs, logEntries: opts.LogEntries, lanes: opts.Lanes, running: opts.Running,
 		loadErrors: opts.LoadErrors, gateway: opts.Gateway, now: opts.Now, logLimit: opts.LogLimit,
 	}, nil
@@ -347,6 +351,10 @@ func (a *Agent) Models() (hostapi.Models, error) {
 	if err != nil {
 		return out, err
 	}
+	inferenceURL, inferenceNote := a.inferenceURL, ""
+	if a.inference != nil {
+		inferenceURL, inferenceNote = a.inference()
+	}
 	running, loadErrors := a.runningState(), map[string]string{}
 	if a.loadErrors != nil {
 		loadErrors = a.loadErrors()
@@ -369,7 +377,7 @@ func (a *Agent) Models() (hostapi.Models, error) {
 			}
 		}
 		out.Models = append(out.Models, hostapi.Model{ID: model.ID, Name: model.Name, Aliases: append([]string(nil), model.Aliases...),
-			Status: status, Ready: status == hostapi.ModelReady, InferenceBaseURL: a.inferenceURL})
+			Status: status, Ready: status == hostapi.ModelReady, InferenceBaseURL: inferenceURL, InferenceURLNote: inferenceNote})
 	}
 	return out, nil
 }

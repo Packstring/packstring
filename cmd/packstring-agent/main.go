@@ -32,6 +32,7 @@ type fileConfig struct {
 	AdminListen     string `yaml:"adminListen"`
 	StateDir        string `yaml:"stateDir"`
 	ControlSocket   string `yaml:"controlSocket"`
+	InferenceURL    string `yaml:"inferenceURL"`
 }
 
 func main() {
@@ -185,6 +186,7 @@ func parseConfigFlags(name string, args []string, includeSocket bool) (agentrunt
 	llamaConfig := fs.String("llama-swap-config", "", "llama-swap config path")
 	adminListen := fs.String("admin-listen", "", "admin HTTPS listen address")
 	stateDir := fs.String("state-dir", "", "agent state directory")
+	inferenceURL := fs.String("inference-url", "", "OpenAI-compatible base URL to advertise (private IPv4 only)")
 	socket := ""
 	if includeSocket {
 		fs.StringVar(&socket, "control-socket", "", "control socket")
@@ -195,7 +197,7 @@ func parseConfigFlags(name string, args []string, includeSocket bool) (agentrunt
 	if fs.NArg() != 0 {
 		return agentruntime.Config{}, fmt.Errorf("%s has unexpected arguments: %s", name, strings.Join(fs.Args(), " "))
 	}
-	cfg := agentruntime.Config{LlamaSwapURL: *llamaURL, LlamaSwapConfig: *llamaConfig, AdminListen: *adminListen, StateDir: *stateDir, ControlSocket: socket}
+	cfg := agentruntime.Config{LlamaSwapURL: *llamaURL, LlamaSwapConfig: *llamaConfig, AdminListen: *adminListen, StateDir: *stateDir, ControlSocket: socket, InferenceURL: *inferenceURL}
 	if *configPath == "" {
 		return cfg, errors.New("config path is empty")
 	}
@@ -219,6 +221,9 @@ func parseConfigFlags(name string, args []string, includeSocket bool) (agentrunt
 		}
 		if cfg.ControlSocket == "" {
 			cfg.ControlSocket = file.ControlSocket
+		}
+		if cfg.InferenceURL == "" {
+			cfg.InferenceURL = file.InferenceURL
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return cfg, err
