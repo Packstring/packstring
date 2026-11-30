@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/packstring/packstring/internal/adminapi"
@@ -228,27 +229,43 @@ func newAdminConn(dir string) (*adminConn, error) {
 func (c *adminConn) Close() { c.transport.CloseIdleConnections() }
 
 // fetchAll reads every endpoint even if one fails, so a single broken
-// snapshot doesn't hide the state of the others. If the first request can't
-// connect at all, the rest are skipped with the same error.
+// snapshot doesn't hide the state of the others. Info goes first: if it
+// can't connect at all (tunnel down, TLS or pin failure), the rest would
+// fail the same way, so they get its error. Otherwise the rest are read in
+// parallel, so one slow endpoint doesn't add to the others' time.
 func (c *adminConn) fetchAll(ctx context.Context, address string) (map[string]json.RawMessage, map[string]error) {
 	result := map[string]json.RawMessage{}
 	errs := map[string]error{}
-	for _, path := range adminEndpoints {
-		body, err := adminGet(ctx, c.client, "https://"+address+path)
-		if err != nil {
-			errs[path] = err
-			if !isAdminHTTPStatus(err) && len(result) == 0 {
-				for _, rest := range adminEndpoints {
-					if _, done := errs[rest]; !done {
-						errs[rest] = err
-					}
-				}
-				break
+	first := adminEndpoints[0]
+	body, err := adminGet(ctx, c.client, "https://"+address+first)
+	if err != nil {
+		errs[first] = err
+		if !isAdminHTTPStatus(err) {
+			for _, path := range adminEndpoints[1:] {
+				errs[path] = err
 			}
-			continue
+			return result, errs
 		}
-		result[path] = body
+	} else {
+		result[first] = body
 	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, path := range adminEndpoints[1:] {
+		wg.Add(1)
+		go func(path string) {
+			defer wg.Done()
+			body, err := adminGet(ctx, c.client, "https://"+address+path)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs[path] = err
+				return
+			}
+			result[path] = body
+		}(path)
+	}
+	wg.Wait()
 	return result, errs
 }
 

@@ -39,9 +39,13 @@
   const remote = $derived(remoteHost !== null);
   async function refreshHosts() {
     try {
-      hosts = (await RemoteHostsService.List()) ?? [];
+      const next = (await RemoteHostsService.List()) ?? [];
+      // Replace the list only when it changed: swapping the options of an
+      // open <select> (this runs on focus) can close or reset it.
+      const same = next.length === hosts.length && next.every((h, i) => h.id === hosts[i].id && h.label === hosts[i].label && h.sshHost === hosts[i].sshHost && h.problem === hosts[i].problem);
+      if (!same) hosts = next;
     } catch {
-      hosts = [];
+      /* keep the last list */
     }
   }
   // "+ Add model" on a lane opens Models with that GPU chosen.

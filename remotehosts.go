@@ -434,20 +434,30 @@ func (s *RemoteHostsService) startReaper() {
 }
 
 func (s *RemoteHostsService) reapIdle() {
+	// Idle sessions are retired and taken out of the map while both locks
+	// are held, so a Snapshot can't pick one up between the check and the
+	// close; one already waiting on it sees retired and starts a fresh one.
+	// The tunnels are closed after s.mu is released, so waiting for ssh to
+	// exit doesn't hold up other hosts.
 	s.mu.Lock()
-	var idle []string
+	var idle []*remoteSession
 	for id, session := range s.sessions {
 		// TryLock: a session that is busy fetching is in use, not idle.
-		if session.mu.TryLock() {
-			if s.now().Sub(session.lastUsed) > s.idleTimeout {
-				idle = append(idle, id)
-			}
-			session.mu.Unlock()
+		if !session.mu.TryLock() {
+			continue
 		}
+		if s.now().Sub(session.lastUsed) > s.idleTimeout {
+			session.retired = true
+			delete(s.sessions, id)
+			idle = append(idle, session) // still locked
+			continue
+		}
+		session.mu.Unlock()
 	}
 	s.mu.Unlock()
-	for _, id := range idle {
-		s.Close(id)
+	for _, session := range idle {
+		session.closeLocked()
+		session.mu.Unlock()
 	}
 }
 
