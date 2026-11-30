@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/packstring/packstring/internal/adminapi"
@@ -139,33 +140,76 @@ func runAdminStatus(args ...[]string) error {
 }
 
 func runAdminStatusAt(dir, address string) error {
+	conn, err := newAdminConn(dir)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	result, errs := conn.fetchAll(ctx, address)
+	encoder := json.NewEncoder(os.Stdout)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(result); err != nil {
+		return err
+	}
+	if len(errs) > 0 {
+		var failures []string
+		for _, path := range adminEndpoints {
+			if e, ok := errs[path]; ok {
+				failures = append(failures, path+": "+e.Error())
+			}
+		}
+		return errors.New("admin endpoints failed: " + strings.Join(failures, "; "))
+	}
+	return nil
+}
+
+// adminEndpoints are the read-only snapshots a paired host serves, in the
+// order the CLI and the GUI read them.
+var adminEndpoints = []string{hostapi.InfoPath, hostapi.HealthPath, hostapi.GPUsPath, hostapi.LanesPath, hostapi.ModelsPath, hostapi.LogsPath}
+
+// errAdminFingerprint marks a TLS failure caused by the pinned fingerprint
+// not matching, so callers can say "this isn't the host you paired with"
+// instead of showing a raw handshake error.
+var errAdminFingerprint = errors.New("admin host certificate fingerprint mismatch")
+
+// adminConn is an mTLS client for one saved pairing: the desktop's client
+// key and certificate, the host's CA, and the pinned server fingerprint.
+// The CLI (--admin-status) and the GUI's RemoteHostsService both use it.
+type adminConn struct {
+	client    *http.Client
+	transport *http.Transport
+}
+
+func newAdminConn(dir string) (*adminConn, error) {
 	keyText, err := (secret.File{Path: filepath.Join(dir, adminClientKeyFile), Purpose: "Packstring admin client key v1"}).Load()
 	if err != nil {
-		return fmt.Errorf("load admin client key: %w", err)
+		return nil, fmt.Errorf("load admin client key: %w", err)
 	}
 	certPEM, err := os.ReadFile(filepath.Join(dir, adminClientCertFile))
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("load admin client certificate: %w", err)
 	}
 	caPEM, err := os.ReadFile(filepath.Join(dir, adminClientCAFile))
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("load admin host CA: %w", err)
 	}
 	pinned, err := os.ReadFile(filepath.Join(dir, adminClientPinFile))
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("load admin host fingerprint: %w", err)
 	}
 	pinnedFingerprint := strings.TrimSpace(string(pinned))
 	if pinnedFingerprint == "" {
-		return errors.New("admin host fingerprint is empty")
+		return nil, errors.New("admin host fingerprint is empty")
 	}
 	keyPair, err := tls.X509KeyPair(certPEM, []byte(keyText))
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("admin client key pair: %w", err)
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caPEM) {
-		return errors.New("admin host CA is invalid")
+		return nil, errors.New("admin host CA is invalid")
 	}
 	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool,
 		Certificates: []tls.Certificate{keyPair}, ServerName: "127.0.0.1",
@@ -173,32 +217,56 @@ func runAdminStatusAt(dir, address string) error {
 			if len(state.PeerCertificates) == 0 {
 				return errors.New("admin server sent no certificate")
 			}
-			return adminapi.VerifyServerFingerprint(state.PeerCertificates[0], pinnedFingerprint)
+			if err := adminapi.VerifyServerFingerprint(state.PeerCertificates[0], pinnedFingerprint); err != nil {
+				return fmt.Errorf("%w: %v", errAdminFingerprint, err)
+			}
+			return nil
 		},
-	}}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
-	// Read every endpoint even if one fails, so a single broken snapshot
-	// doesn't hide the state of the others.
+	}, TLSHandshakeTimeout: 10 * time.Second}
+	return &adminConn{client: &http.Client{Transport: transport, Timeout: 10 * time.Second}, transport: transport}, nil
+}
+
+func (c *adminConn) Close() { c.transport.CloseIdleConnections() }
+
+// fetchAll reads every endpoint even if one fails, so a single broken
+// snapshot doesn't hide the state of the others. Info goes first: if it
+// can't connect at all (tunnel down, TLS or pin failure), the rest would
+// fail the same way, so they get its error. Otherwise the rest are read in
+// parallel, so one slow endpoint doesn't add to the others' time.
+func (c *adminConn) fetchAll(ctx context.Context, address string) (map[string]json.RawMessage, map[string]error) {
 	result := map[string]json.RawMessage{}
-	var failures []string
-	for _, path := range []string{hostapi.InfoPath, hostapi.HealthPath, hostapi.GPUsPath, hostapi.LanesPath, hostapi.ModelsPath, hostapi.LogsPath} {
-		body, err := adminGet(client, "https://"+address+path)
-		if err != nil {
-			failures = append(failures, path+": "+err.Error())
-			continue
+	errs := map[string]error{}
+	first := adminEndpoints[0]
+	body, err := adminGet(ctx, c.client, "https://"+address+first)
+	if err != nil {
+		errs[first] = err
+		if !isAdminHTTPStatus(err) {
+			for _, path := range adminEndpoints[1:] {
+				errs[path] = err
+			}
+			return result, errs
 		}
-		result[path] = body
+	} else {
+		result[first] = body
 	}
-	encoder := json.NewEncoder(os.Stdout)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(result); err != nil {
-		return err
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, path := range adminEndpoints[1:] {
+		wg.Add(1)
+		go func(path string) {
+			defer wg.Done()
+			body, err := adminGet(ctx, c.client, "https://"+address+path)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs[path] = err
+				return
+			}
+			result[path] = body
+		}(path)
 	}
-	if len(failures) > 0 {
-		return errors.New("admin endpoints failed: " + strings.Join(failures, "; "))
-	}
-	return nil
+	wg.Wait()
+	return result, errs
 }
 
 func findSavedHost(baseDir, name string) (string, error) {
@@ -242,8 +310,23 @@ func loopbackHTTPSAddress(raw string) (string, error) {
 	return u.Host, nil
 }
 
-func adminGet(client *http.Client, url string) (json.RawMessage, error) {
-	resp, err := client.Get(url)
+// adminStatusError is a non-200 answer from the agent: the connection and
+// TLS worked, only that one snapshot failed.
+type adminStatusError struct{ msg string }
+
+func (e adminStatusError) Error() string { return e.msg }
+
+func isAdminHTTPStatus(err error) bool {
+	var s adminStatusError
+	return errors.As(err, &s)
+}
+
+func adminGet(ctx context.Context, client *http.Client, url string) (json.RawMessage, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -255,13 +338,13 @@ func adminGet(client *http.Client, url string) (json.RawMessage, error) {
 			Error string `json:"error"`
 		}
 		if json.NewDecoder(resp.Body).Decode(&apiErr) == nil && apiErr.Error != "" {
-			return nil, fmt.Errorf("%s: %s", resp.Status, apiErr.Error)
+			return nil, adminStatusError{fmt.Sprintf("%s: %s", resp.Status, apiErr.Error)}
 		}
-		return nil, errors.New(resp.Status)
+		return nil, adminStatusError{resp.Status}
 	}
 	var body json.RawMessage
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return nil, fmt.Errorf("%s: %w", resp.Status, err)
+		return nil, adminStatusError{fmt.Sprintf("%s: %v", resp.Status, err)}
 	}
 	return body, nil
 }

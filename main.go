@@ -144,6 +144,7 @@ func main() {
 			application.NewService(NewExploreService(modelsSvc, settings)),
 			application.NewService(uiSvc),
 			application.NewService(logSvc),
+			application.NewService(NewRemoteHostsService()),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
