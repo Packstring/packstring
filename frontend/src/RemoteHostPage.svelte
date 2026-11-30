@@ -227,7 +227,7 @@
             <tr>
               <td title={m.id}>{m.name || m.id}{#if m.aliases?.length}<span class="muted small"> · {m.aliases.join(', ')}</span>{/if}</td>
               <td><span class="state {m.status}">{m.status}</span></td>
-              <td class="muted small">{#if m.inferenceBaseUrl}<code>{m.inferenceBaseUrl}</code>{:else}–{/if}</td>
+              <td class="muted small">{#if m.inferenceBaseUrl}<code>{m.inferenceBaseUrl}</code>{:else}<span title={m.inferenceUrlNote || 'This agent does not advertise an inference URL.'}>–</span>{/if}</td>
             </tr>
           {/each}
         </tbody>

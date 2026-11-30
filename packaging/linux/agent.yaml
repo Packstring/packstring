@@ -4,3 +4,13 @@ llamaSwapConfig: ""
 adminListen: 127.0.0.1:8091
 stateDir: /var/lib/packstring-agent
 controlSocket: /run/packstring-agent/control.sock
+# The OpenAI-compatible base URL other machines on your LAN should use for
+# this host's models; Packstring shows it in its combined model catalog.
+# Leave it empty to advertise nothing (the catalog then says it isn't set).
+# It must be a literal private IPv4 address of this host (10.x, 172.16-31.x,
+# 192.168.x) - names, loopback and public addresses are refused - and
+# llama-swap must listen on that address, for example
+# "-listen 192.168.1.20:8080" (then point llamaSwapURL at it too). Allow the
+# port from your LAN subnet only if a firewall is on. Anyone on that LAN who
+# can reach the port can use the models.
+inferenceURL: ""

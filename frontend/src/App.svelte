@@ -11,15 +11,16 @@
   import PerformancePage from './PerformancePage.svelte';
   import HistoryPage from './HistoryPage.svelte';
   import RemoteHostPage from './RemoteHostPage.svelte';
+  import CatalogPage from './CatalogPage.svelte';
   import { ConfigService, GPUService, InstallerService, RemoteHostsService, UIService } from '../bindings/github.com/packstring/packstring';
   import type { ConfigRejection, InstallInfo, InstallOptions, SavedHost } from '../bindings/github.com/packstring/packstring/models';
   import { ConfigRejected } from '../bindings/events';
   import { guardSave } from './saveGuardState.svelte';
 
-  // "#config" / "#overview" / "#models" / "#explore" / "#logs" / "#performance" / "#history" opens that tab directly; GPU lanes is home.
-  type Tab = 'lanes' | 'models' | 'explore' | 'overview' | 'config' | 'logs' | 'performance' | 'history';
+  // "#config" / "#overview" / "#models" / "#catalog" / "#explore" / "#logs" / "#performance" / "#history" opens that tab directly; GPU lanes is home.
+  type Tab = 'lanes' | 'models' | 'catalog' | 'explore' | 'overview' | 'config' | 'logs' | 'performance' | 'history';
   const hashTab = location.hash.slice(1);
-  const startTab: Tab = (['config', 'overview', 'models', 'explore', 'logs', 'performance', 'history'] as const).find((t) => t === hashTab) ?? 'lanes';
+  const startTab: Tab = (['config', 'overview', 'models', 'catalog', 'explore', 'logs', 'performance', 'history'] as const).find((t) => t === hashTab) ?? 'lanes';
   let exploreMounted = $state(startTab === 'explore');
   let tab = $state<Tab>(startTab);
   let configMounted = $state(startTab === 'config');
@@ -186,7 +187,7 @@
   const gib = (mib: number) => (mib / 1024).toFixed(1);
 </script>
 
-<main class:wide={remote || tab === 'config' || tab === 'models' || tab === 'explore' || tab === 'logs' || tab === 'history'}>
+<main class:wide={remote || tab === 'config' || tab === 'models' || tab === 'catalog' || tab === 'explore' || tab === 'logs' || tab === 'history'}>
   <header class:with-hosts={hosts.length > 0}>
     <h1>Packstring</h1>
     {#if hosts.length}
@@ -205,6 +206,7 @@
       <button class:active={tab === 'performance'} onclick={() => (tab = 'performance')}>Performance</button>
       <button class:active={tab === 'history'} onclick={() => (tab = 'history')}>History</button>
       <button class:active={tab === 'models'} onclick={() => openModels(null)}>Models</button>
+      <button class:active={tab === 'catalog'} onclick={() => (tab = 'catalog')} title="Models on this PC and every paired host, with their LAN URLs">Catalog</button>
       <button class:active={tab === 'explore'} onclick={() => { tab = 'explore'; exploreMounted = true; }}>Explore</button>
       <button class:active={tab === 'overview'} onclick={() => (tab = 'overview')}>llama-swap</button>
       <button class:active={tab === 'config'} onclick={openConfig}>Config</button>
@@ -262,6 +264,9 @@
   {/if}
   {#if tab === 'logs' && !remote}
     {#key logsKey}<div class="tab"><LogsPage initialModel={logsModel} /></div>{/key}
+  {/if}
+  {#if tab === 'catalog' && !remote}
+    <div class="tab"><CatalogPage /></div>
   {/if}
   {#if tab === 'models' && !remote}
     {#key modelsKey}

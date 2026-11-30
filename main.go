@@ -123,6 +123,8 @@ func main() {
 	logSvc.models = modelsSvc
 	uiSvc := &UIService{st: settings}
 	installSvc := NewInstallerService(settings)
+	remoteSvc := NewRemoteHostsService()
+	catalogSvc := NewCatalogService(lanesSvc, lanSvc, settings, remoteSvc)
 
 	app := application.New(application.Options{
 		Name:        appName,
@@ -144,7 +146,8 @@ func main() {
 			application.NewService(NewExploreService(modelsSvc, settings)),
 			application.NewService(uiSvc),
 			application.NewService(logSvc),
-			application.NewService(NewRemoteHostsService()),
+			application.NewService(remoteSvc),
+			application.NewService(catalogSvc),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
