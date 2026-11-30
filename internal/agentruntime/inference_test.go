@@ -36,6 +36,9 @@ func TestHostHolds(t *testing.T) {
 	if err := hostHolds(netip.MustParseAddr("127.0.0.1")); err != nil {
 		t.Fatalf("127.0.0.1: %v", err)
 	}
+	if err := hostHolds(netip.MustParseAddr("::ffff:127.0.0.1")); err != nil {
+		t.Fatalf("mapped loopback: %v", err)
+	}
 	if err := hostHolds(netip.MustParseAddr("203.0.113.254")); err == nil {
 		t.Fatal("203.0.113.254 reported as held")
 	}
