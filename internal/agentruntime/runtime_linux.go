@@ -130,7 +130,7 @@ func New(cfg Config) (*Runtime, error) {
 	}
 	control.SetHost(info.HostID, func() (json.RawMessage, error) { return json.Marshal(Contract(agent)) })
 	logEvent(logs, logstore.Info, "packstring-agent "+cfg.AgentVersion+" started; admin API on "+cfg.AdminListen)
-	if url, note := InferenceStatus(cfg.InferenceURL, localIPv4s); url != "" {
+	if url, note := InferenceStatus(cfg.InferenceURL, hostHolds); url != "" {
 		logEvent(logs, logstore.Info, "advertising inference URL "+url)
 	} else if cfg.InferenceURL != "" {
 		logEvent(logs, logstore.Error, note)
@@ -165,7 +165,7 @@ func NewAgent(cfg Config) (*hostagent.Agent, *logstore.Store, error) {
 		HostIDPath: filepath.Join(cfg.StateDir, "host-id"), DisplayName: "", OS: "linux", AgentVersion: cfg.AgentVersion,
 		ConfigPath: cfg.LlamaSwapConfig, Supervisor: status, GPU: gpu.Default(), Logs: logs,
 		Running:      func() map[string]string { return hostagent.ProbeRunning(cfg.LlamaSwapURL) },
-		Inference:    func() (string, string) { return InferenceStatus(cfg.InferenceURL, localIPv4s) },
+		Inference:    func() (string, string) { return InferenceStatus(cfg.InferenceURL, hostHolds) },
 		Capabilities: []string{"info", "health", "gpus", "lanes", "models", "logs"},
 		// The Linux agent has no inference gateway of its own yet.
 		Gateway: func() (hostapi.HealthState, string) { return hostapi.StateStopped, "" },
