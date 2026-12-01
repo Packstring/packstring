@@ -216,11 +216,15 @@ type remoteCache struct {
 
 // remoteLabel names a paired host: its own name, freshest first.
 func remoteLabel(saved SavedHost, snap *RemoteSnapshot, cache *remoteCache) string {
-	switch {
-	case snap != nil && snap.Info != nil && cleanHostName(snap.Info.DisplayName) != "":
-		return cleanHostName(snap.Info.DisplayName)
-	case cache != nil && cleanHostName(cache.DisplayName) != "":
-		return cleanHostName(cache.DisplayName)
+	if snap != nil && snap.Info != nil {
+		if name := cleanHostName(snap.Info.DisplayName); name != "" {
+			return name
+		}
+	}
+	if cache != nil {
+		if name := cleanHostName(cache.DisplayName); name != "" {
+			return name
+		}
 	}
 	return saved.Label
 }

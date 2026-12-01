@@ -90,7 +90,7 @@ func TestRemoteCatalogLabel(t *testing.T) {
 	// The live name wins, then the cached one, then the saved label.
 	saved := SavedHost{ID: "h1", Label: "gpu-host-ssh", SSHHost: "gpu-host-ssh"}
 	snap := remoteSnap("http://192.168.50.40:8080/v1")
-	snap.Info = &hostapi.Info{DisplayName: "GPU-Host\x1b"}
+	snap.Info = &hostapi.Info{DisplayName: "GPU-Host" + string([]byte{0x1b})}
 	part, cache := remoteCatalog(saved, snap, nil, catalogNow)
 	if part.Host.Label != "GPU-Host" || part.Models[0].HostLabel != "GPU-Host" {
 		t.Fatalf("label = %q", part.Host.Label)

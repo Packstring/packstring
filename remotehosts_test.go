@@ -185,10 +185,10 @@ func TestListSavedHosts(t *testing.T) {
 
 func TestCleanHostName(t *testing.T) {
 	for in, want := range map[string]string{
-		"  gpu-host \n":       "gpu-host",
-		"evil\x1b[2Jname":       "evil[2Jname",
-		strings.Repeat("é", 70): strings.Repeat("é", 64),
-		"\t\r\n":                "",
+		"  gpu-host \n":                         "gpu-host",
+		"evil" + string([]byte{0x1b}) + "[2Jname": "evil[2Jname",
+		strings.Repeat("é", 70):                   strings.Repeat("é", 64),
+		"\t\r\n":                                  "",
 	} {
 		if got := cleanHostName(in); got != want {
 			t.Errorf("cleanHostName(%q) = %q, want %q", in, got, want)
