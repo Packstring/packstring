@@ -65,6 +65,15 @@ go test .                        # app package (needs the build's frontend/dist)
 
 CI runs the same steps; see `.github/workflows/ci.yml`.
 
+### Working on the UI without the backend
+
+`npm run demo` (in `frontend`, after generating the bindings) serves the UI at
+`http://localhost:9246` in any browser and answers every backend call from
+made-up data in `frontend/src/demo/`. Open `#performance`, `#models` and so on
+and reload to switch page. It needs no GPUs and shows no details from your own
+machine, so use it for screenshots. Shared styles, tokens and component
+conventions are in [docs/design/ui.md](docs/design/ui.md).
+
 To just build the app once, `.\scripts\build.ps1` checks your tool versions,
 installs the pinned Wails and Task CLIs, and runs the steps above up to
 `wails3 build` (add `-Agent` to build the Linux agent too).

@@ -2,8 +2,9 @@
 
 - [multi-host.md](multi-host.md): managing several inference hosts from one Packstring (#25).
 - [remote-admin.md](remote-admin.md): administering a host from another PC or a phone (#30).
+- [ui.md](ui.md): the desktop UI's design tokens, shared components and navigation.
 
-Both are approved for implementation, with the decisions and the shared mechanism below.
+The first two are approved for implementation, with the decisions and the shared mechanism below.
 
 ## Where the two disagree
 

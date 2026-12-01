@@ -1,0 +1,64 @@
+// Demo mode (`npm run demo`): answers every Wails call from fixtures so the
+// UI runs in a plain browser with no Go backend. main.ts loads this only when
+// vite runs with `--mode demo`, so production builds never include it.
+import { setTransport, objectNames } from '@wailsio/runtime';
+import methods from 'virtual:demo-methods';
+import * as F from './fixtures';
+
+const fixtures: Record<string, (...args: any[]) => unknown> = {
+  'GPUService.List': () => F.gpus,
+  'GPUService.Sample': F.samples,
+  'LanesService.Get': F.lanes,
+  'LanesService.Busy': () => [{ id: 'qwen3-30b-a3b', name: 'Qwen3 30B A3B', requests: 1, unknown: false }],
+  'LanesService.RunningIDs': () => ['qwen3-30b-a3b', 'gemma-3-12b'],
+  'PerfService.Get': F.perf,
+  'CatalogService.Get': F.catalog,
+  'SupervisorService.Info': F.supervisor,
+  'SupervisorService.Logs': () => F.logs().entries?.filter((e) => e.source !== 'model').map((e) => e.text) ?? [],
+  'ModelsService.Library': F.library,
+  'ModelsService.Backends': F.backends,
+  'ModelsService.Downloads': () => [],
+  'HistoryService.Get': F.history,
+  'HistoryService.Models': () => F.history().models,
+  'HistoryService.BodiesEnabled': () => false,
+  'LogService.Query': F.logs,
+  'LogService.Since': () => ({ entries: [], lastSeq: F.logs().lastSeq }),
+  'LogService.Models': () => ['qwen3-30b-a3b', 'gemma-3-12b', 'devstral-small'],
+  'LogService.Folder': () => 'C:\\Packstring\\logs',
+  'ExploreService.Search': F.repos,
+  'ExploreService.SearchFilters': () => ({ task: '', moeOnly: false }),
+  'ExploreService.Account': () => ({ signedIn: false, user: '', error: '' }),
+  'ExploreService.Downloads': () => [],
+  'ConfigService.Load': F.configView,
+  'ConfigService.Validate': () => [],
+  'ConfigService.History': () => [],
+  'ConfigService.SchemaVersion': () => 'v171',
+  'ConfigService.SchemaJSON': () => '{}',
+  'ConfigService.Models': () => F.configView().models,
+  'InstallerService.Info': () => ({ show: false }),
+  'RemoteHostsService.List': () => [],
+  'UIService.Zoom': () => 1,
+  'UIService.ZoomBy': () => 1,
+  'UIService.Version': () => 'v0.9.0-demo',
+  'UIService.ReadmeImages': () => true,
+  'LANService.Status': () => ({ running: false, url: '', error: '' }),
+  'LANService.ListKeys': () => [],
+  'LANService.Interfaces': () => [],
+  'PresetsService.List': () => [],
+  'ProfilesService.List': () => [],
+  'ProfilesService.Schedules': () => [],
+  'BenchService.Results': () => [],
+};
+
+setTransport({
+  async call(objectID: number, _method: number, _window: string, args: any) {
+    if (objectID !== objectNames.Call || !args) return null;
+    const name = (methods as Record<number, string>)[args.methodID];
+    const fn = name ? fixtures[name] : undefined;
+    if (!fn) {
+      if (name) console.debug('demo: no fixture for', name);
+      return null;
+    }
+    return structuredClone(fn(...(args.args ?? [])));
+  },
+});
