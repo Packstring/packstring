@@ -251,8 +251,10 @@ func pciFromPowerDevice(path string) string {
 
 func normalizePCI(raw string) string {
 	raw = strings.TrimSpace(strings.ToLower(raw))
-	if len(raw) == 13 && strings.HasPrefix(raw, "00000000:") {
-		raw = raw[5:]
+	// nvidia-smi prints an 8-digit domain (00000000:03:00.0); sysfs uses
+	// four digits (0000:03:00.0).
+	if strings.HasPrefix(raw, "00000000:") {
+		raw = raw[4:]
 	}
 	return raw
 }

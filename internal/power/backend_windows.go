@@ -3,6 +3,7 @@
 package power
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -198,7 +199,7 @@ func nvmlCall(proc *windows.LazyProc, args ...uintptr) uintptr {
 }
 
 func cString(b []byte) string {
-	if i := strings.IndexByte(string(b), 0); i >= 0 {
+	if i := bytes.IndexByte(b, 0); i >= 0 {
 		return strings.TrimSpace(string(b[:i]))
 	}
 	return strings.TrimSpace(string(b))
