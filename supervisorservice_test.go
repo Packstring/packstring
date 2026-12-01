@@ -10,13 +10,16 @@ import (
 
 func TestSupervisorInfoUsesServiceDetails(t *testing.T) {
 	const serviceBinary = `C:\dev\llama-standalone\bin\llama-swap-v269.exe`
+	oldPackstringVersion := packstringVersion
+	packstringVersion = "v0.1.33"
+	defer func() { packstringVersion = oldPackstringVersion }()
 	remote := service.NewClient(service.TransportFunc(func(_ context.Context, req service.Request) (service.Response, error) {
 		return service.Response{
 			Version: service.ProtocolVersion, ID: req.ID, OK: true,
 			Status: &supervisor.Status{
 				State: supervisor.Running, PID: 269, URL: "http://127.0.0.1:8090",
 			},
-			Binary: serviceBinary, ServiceVersion: "269",
+			Binary: serviceBinary, ServiceVersion: "269", PackstringVersion: "v0.1.32",
 		}, nil
 	}))
 
@@ -30,7 +33,7 @@ func TestSupervisorInfoUsesServiceDetails(t *testing.T) {
 	}
 
 	info := s.info()
-	if info.Binary != serviceBinary || info.Version != "v269" || info.URL != "http://127.0.0.1:8090" || info.PID != 269 {
+	if info.Binary != serviceBinary || info.Version != "v269" || info.ServicePackstringVersion != "v0.1.32" || !info.ServiceUpdateAvailable || info.URL != "http://127.0.0.1:8090" || info.PID != 269 {
 		t.Fatalf("service info = %+v", info)
 	}
 }

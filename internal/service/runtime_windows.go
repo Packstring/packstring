@@ -309,6 +309,7 @@ func (r *runtime) handle(req Request) Response {
 		resp.Status = &st
 		resp.Binary = binary
 		resp.ServiceVersion = version
+		resp.PackstringVersion = AppVersion
 		r.addRestoreResponse(&resp)
 	case ActionLogs:
 		r.mu.Lock()

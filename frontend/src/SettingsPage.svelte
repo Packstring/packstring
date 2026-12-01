@@ -26,6 +26,7 @@
   let installError = $state('');
 
   const serviceInstalled = $derived(info?.serviceInstalled ?? false);
+  const versionLabel = (value: string) => value && /^v/i.test(value) ? value : `v${value}`;
 
   onMount(() => {
     SupervisorService.Info().then((i) => (info = i));
@@ -100,6 +101,11 @@
 
   async function installService() {
     await run(SupervisorService.InstallService);
+    if (!actionError) info = await SupervisorService.Info();
+  }
+
+  async function updateService() {
+    await run(SupervisorService.UpdateService);
     if (!actionError) info = await SupervisorService.Info();
   }
 
@@ -297,6 +303,10 @@
           <strong>Windows service mode is on.</strong>
           <span class="muted small">llama-swap keeps serving after Packstring closes and starts at boot. It runs as its own low-rights Windows account, which can read only the llama-swap, build and model folders your config uses.</span>
           <label class="check"><input type="checkbox" bind:checked={settings.restoreLastModels} /> Reload the last models when the service starts</label>
+          {#if info?.serviceUpdateAvailable}
+            <p class="small warn">Service is on {versionLabel(info.servicePackstringVersion)}, app is {versionLabel(version)}.</p>
+            <button class="primary" disabled={busy} onclick={updateService}>Update service</button>
+          {/if}
           <button disabled={busy} onclick={uninstallService}>Uninstall Windows service</button>
         </div>
       {:else}
