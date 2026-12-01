@@ -70,13 +70,7 @@ Download the Windows zip from [Releases](https://github.com/Packstring/packstrin
 
 <!-- Add winget and Scoop install links here when the packages are published. -->
 
-Always check the checksum before running the app. Compare the output of this command with the matching `.sha256` file:
-
-```powershell
-$zip = Get-Item .\packstring-*-windows-amd64.zip
-Get-FileHash $zip -Algorithm SHA256
-Get-Content "$($zip.FullName).sha256"
-```
+Always verify the download before running the app (see [Verify a download](#verify-a-download)). The Windows zip and the Linux agent tarball both include `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md` and `THIRD_PARTY_LICENSES.txt`.
 
 The first releases are unsigned. Windows SmartScreen may show **Windows protected your PC**. This is expected for an unsigned app: choose **More info**, then **Run anyway**. Code signing is planned through SignPath Foundation.
 
@@ -87,6 +81,29 @@ Unblock-File -Path .\packstring-*-windows-amd64.zip
 ```
 
 On PCs with Smart App Control enabled, Windows may block an unsigned app outright. In that case, build Packstring from source as described below. Microsoft Defender can also report a false positive. Submit a file for review at [Microsoft's malware submission page](https://www.microsoft.com/en-us/wdsi/filesubmission).
+
+### Verify a download
+
+On Windows, check the zip against its `.sha256` file:
+
+```powershell
+$file = (Get-Item .\packstring-*-windows-amd64.zip).FullName
+$expected = ((Get-Content "$file.sha256" -Raw).Trim() -split '\s+')[0]
+$actual = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actual -ne $expected) { throw 'SHA-256 mismatch' } else { 'OK' }
+```
+
+On Linux, check the agent tarball:
+
+```bash
+sha256sum -c packstring-agent-*-linux-amd64.tar.gz.sha256
+```
+
+Releases built in this public repository also carry a build attestation, which proves the file was built here by GitHub Actions. With the [GitHub CLI](https://cli.github.com/):
+
+```text
+gh attestation verify <file> --repo Packstring/packstring
+```
 
 ### Optional Windows service
 
