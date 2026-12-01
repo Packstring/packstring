@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/packstring/packstring/internal/gpu"
+	"github.com/packstring/packstring/internal/power"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -72,7 +73,9 @@ type Settings struct {
 
 	// GPUPreferences is keyed by gpu.IdentityKey, never by the volatile
 	// adapter index. Missing entries use the safe defaults.
-	GPUPreferences map[string]GPUPreference `json:"gpuPreferences,omitempty"`
+	GPUPreferences          map[string]GPUPreference  `json:"gpuPreferences,omitempty"`
+	PowerApplyAutomatically bool                      `json:"powerApplyAutomatically"`
+	PowerProfiles           map[string]power.Profiles `json:"powerProfiles,omitempty"`
 
 	// Explore remembers the last search filters so returning to the tab is quick.
 	ExploreTask    string `json:"exploreTask"`
@@ -176,6 +179,7 @@ func (st *settingsStore) update(fn func(*Settings)) (Settings, error) {
 	// fatal concurrent map read and write).
 	s.DeviceIdentities = cloneDeviceIdentities(s.DeviceIdentities)
 	s.GPUPreferences = maps.Clone(s.GPUPreferences)
+	s.PowerProfiles = maps.Clone(s.PowerProfiles)
 	s.ModelBuildPins = maps.Clone(s.ModelBuildPins)
 	// Slices of structs share their array too: fn editing LANKeys[i] in place
 	// would race with readers holding an earlier copy.

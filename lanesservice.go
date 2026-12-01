@@ -37,6 +37,7 @@ type LanesService struct {
 	gpus     *GPUService
 	settings *settingsStore
 	models   *ModelsService
+	power    *PowerService
 	devs     devices.Cache
 	flags    flagcatalogue.Cache
 
@@ -52,6 +53,7 @@ type LanesService struct {
 
 	watchCancel context.CancelFunc // stops the background crash watch
 	watchDone   chan struct{}      // closed when it has stopped
+	powerMu     sync.Mutex         // serializes automatic profile changes
 }
 
 func NewLanesService(sup *SupervisorService, gpus *GPUService) *LanesService {
@@ -66,6 +68,8 @@ func NewLanesService(sup *SupervisorService, gpus *GPUService) *LanesService {
 	}
 	return s
 }
+
+func (s *LanesService) setPowerService(powerService *PowerService) { s.power = powerService }
 
 func (s *LanesService) listDevices(ctx context.Context, binary string, env []string) ([]devices.Device, error) {
 	return s.listDevicesWith(ctx, binary, env, -1)
@@ -830,6 +834,7 @@ func (s *LanesService) load(id string, bypassGaming bool) error {
 			logEvent(id, logstore.Warn, "Fit is tight: %s", fitFailureMessage(result))
 		}
 	}
+	s.applyAutomaticPower(id)
 	base, err := s.baseURL()
 	if err != nil {
 		return err
@@ -910,6 +915,7 @@ func (s *LanesService) Unload(id string) error {
 	if s.sup != nil {
 		s.sup.syncServiceModels()
 	}
+	s.restoreUnusedAutomaticPower()
 	return nil
 }
 

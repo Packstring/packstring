@@ -41,6 +41,11 @@ type Record struct {
 	Stale            bool             `json:"stale,omitempty"`
 	FingerprintState string           `json:"fingerprintState,omitempty"`
 	CurrentBuildTag  string           `json:"currentBuildTag,omitempty"`
+	PowerLimitW      float64          `json:"powerLimitW,omitempty"`
+	PowerPercent     float64          `json:"powerPercent,omitempty"`
+	EnergyMiliJ      uint64           `json:"energyMillijoules,omitempty"`
+	TokPerWatt       float64          `json:"tokPerWatt,omitempty"`
+	PowerStock       bool             `json:"powerStock,omitempty"`
 	Date             time.Time        `json:"date"`
 }
 

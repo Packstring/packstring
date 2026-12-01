@@ -21,6 +21,7 @@ import (
 	"github.com/packstring/packstring/internal/lanes"
 	"github.com/packstring/packstring/internal/library"
 	"github.com/packstring/packstring/internal/logstore"
+	"github.com/packstring/packstring/internal/power"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -51,6 +52,7 @@ type Options struct {
 	Gateway    func() (hostapi.HealthState, string)
 	Now        func() time.Time
 	LogLimit   int
+	Power      *power.Manager
 }
 
 // StatusSource is the small part of a child supervisor or service client the
@@ -146,6 +148,7 @@ type Agent struct {
 	gateway      func() (hostapi.HealthState, string)
 	now          func() time.Time
 	logLimit     int
+	power        *power.Manager
 	mu           sync.Mutex
 	generation   uint64
 }
@@ -193,13 +196,52 @@ func New(opts Options) (*Agent, error) {
 	if opts.Capabilities == nil {
 		opts.Capabilities = []string{"info", "health", "gpus", "lanes", "models", "logs"}
 	}
+	if opts.Power != nil {
+		opts.Capabilities = append(opts.Capabilities, hostapi.CapabilityPower)
+	}
 	return &Agent{
 		hostID: id, displayName: opts.DisplayName, os: opts.OS, agentVersion: opts.AgentVersion,
 		apiMin: opts.APIMin, apiMax: opts.APIMax, capabilities: append([]string(nil), opts.Capabilities...),
 		configPath: opts.ConfigPath, inferenceURL: opts.InferenceBaseURL, inference: opts.Inference, supervisor: opts.Supervisor,
 		gpu: opts.GPU, logs: opts.Logs, logEntries: opts.LogEntries, lanes: opts.Lanes, running: opts.Running,
 		loadErrors: opts.LoadErrors, gateway: opts.Gateway, now: opts.Now, logLimit: opts.LogLimit,
+		power: opts.Power,
 	}, nil
+}
+
+func (a *Agent) PowerSnapshot() (power.Snapshot, error) {
+	if a == nil || a.power == nil {
+		return power.Snapshot{}, errors.New("power control is unavailable")
+	}
+	return a.power.Snapshot()
+}
+
+func (a *Agent) SetPower(req power.SetRequest) (power.Device, error) {
+	if a == nil || a.power == nil {
+		return power.Device{}, errors.New("power control is unavailable")
+	}
+	return a.power.Apply(req)
+}
+
+func (a *Agent) RestorePower(id gpu.Identity) error {
+	if a == nil || a.power == nil {
+		return errors.New("power control is unavailable")
+	}
+	return a.power.Restore(id)
+}
+
+func (a *Agent) RestoreAllPower() error {
+	if a == nil || a.power == nil {
+		return nil
+	}
+	return a.power.RestoreAll()
+}
+
+func (a *Agent) WatchdogPower() error {
+	if a == nil || a.power == nil {
+		return nil
+	}
+	return a.power.Watchdog()
 }
 
 func (a *Agent) meta() hostapi.SnapshotMeta {

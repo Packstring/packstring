@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/packstring/packstring/internal/adminapi"
@@ -20,6 +21,7 @@ import (
 	"github.com/packstring/packstring/internal/hostagent"
 	"github.com/packstring/packstring/internal/hostapi"
 	"github.com/packstring/packstring/internal/logstore"
+	"github.com/packstring/packstring/internal/power"
 	"github.com/packstring/packstring/internal/swapclient"
 )
 
@@ -82,11 +84,13 @@ type Config struct {
 }
 
 type Runtime struct {
-	Agent     *hostagent.Agent
-	Authority *adminapi.Authority
-	Admin     *adminapi.Server
-	Control   *admincontrol.Server
-	Logs      *logstore.Store
+	Agent       *hostagent.Agent
+	Authority   *adminapi.Authority
+	Admin       *adminapi.Server
+	Control     *admincontrol.Server
+	Logs        *logstore.Store
+	powerCancel context.CancelFunc
+	powerWG     sync.WaitGroup
 }
 
 func New(cfg Config) (*Runtime, error) {
@@ -178,6 +182,13 @@ func newAgent(cfg Config) (*hostagent.Agent, *logstore.Store, *swapclient.Contro
 		return nil, nil, nil, err
 	}
 	logs := logstore.New(filepath.Join(cfg.StateDir, "logs"))
+	records, err := power.OpenAppliedStore(filepath.Join(cfg.StateDir, "power-record.json"))
+	if err != nil {
+		logs.Close()
+		return nil, nil, nil, err
+	}
+	powerManager := power.NewManager(power.NewDefault(), records)
+	_ = powerManager.Recover()
 	control := &swapclient.Controller{Base: cfg.LlamaSwapURL}
 	status := hostagent.HTTPStatusSource{Base: strings.TrimRight(cfg.LlamaSwapURL, "/"), Client: &http.Client{Timeout: 2 * time.Second}}
 	agent, err := hostagent.New(hostagent.Options{
@@ -187,6 +198,7 @@ func newAgent(cfg Config) (*hostagent.Agent, *logstore.Store, *swapclient.Contro
 		LoadErrors:   control.LoadErrors,
 		Inference:    func() (string, string) { return InferenceStatus(cfg.InferenceURL, hostHolds) },
 		Capabilities: []string{"info", "health", "gpus", "lanes", "models", "logs", hostapi.CapabilityActions},
+		Power:        powerManager,
 		// The Linux agent has no inference gateway of its own yet.
 		Gateway: func() (hostapi.HealthState, string) { return hostapi.StateStopped, "" },
 	})
@@ -215,6 +227,27 @@ func (r *Runtime) Serve(ctx context.Context) error {
 	if err := r.Control.Listen(); err != nil {
 		return err
 	}
+	watchCtx, cancel := context.WithCancel(ctx)
+	r.powerCancel = cancel
+	r.powerWG.Add(1)
+	go func() {
+		defer r.powerWG.Done()
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-ticker.C:
+				if r.Agent != nil {
+					_, _ = r.Agent.PowerSnapshot() // also confirms the backend is alive
+					// The manager's watchdog is intentionally not exposed over HTTP;
+					// it runs here in the privileged agent process.
+					_ = r.Agent.WatchdogPower()
+				}
+			}
+		}
+	}()
 	go r.Admin.HTTP.Serve(r.Admin.Listener)
 	return r.Control.Serve(ctx)
 }
@@ -226,10 +259,18 @@ func (r *Runtime) Close() {
 	if r.Control != nil {
 		_ = r.Control.Close()
 	}
+	if r.powerCancel != nil {
+		r.powerCancel()
+		r.powerCancel = nil
+	}
+	r.powerWG.Wait()
 	if r.Admin != nil && r.Admin.HTTP != nil {
 		_ = r.Admin.HTTP.Close()
 	}
 	if r.Logs != nil {
+		if r.Agent != nil {
+			_ = r.Agent.RestoreAllPower()
+		}
 		r.Logs.Close()
 	}
 }
