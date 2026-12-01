@@ -749,12 +749,6 @@ func (m *ModelsService) RemoveFolder(p string) error {
 	return err
 }
 
-// SetUseLMStudio turns LM Studio's models folder and builds on or off.
-func (m *ModelsService) SetUseLMStudio(on bool) error {
-	_, err := m.st.update(func(set *Settings) { set.SkipLMStudio = !on })
-	return err
-}
-
 // BuildPinned reports whether update suggestions should leave this model on
 // its current llama-server build.
 func (m *ModelsService) BuildPinned(modelID string) bool {
@@ -1390,6 +1384,6 @@ func (m *ModelsService) SaveAdd(p ConfigPreview, load bool) AddResult {
 		out.Loading = true
 		also = p.ID
 	}
-	m.lanes.RestoreAfterReload(prev, also)
+	m.lanes.restoreAfterReload(prev, also)
 	return out
 }

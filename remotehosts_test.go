@@ -185,7 +185,7 @@ func TestListSavedHosts(t *testing.T) {
 
 func TestCleanHostName(t *testing.T) {
 	for in, want := range map[string]string{
-		"  gpu-host \n":                         "gpu-host",
+		"  gpu-host \n": "gpu-host",
 		"evil" + string([]byte{0x1b}) + "[2Jname": "evil[2Jname",
 		strings.Repeat("é", 70):                   strings.Repeat("é", 64),
 		"\t\r\n":                                  "",
@@ -201,7 +201,7 @@ func TestRemoteSnapshotOverTunnel(t *testing.T) {
 	_, addr, _ := pairedHost(t, base)
 	log := &tunnelLog{}
 	s := testRemoteService(base, addr, log)
-	t.Cleanup(s.CloseAll)
+	t.Cleanup(s.closeAll)
 
 	// Before the first read the picker shows the SSH alias, never this
 	// PC's own pairing name (device-label).
@@ -252,7 +252,7 @@ func TestRemoteSnapshotReopensDeadTunnel(t *testing.T) {
 	_, addr, _ := pairedHost(t, base)
 	log := &tunnelLog{}
 	s := testRemoteService(base, addr, log)
-	t.Cleanup(s.CloseAll)
+	t.Cleanup(s.closeAll)
 	if snap, _ := s.Snapshot(hostID); snap.Error != "" {
 		t.Fatal(snap.Error)
 	}
@@ -270,7 +270,7 @@ func TestRemoteSnapshotFingerprintMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := testRemoteService(base, addr, &tunnelLog{})
-	t.Cleanup(s.CloseAll)
+	t.Cleanup(s.closeAll)
 	snap, err := s.Snapshot(hostID)
 	if err != nil {
 		t.Fatal(err)
@@ -287,7 +287,7 @@ func TestRemoteSnapshotRevokedPairing(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := testRemoteService(base, addr, &tunnelLog{})
-	t.Cleanup(s.CloseAll)
+	t.Cleanup(s.closeAll)
 	snap, _ := s.Snapshot(hostID)
 	if snap.ErrorKind != RemoteErrPairing || !strings.Contains(snap.Error, "revoked") {
 		t.Fatalf("kind = %q, error = %q", snap.ErrorKind, snap.Error)
@@ -305,7 +305,7 @@ func TestRemoteSnapshotAgentNotListening(t *testing.T) {
 	dead := l.Addr().String()
 	l.Close()
 	s := testRemoteService(base, dead, &tunnelLog{})
-	t.Cleanup(s.CloseAll)
+	t.Cleanup(s.closeAll)
 	snap, err := s.Snapshot(hostID)
 	if err != nil {
 		t.Fatal(err)
@@ -321,7 +321,7 @@ func TestRemoteSnapshotTunnelErrors(t *testing.T) {
 	s := NewRemoteHostsService()
 	s.baseDir = func() (string, error) { return base, nil }
 	s.idleTimeout = 0
-	t.Cleanup(s.CloseAll)
+	t.Cleanup(s.closeAll)
 
 	original := sshLookPath
 	t.Cleanup(func() { sshLookPath = original })
@@ -352,7 +352,7 @@ func TestRemoteIdleTunnelIsClosed(t *testing.T) {
 	_, addr, _ := pairedHost(t, base)
 	log := &tunnelLog{}
 	s := testRemoteService(base, addr, log)
-	t.Cleanup(s.CloseAll)
+	t.Cleanup(s.closeAll)
 	var mu sync.Mutex
 	now := time.Now()
 	s.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }

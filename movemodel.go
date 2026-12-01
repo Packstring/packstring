@@ -160,7 +160,7 @@ func (m *ModelsService) SaveSwitchBuild(id string, p ConfigPreview) BuildSwitchR
 	}
 	logEvent(id, logstore.Info, "Switched %s's llama-server build: %s", id, strings.Join(p.Notes, "; "))
 	m.rememberModelFromConfig(id, p.Text)
-	m.lanes.RestoreAfterReload(prev, "")
+	m.lanes.restoreAfterReload(prev, "")
 	return BuildSwitchResult{Switched: true, Notes: p.Notes}
 }
 
@@ -458,7 +458,7 @@ func (m *ModelsService) SaveSplit(id string, p ConfigPreview) MoveResult {
 		}
 		return MoveResult{Error: msg}
 	}
-	m.lanes.RestoreAfterReload(prev, "")
+	m.lanes.restoreAfterReload(prev, "")
 	m.rememberModelFromConfig(id, p.Text)
 	return MoveResult{Moved: true, Notes: p.Notes}
 }
@@ -670,6 +670,6 @@ func (m *ModelsService) SaveMove(id string, gpuIndex int, p ConfigPreview) MoveR
 	}
 	logEvent(id, logstore.Info, "Moved %s to GPU %d: %s", id, gpuIndex, strings.Join(p.Notes, "; "))
 	m.rememberModelFromConfig(id, p.Text)
-	m.lanes.RestoreAfterReload(prev, "")
+	m.lanes.restoreAfterReload(prev, "")
 	return MoveResult{Moved: true, Notes: p.Notes}
 }

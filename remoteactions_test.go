@@ -16,7 +16,9 @@ type remoteTestControl struct {
 	calls []string
 }
 
-func (c *remoteTestControl) ModelIDs() ([]string, error) { return []string{"gemma4-12b", "qwen3-8b"}, nil }
+func (c *remoteTestControl) ModelIDs() ([]string, error) {
+	return []string{"gemma4-12b", "qwen3-8b"}, nil
+}
 func (c *remoteTestControl) Unload(_ context.Context, id string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -45,7 +47,7 @@ func TestRemoteActionsNeedControlScope(t *testing.T) {
 		a.SetControl(control, func(r adminapi.AuditRecord) { auditMu.Lock(); audit = append(audit, r); auditMu.Unlock() })
 	})
 	s := testRemoteService(base, addr, &tunnelLog{})
-	t.Cleanup(s.CloseAll)
+	t.Cleanup(s.closeAll)
 
 	// Paired as view: the snapshot says so and actions are refused.
 	snap, err := s.Snapshot(hostID)

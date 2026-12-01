@@ -5,6 +5,7 @@
   import type { Repo } from '../bindings/github.com/packstring/packstring/internal/hf/models';
   import type { GPU } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import Readme from './Readme.svelte';
+  import { gb, gib } from './format';
 
   let readme = $state<string | null>(null); // null = loading
   let readmeError = $state('');
@@ -184,8 +185,6 @@
     const m = g.name.match(/\b(?:RTX|GTX|RX|Arc)\s+(.*)$/i);
     return m ? m[1] : g.name;
   };
-  const gb = (bytes: number) => (bytes / 1e9).toFixed(2);
-  const gib = (mib: number) => (mib / 1024).toFixed(1);
   const fitText: Record<string, string> = {
     fits: 'Fits',
     tight: 'Tight',

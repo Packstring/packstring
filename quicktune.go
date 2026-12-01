@@ -659,6 +659,8 @@ func rewriteQuickCmd(raw string, c lanes.Cmd, candidate tune.Candidate) (string,
 // twice (a repeated -ot would add to the first instead of replacing it).
 var tunedFlags = map[string]bool{"-ts": true, "--tensor-split": true, "-mg": true, "--main-gpu": true, "-ot": true, "--override-tensor": true, "-ub": true, "--ubatch-size": true, "-ncmoe": true, "--n-cpu-moe": true}
 
+var tuneCompletionClient = &http.Client{Timeout: 2 * time.Minute}
+
 // stripArgs drops each flag in drop together with its value.
 func stripArgs(args []string, drop map[string]bool) []string {
 	var out []string
@@ -790,7 +792,7 @@ func (r *llamaTuneRunner) run(ctx context.Context, candidate tune.Candidate, _ i
 		return tune.Run{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 2 * time.Minute}).Do(req)
+	resp, err := tuneCompletionClient.Do(req)
 	if err != nil {
 		return tune.Run{}, err
 	}

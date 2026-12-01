@@ -68,7 +68,7 @@ func (m *ModelsService) Tune(id string) (TuneView, error) {
 	}
 	var ps []presets.Preset
 	if m.presets != nil {
-		ps = m.presets.ListForModel(c.Model)
+		ps = m.presets.listForModel(c.Model)
 	}
 	return TuneView{ID: id, Name: s.Name, ModelPath: c.Model, Cmd: c, Settings: lanes.TuningFromCmd(c), GPUs: m.tuneGPUs(c, s.Env), Presets: ps}, nil
 }
@@ -116,7 +116,7 @@ func (m *ModelsService) SaveTune(id string, p ConfigPreview) TuneResult {
 		return TuneResult{Error: msg, Warnings: p.Warnings}
 	}
 	logEvent(id, logstore.Info, "Tuned %s's llama-server settings", id)
-	m.lanes.RestoreAfterReload(prev, "")
+	m.lanes.restoreAfterReload(prev, "")
 	return TuneResult{Tuned: true, Warnings: p.Warnings}
 }
 

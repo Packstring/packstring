@@ -529,7 +529,10 @@ func (s *LanesService) running(base string) (map[string]string, error) {
 func (s *LanesService) runningCtx(parent context.Context, base string) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/running", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/running", nil)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -604,7 +607,10 @@ func (s *LanesService) busyState() ([]BusyModel, []string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, info.URL+"/running", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.URL+"/running", nil)
+	if err != nil {
+		return nil, nil, err
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, nil, err
@@ -693,7 +699,7 @@ func slotsInfo(ctx context.Context, base string) (int, int, bool) {
 
 // listed reports whether llama-swap's /v1/models has id.
 func (s *LanesService) listed(base, id string) bool {
-	// Bounded: RestoreAfterReload calls this in a loop, and a hung
+	// Bounded: restoreAfterReload calls this in a loop, and a hung
 	// llama-swap mustn't pile up goroutines waiting on it.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -721,12 +727,12 @@ func (s *LanesService) listed(base, id string) bool {
 	return false
 }
 
-// RestoreAfterReload works around llama-swap stopping every model when it
+// restoreAfterReload works around llama-swap stopping every model when it
 // reloads config.yaml (v274 swaps in a new server on each change). Call it
 // right after saving, with the models that were running before: it waits
 // for the reload, then loads them again, plus also (a newly added model the
 // user asked to load) once llama-swap lists it.
-func (s *LanesService) RestoreAfterReload(prev []string, also string) {
+func (s *LanesService) restoreAfterReload(prev []string, also string) {
 	s.expectStop(prev...) // the reload stops them; that isn't a crash
 	go func() {
 		info := s.sup.Info()

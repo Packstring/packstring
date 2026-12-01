@@ -243,7 +243,7 @@ func (c *ConfigService) Save(text, baseHash string, force bool) (SaveResult, err
 	}
 	if err == nil && res.Saved && c.lanes != nil {
 		// llama-swap stops every model when it reloads the file; reload them.
-		c.lanes.RestoreAfterReload(prev, "")
+		c.lanes.restoreAfterReload(prev, "")
 	}
 	return res, err
 }
@@ -268,7 +268,7 @@ func (c *ConfigService) Restore(id, baseHash string) (SaveResult, error) {
 		logEvent("", logstore.Warn, "Didn't restore config.yaml: it changed on disk since it was opened")
 	}
 	if err == nil && res.Saved && c.lanes != nil {
-		c.lanes.RestoreAfterReload(prev, "")
+		c.lanes.restoreAfterReload(prev, "")
 	}
 	return res, err
 }

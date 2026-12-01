@@ -260,7 +260,7 @@ func (s *SupervisorService) Start() error {
 		defer cancel()
 		err := remote.Start(ctx)
 		if err == nil && s.lan != nil {
-			if applyErr := s.lan.Apply(); applyErr != nil {
+			if applyErr := s.lan.apply(); applyErr != nil {
 				logEvent("", logstore.Warn, "LAN sharing is not running: %v", applyErr)
 			}
 		}
@@ -303,7 +303,7 @@ func (s *SupervisorService) Restart() error {
 		defer cancel()
 		err := remote.Restart(ctx)
 		if err == nil && s.lan != nil {
-			if applyErr := s.lan.Apply(); applyErr != nil {
+			if applyErr := s.lan.apply(); applyErr != nil {
 				logEvent("", logstore.Warn, "LAN sharing is not running: %v", applyErr)
 			}
 		}
@@ -393,7 +393,7 @@ func (s *SupervisorService) SaveSettings(set Settings) error {
 		}
 		s.rebuild()
 		if s.lan != nil {
-			if err := s.lan.Apply(); err != nil {
+			if err := s.lan.apply(); err != nil {
 				logEvent("", logstore.Warn, "LAN sharing is not running: %v", err)
 			}
 		}
@@ -421,7 +421,7 @@ func (s *SupervisorService) SaveSettings(set Settings) error {
 	// The LAN gateway forwards to llama-swap's address, which may have
 	// changed. Its own settings are saved by LANService.SaveSharing.
 	if s.lan != nil {
-		if err := s.lan.Apply(); err != nil {
+		if err := s.lan.apply(); err != nil {
 			logEvent("", logstore.Warn, "LAN sharing is not running: %v", err)
 		}
 	}
@@ -463,7 +463,7 @@ func (s *SupervisorService) InstallService() error {
 	s.rebuild()
 	s.startRemotePoll(context.Background())
 	if s.lan != nil {
-		s.lan.ServiceModeChanged(true)
+		s.lan.serviceModeChanged(true)
 	}
 	return nil
 }
@@ -490,7 +490,7 @@ func (s *SupervisorService) UninstallService() error {
 	s.remoteWG.Wait()
 	s.rebuild()
 	if s.lan != nil {
-		s.lan.ServiceModeChanged(false)
+		s.lan.serviceModeChanged(false)
 	}
 	return nil
 }

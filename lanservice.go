@@ -106,9 +106,9 @@ func (h *lanHits) labelFor(ip string, at time.Time) string {
 	return best
 }
 
-// KeyLabelFor names the LAN key behind a llama-swap activity src such as
+// keyLabelFor names the LAN key behind a llama-swap activity src such as
 // "xff:192.168.1.50", or "" for local and unlabelled requests.
-func (s *LANService) KeyLabelFor(src string, finished time.Time) string {
+func (s *LANService) keyLabelFor(src string, finished time.Time) string {
 	ip, ok := strings.CutPrefix(src, "xff:")
 	if !ok || ip == "" {
 		return ""
@@ -162,12 +162,12 @@ func saveLANKeys(keys map[string]string) error {
 func (s *LANService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	if s.remoteOwned() {
 		s.startGatewayPoll(ctx)
-		if err := s.Apply(); err != nil {
+		if err := s.apply(); err != nil {
 			logEvent("", logstore.Warn, "LAN sharing is not running: %v", err)
 		}
 		return nil
 	}
-	if err := s.Apply(); err != nil {
+	if err := s.apply(); err != nil {
 		logEvent("", logstore.Warn, "LAN sharing is not running: %v", err)
 	}
 	return nil
@@ -194,8 +194,8 @@ func (s *LANService) closeLocked() error {
 	return err
 }
 
-// Apply replaces the gateway configuration from the current settings.
-func (s *LANService) Apply() error {
+// apply replaces the gateway configuration from the current settings.
+func (s *LANService) apply() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !shouldStartLocalGateway(s.remoteOwned()) {
@@ -208,9 +208,9 @@ func shouldStartLocalGateway(serviceOwnsGateway bool) bool {
 	return !serviceOwnsGateway
 }
 
-// ServiceModeChanged switches ownership after an install or uninstall. The
+// serviceModeChanged switches ownership after an install or uninstall. The
 // GUI never binds a second listener while the Windows service is installed.
-func (s *LANService) ServiceModeChanged(installed bool) {
+func (s *LANService) serviceModeChanged(installed bool) {
 	if installed {
 		s.mu.Lock()
 		if err := s.closeLocked(); err != nil {
@@ -221,7 +221,7 @@ func (s *LANService) ServiceModeChanged(installed bool) {
 	} else {
 		s.stopGatewayPoll()
 	}
-	if err := s.Apply(); err != nil {
+	if err := s.apply(); err != nil {
 		logEvent("", logstore.Warn, "LAN sharing is not running: %v", err)
 	}
 }

@@ -113,7 +113,7 @@ func main() {
 	lanesSvc.settings = settings
 	perfSvc := NewPerfService(sup)
 	historySvc := NewHistoryService(settings, sup)
-	historySvc.keyLabel = lanSvc.KeyLabelFor
+	historySvc.keyLabel = lanSvc.keyLabelFor
 	logSvc.onModelLine = func(model, line string, at time.Time) {
 		lanesSvc.acceptLogLine(model, line, at)
 		perfSvc.acceptLogLine(model, line, at)

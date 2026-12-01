@@ -11,6 +11,7 @@
   import { guardSave } from './saveGuardState.svelte';
   import ConfigDiff from './ConfigDiff.svelte';
   import TuneSettings from './TuneSettings.svelte';
+  import { gib } from './format';
 
   let {
     onOpenConfig,
@@ -410,7 +411,6 @@
     ...(view?.unpinned ?? []),
   ]);
 
-  const gib = (mib: number) => (mib / 1024).toFixed(1);
   const calibrationDelta = (m: Model) => m.estimatedMiB ? Math.abs(m.measuredMiB - m.estimatedMiB) / m.estimatedMiB : 0;
   const gpuByIndex = $derived(Object.fromEntries((view?.lanes ?? []).map((l) => [l.gpu.index, l.gpu])) as Record<number, GPU>);
   // The GPUs any split model uses, in lane order, for the split box's tags.

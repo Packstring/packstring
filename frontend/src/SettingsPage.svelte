@@ -41,6 +41,7 @@
     return () => {
       off();
       clearInterval(t);
+      window.clearTimeout(copyTimeout);
     };
   });
 

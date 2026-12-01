@@ -110,7 +110,7 @@ func (m *ModelsService) SaveFixDevice(id string, p ConfigPreview) MoveResult {
 		return MoveResult{Error: msg}
 	}
 	m.rememberModelFromConfig(id, p.Text)
-	m.lanes.RestoreAfterReload(prev, "")
+	m.lanes.restoreAfterReload(prev, "")
 	return MoveResult{Moved: true, Notes: p.Notes}
 }
 
