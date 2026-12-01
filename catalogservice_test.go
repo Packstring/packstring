@@ -87,10 +87,10 @@ func TestRemoteCatalogUnreachableKeepsCachedModels(t *testing.T) {
 }
 
 func TestRemoteCatalogLabel(t *testing.T) {
-	// The saved label is this PC's name on the host, so it comes last.
-	saved := SavedHost{ID: "h1", Label: "Desk-PC", SSHHost: "gpu-host-ssh"}
+	// The live name wins, then the cached one, then the saved label.
+	saved := SavedHost{ID: "h1", Label: "gpu-host-ssh", SSHHost: "gpu-host-ssh"}
 	snap := remoteSnap("http://192.168.50.40:8080/v1")
-	snap.Info = &hostapi.Info{DisplayName: "GPU-Host"}
+	snap.Info = &hostapi.Info{DisplayName: "GPU-Host\x1b"}
 	part, cache := remoteCatalog(saved, snap, nil, catalogNow)
 	if part.Host.Label != "GPU-Host" || part.Models[0].HostLabel != "GPU-Host" {
 		t.Fatalf("label = %q", part.Host.Label)

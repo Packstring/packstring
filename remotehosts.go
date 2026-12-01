@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/packstring/packstring/internal/adminapi"
 	"github.com/packstring/packstring/internal/hostapi"
@@ -22,7 +23,9 @@ import (
 
 // SavedHost is one pairing under %APPDATA%\Packstring\hosts\<id>.
 type SavedHost struct {
-	ID      string `json:"id"`
+	ID string `json:"id"`
+	// Label is the host's own name, as its agent last reported it, else the
+	// SSH alias. (device-label is this PC's name on the host, not the host's.)
 	Label   string `json:"label"`
 	SSHHost string `json:"sshHost"`
 	// Address is the agent's admin API on the host's own loopback.
@@ -154,7 +157,7 @@ func readSavedHost(dir, id string) SavedHost {
 		}
 		return strings.TrimSpace(string(b))
 	}
-	h := SavedHost{ID: id, Label: read("device-label"), SSHHost: read("ssh-host"), Address: read(adminClientAddressFile)}
+	h := SavedHost{ID: id, Label: read(hostNameFile), SSHHost: read("ssh-host"), Address: read(adminClientAddressFile)}
 	if h.Address == "" {
 		h.Address = adminapi.DefaultListen
 	}
@@ -179,6 +182,34 @@ func readSavedHost(dir, id string) SavedHost {
 		h.Problem = "This pairing's admin address " + strconv.Quote(h.Address) + " isn't a loopback address."
 	}
 	return h
+}
+
+// hostNameFile keeps the host's own name, so the host picker can show it
+// without connecting.
+const hostNameFile = "host-name"
+
+// cleanHostName makes an agent-reported name safe to show: printable, one
+// line, at most 64 characters.
+func cleanHostName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return -1
+	}, name)
+	name = strings.TrimSpace(name)
+	if r := []rune(name); len(r) > 64 {
+		name = strings.TrimSpace(string(r[:64]))
+	}
+	return name
+}
+
+// rememberHostName saves the host's reported name when it changed. Failing
+// to save only costs the nicer label, so errors are ignored.
+func rememberHostName(dir, current, reported string) {
+	if name := cleanHostName(reported); name != "" && name != current {
+		_ = writeAdminFile(filepath.Join(dir, hostNameFile), []byte(name+"\n"))
+	}
 }
 
 // Snapshot reads every endpoint of a saved host, opening its SSH tunnel if
@@ -256,6 +287,9 @@ func (s *RemoteHostsService) Snapshot(hostID string) (RemoteSnapshot, error) {
 			break
 		}
 		snap.fill(result, errs)
+		if snap.Info != nil {
+			rememberHostName(dir, host.Label, snap.Info.DisplayName)
+		}
 		if own, err := session.conn.session(ctx, session.tunnel.LocalAddress()); err != nil {
 			if snap.Errors == nil {
 				snap.Errors = map[string]string{}
