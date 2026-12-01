@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -878,8 +879,18 @@ func (r *llamaTuneRunner) run(ctx context.Context, candidate tune.Candidate, _ i
 }
 
 func (r *llamaTuneRunner) runWorkload(ctx context.Context, candidate tune.Candidate, _ int, prompt string, generated int) (tune.Run, error) {
-	if err := r.start(ctx, candidate); err != nil {
+	base, remaining, err := r.prepare(ctx, candidate)
+	if err != nil {
 		return tune.Run{}, err
+	}
+	return completeTuneRun(ctx, base, remaining, prompt, generated, false)
+}
+
+// prepare starts (or reuses) the candidate's server and checks VRAM
+// headroom. It changes runner state, so only one goroutine may call it.
+func (r *llamaTuneRunner) prepare(ctx context.Context, candidate tune.Candidate) (string, []int, error) {
+	if err := r.start(ctx, candidate); err != nil {
+		return "", nil, err
 	}
 	base := r.base
 	free := r.models.freeMiB()
@@ -893,9 +904,17 @@ func (r *llamaTuneRunner) runWorkload(ctx context.Context, candidate tune.Candid
 			}
 		}
 		if left, ok := free[target.gpu.Index]; ok && left > 0 && left < target.gpu.Headroom {
-			return tune.Run{}, fmt.Errorf("%s left only %d MiB of its %d MiB headroom", target.gpu.Name, left, target.gpu.Headroom)
+			return "", nil, fmt.Errorf("%s left only %d MiB of its %d MiB headroom", target.gpu.Name, left, target.gpu.Headroom)
 		}
 	}
+	return base, remaining, nil
+}
+
+// completeTuneRun sends one completion to a running server. It reads no
+// runner state, so Serve profiles can call it from several goroutines.
+// allowLimit accepts a reply that stopped at n_predict, which is expected
+// when replaying a workload's reply length.
+func completeTuneRun(ctx context.Context, base string, remaining []int, prompt string, generated int, allowLimit bool) (tune.Run, error) {
 	payload := map[string]any{"prompt": prompt, "n_predict": generated, "temperature": 0, "seed": 172, "stream": false, "cache_prompt": false}
 	b, _ := json.Marshal(payload)
 	requestCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -927,7 +946,7 @@ func (r *llamaTuneRunner) runWorkload(ctx context.Context, candidate tune.Candid
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		return tune.Run{}, err
 	}
-	if decoded.Truncated || strings.EqualFold(decoded.StopType, "limit") || strings.EqualFold(decoded.StopType, "length") {
+	if decoded.Truncated || !allowLimit && (strings.EqualFold(decoded.StopType, "limit") || strings.EqualFold(decoded.StopType, "length")) {
 		return tune.Run{}, errors.New("completion did not finish normally")
 	}
 	gen := decoded.Timings.PredictedPerSecond
@@ -940,41 +959,43 @@ func (r *llamaTuneRunner) runWorkload(ctx context.Context, candidate tune.Candid
 	return tune.Run{PromptTokS: decoded.Timings.PromptPerSecond, GenerationTokS: gen, Output: decoded.Content, VRAMMiB: remaining}, nil
 }
 
-func (r *llamaTuneRunner) RunProfile(ctx context.Context, candidate tune.Candidate, profile tune.WorkloadProfile, run int) (tune.Run, error) {
-	if profile.Slots <= 1 {
-		return r.runWorkload(ctx, candidate, run, tune.BuildLongPrompt(profile.Prompt), profile.Generated)
-	}
-	if err := r.start(ctx, candidate); err != nil {
+func (r *llamaTuneRunner) RunProfile(ctx context.Context, candidate tune.Candidate, profile tune.WorkloadProfile, _ int) (tune.Run, error) {
+	base, remaining, err := r.prepare(ctx, candidate)
+	if err != nil {
 		return tune.Run{}, err
 	}
-	type result struct {
-		run tune.Run
-		err error
-	}
-	results := make(chan result, profile.Slots)
 	prompt := tune.BuildLongPrompt(profile.Prompt)
-	for slot := 0; slot < profile.Slots; slot++ {
+	if profile.Slots <= 1 {
+		return completeTuneRun(ctx, base, remaining, prompt, profile.Generated, true)
+	}
+	// Each slot sends its own request to the one server; speeds are summed
+	// so the result is the aggregate throughput across slots.
+	runs := make([]tune.Run, profile.Slots)
+	errs := make([]error, profile.Slots)
+	var wg sync.WaitGroup
+	for slot := range profile.Slots {
+		wg.Add(1)
 		go func() {
-			measured, err := r.runWorkload(ctx, candidate, run, prompt, profile.Generated)
-			results <- result{run: measured, err: err}
+			defer wg.Done()
+			runs[slot], errs[slot] = completeTuneRun(ctx, base, remaining, prompt, profile.Generated, true)
 		}()
 	}
+	wg.Wait()
 	var combined tune.Run
-	for slot := 0; slot < profile.Slots; slot++ {
-		measured := <-results
-		if measured.err != nil {
-			return tune.Run{}, measured.err
+	for slot := range profile.Slots {
+		if errs[slot] != nil {
+			return tune.Run{}, errs[slot]
 		}
-		if ok, reason := tune.QualityCheck(measured.run.Output); !ok {
+		if ok, reason := tune.QualityCheck(runs[slot].Output); !ok {
 			return tune.Run{}, errors.New(reason)
 		}
-		combined.PromptTokS += measured.run.PromptTokS
-		combined.GenerationTokS += measured.run.GenerationTokS
-		combined.VRAMMiB = append(combined.VRAMMiB, measured.run.VRAMMiB...)
+		combined.PromptTokS += runs[slot].PromptTokS
+		combined.GenerationTokS += runs[slot].GenerationTokS
 		if combined.Output == "" {
-			combined.Output = measured.run.Output
+			combined.Output = runs[slot].Output
 		}
 	}
+	combined.VRAMMiB = remaining
 	return combined, nil
 }
 

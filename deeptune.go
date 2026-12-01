@@ -332,6 +332,9 @@ func (m *ModelsService) buildAndRunDeepTune(ctx context.Context, id, selectedNam
 				continue
 			}
 			runs, runErr := deepMeasureRuns(ctx, runner, option.candidate, selected, c.ChatTemplate != "" || c.ChatTemplateFile != "")
+			if runErr != nil && ctx.Err() != nil {
+				return DeepTuneResult{}, ctx.Err()
+			}
 			if runErr == nil {
 				runsTotal += len(runs)
 				values[option.label] = runs
@@ -369,6 +372,9 @@ func (m *ModelsService) buildAndRunDeepTune(ctx context.Context, id, selectedNam
 		for _, option := range candidates {
 			score, measureErr := deepMeasure(ctx, runner, option.candidate, selected, c.ChatTemplate != "" || c.ChatTemplateFile != "")
 			if measureErr != nil {
+				if ctx.Err() != nil {
+					return DeepTuneResult{}, ctx.Err()
+				}
 				continue
 			}
 			runsTotal += score.Score.Runs
@@ -397,6 +403,9 @@ func (m *ModelsService) buildAndRunDeepTune(ctx context.Context, id, selectedNam
 				continue
 			}
 			score, measureErr := deepMeasure(ctx, runner, candidate, selected, c.ChatTemplate != "" || c.ChatTemplateFile != "")
+			if measureErr != nil && ctx.Err() != nil {
+				return DeepTuneResult{}, ctx.Err()
+			}
 			if measureErr == nil {
 				runsTotal += score.Score.Runs
 				if tune.ProfileTokS(score.Score, selected) > tune.ProfileTokS(bestScore, selected) {
@@ -419,18 +428,27 @@ func (m *ModelsService) buildAndRunDeepTune(ctx context.Context, id, selectedNam
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return DeepTuneResult{}, err
+	}
 	profileResults := make([]DeepProfileResult, 0, len(profiles))
 	for _, profile := range profiles {
 		current := baseline
 		if !strings.EqualFold(profile.Name, selected.Name) {
 			current, err = deepMeasure(ctx, runner, defaultCandidate, profile, c.ChatTemplate != "" || c.ChatTemplateFile != "")
 			if err != nil {
+				if ctx.Err() != nil {
+					return DeepTuneResult{}, ctx.Err()
+				}
 				continue
 			}
 			runsTotal += current.Score.Runs
 		}
 		bestProfile, bestErr := deepMeasure(ctx, runner, best, profile, c.ChatTemplate != "" || c.ChatTemplateFile != "")
 		if bestErr != nil {
+			if ctx.Err() != nil {
+				return DeepTuneResult{}, ctx.Err()
+			}
 			continue
 		}
 		runsTotal += bestProfile.Score.Runs

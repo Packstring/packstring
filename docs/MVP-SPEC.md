@@ -240,6 +240,15 @@ placement:
 - **iGPUs** (e.g. Ryzen "AMD Radeon(TM) Graphics" or "Intel(R) Graphics") are detected and hidden from placement by default, with a toggle to show them. An Intel Arc card is discrete and remains eligible for placement.
 - **Mapping to llama.cpp:** match `VulkanN` and `SYCLN` entries to physical adapters by normalized name, then the saved stable adapter identity; never use the device index as identity. If there is any doubt, ask the user once and remember the answer.
 
+### 6.4.1 Power profiles and scoring
+
+- Power changes are off by default and happen only after the user confirms. NVIDIA caps use the Windows service's lazy no-cgo NVML binding; the Linux agent uses `nvidia-smi` for NVIDIA and writable DRM hwmon `power1_cap` files for AMD. Both match by UUID or PCI identity, clamp to the reported driver range, and persist an applied-limit record.
+- Max restores the driver's default. Efficient and Custom are saved per stable GPU identity. The GUI can select a profile for a GPU; the pure profile choice supplies Max for agent/batch work and Efficient for chat. Automatic application is an explicit toggle for GUI model/lane loads; service-owned remembered-model restore still needs the same profile mapping.
+- The power sweep runs the short benchmark at stock and 90/80/70/60% of the default cap, measures the NVML energy counter when available (otherwise measured power), stops after a generation drop over 15%, and records tok/s, tok/W, percentage of stock and the benchmark fingerprint. The suggested cap must remain within 5% of stock generation speed.
+- Two identical cards that report no UUID or PCI location can't be told apart, so power changes on them are refused. A second cap keeps the first recorded stock value.
+- The service and Linux agent restore stock on exit, startup recovery, a driver reset, or when profiles are disabled. Quitting the GUI restores every GPU Packstring capped; limits set by other tools are left alone. AMD Windows shows current telemetry and says: “AMD power limits need the ADLX helper (planned)”. Intel is monitoring and advice only.
+- UI safety note: “Packstring restores stock limits when it exits.”
+
 **Intel backend support**
 
 - Official `llama-bNNNN-bin-win-sycl-x64.zip` releases appear beside Vulkan, CUDA and ROCm builds.

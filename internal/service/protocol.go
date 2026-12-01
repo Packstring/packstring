@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/packstring/packstring/internal/adminapi"
+	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/langateway"
+	"github.com/packstring/packstring/internal/power"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -27,21 +29,26 @@ const (
 type Action string
 
 const (
-	ActionStart         Action = "start"
-	ActionStop          Action = "stop"
-	ActionRestart       Action = "restart"
-	ActionStatus        Action = "status"
-	ActionLogs          Action = "logs"
-	ActionReload        Action = "reload"
-	ActionSyncRunning   Action = "sync-running"
-	ActionLinesSince    Action = "lines-since"
-	ActionListDevices   Action = "list-devices"
-	ActionListProcesses Action = "list-processes"
-	ActionGateway       Action = "gateway"
-	ActionAdminEnroll   Action = "admin-enroll"
-	ActionAdminDevices  Action = "admin-devices"
-	ActionAdminRevoke   Action = "admin-revoke"
-	ActionGaming        Action = "gaming"
+	ActionStart          Action = "start"
+	ActionStop           Action = "stop"
+	ActionRestart        Action = "restart"
+	ActionStatus         Action = "status"
+	ActionLogs           Action = "logs"
+	ActionReload         Action = "reload"
+	ActionSyncRunning    Action = "sync-running"
+	ActionLinesSince     Action = "lines-since"
+	ActionListDevices    Action = "list-devices"
+	ActionListProcesses  Action = "list-processes"
+	ActionGateway        Action = "gateway"
+	ActionAdminEnroll    Action = "admin-enroll"
+	ActionAdminDevices   Action = "admin-devices"
+	ActionAdminRevoke    Action = "admin-revoke"
+	ActionGaming         Action = "gaming"
+	ActionPowerStatus    Action = "power-status"
+	ActionPowerSet       Action = "power-set"
+	ActionPowerRestore   Action = "power-restore"
+	ActionPowerEnergy    Action = "power-energy"
+	ActionPowerAutomatic Action = "power-automatic"
 )
 
 // AppVersion is Packstring's own version, set by main before the service
@@ -51,29 +58,33 @@ var AppVersion = "dev"
 // Config is the service-owned launch configuration. These are resolved paths,
 // not environment-relative defaults: the service account has its own profile.
 type Config struct {
-	Binary            string `json:"binary"`
-	Config            string `json:"config"`
-	Listen            string `json:"listen"`
-	UserSID           string `json:"userSid"`
-	RestoreLastModels bool   `json:"restoreLastModels"`
-	AdminListen       string `json:"adminListen,omitempty"`
+	Binary               string `json:"binary"`
+	Config               string `json:"config"`
+	Listen               string `json:"listen"`
+	UserSID              string `json:"userSid"`
+	RestoreLastModels    bool   `json:"restoreLastModels"`
+	PowerProfilesEnabled bool   `json:"powerProfilesEnabled"`
+	AdminListen          string `json:"adminListen,omitempty"`
 }
 
 // Request is a single newline-delimited JSON message.
 type Request struct {
-	Version        int            `json:"version"`
-	ID             string         `json:"id"`
-	Action         Action         `json:"action"`
-	Lines          int            `json:"lines,omitempty"`
-	Config         *Config        `json:"config,omitempty"`
-	Binary         string         `json:"binary,omitempty"`
-	Env            []string       `json:"env,omitempty"`
-	Gateway        *GatewayConfig `json:"gateway,omitempty"`
-	Gaming         *GamingConfig  `json:"gaming,omitempty"`
-	AdminLabel     string         `json:"adminLabel,omitempty"`
-	AdminCSR       []byte         `json:"adminCsr,omitempty"`
-	AdminPublicKey []byte         `json:"adminPublicKey,omitempty"`
-	AdminDeviceID  string         `json:"adminDeviceId,omitempty"`
+	Version        int               `json:"version"`
+	ID             string            `json:"id"`
+	Action         Action            `json:"action"`
+	Lines          int               `json:"lines,omitempty"`
+	Config         *Config           `json:"config,omitempty"`
+	Binary         string            `json:"binary,omitempty"`
+	Env            []string          `json:"env,omitempty"`
+	Gateway        *GatewayConfig    `json:"gateway,omitempty"`
+	Gaming         *GamingConfig     `json:"gaming,omitempty"`
+	AdminLabel     string            `json:"adminLabel,omitempty"`
+	AdminCSR       []byte            `json:"adminCsr,omitempty"`
+	AdminPublicKey []byte            `json:"adminPublicKey,omitempty"`
+	AdminDeviceID  string            `json:"adminDeviceId,omitempty"`
+	PowerRequest   *power.SetRequest `json:"powerRequest,omitempty"`
+	PowerIdentity  gpu.Identity      `json:"powerIdentity,omitempty"`
+	PowerAutomatic *bool             `json:"powerAutomatic,omitempty"`
 }
 
 // GatewayConfig contains only the service-safe LAN gateway settings. Key
@@ -147,6 +158,9 @@ type Response struct {
 	AdminListen        string               `json:"adminListen,omitempty"`
 	AdminDevice        *adminapi.Device     `json:"adminDevice,omitempty"`
 	AdminDevices       []adminapi.Device    `json:"adminDevices,omitempty"`
+	PowerSnapshot      *power.Snapshot      `json:"powerSnapshot,omitempty"`
+	PowerDevice        *power.Device        `json:"powerDevice,omitempty"`
+	PowerEnergyMiliJ   uint64               `json:"powerEnergyMillijoules,omitempty"`
 }
 
 type AdminEnrollmentRequest struct {
@@ -486,6 +500,66 @@ func (c *Client) AdminRevoke(ctx context.Context, id string) error {
 		return ErrUnavailable
 	}
 	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionAdminRevoke, AdminDeviceID: id}
+	_, err := c.callRequest(ctx, req)
+	return err
+}
+
+func (c *Client) PowerStatus(ctx context.Context) (power.Snapshot, error) {
+	if c == nil || c.transport == nil {
+		return power.Snapshot{}, ErrUnavailable
+	}
+	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionPowerStatus}
+	r, err := c.callRequest(ctx, req)
+	if err != nil {
+		return power.Snapshot{}, err
+	}
+	if r.PowerSnapshot == nil {
+		return power.Snapshot{}, errors.New("service response has no power snapshot")
+	}
+	return *r.PowerSnapshot, nil
+}
+
+func (c *Client) SetPower(ctx context.Context, req power.SetRequest) (power.Device, error) {
+	if c == nil || c.transport == nil {
+		return power.Device{}, ErrUnavailable
+	}
+	wire := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionPowerSet, PowerRequest: &req}
+	r, err := c.callRequest(ctx, wire)
+	if err != nil {
+		return power.Device{}, err
+	}
+	if r.PowerDevice == nil {
+		return power.Device{}, errors.New("service response has no power device")
+	}
+	return *r.PowerDevice, nil
+}
+
+func (c *Client) RestorePower(ctx context.Context, id gpu.Identity) error {
+	if c == nil || c.transport == nil {
+		return ErrUnavailable
+	}
+	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionPowerRestore, PowerIdentity: id}
+	_, err := c.callRequest(ctx, req)
+	return err
+}
+
+func (c *Client) PowerEnergy(ctx context.Context, id gpu.Identity) (uint64, error) {
+	if c == nil || c.transport == nil {
+		return 0, ErrUnavailable
+	}
+	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionPowerEnergy, PowerIdentity: id}
+	r, err := c.callRequest(ctx, req)
+	if err != nil {
+		return 0, err
+	}
+	return r.PowerEnergyMiliJ, nil
+}
+
+func (c *Client) SetPowerAutomatic(ctx context.Context, enabled bool) error {
+	if c == nil || c.transport == nil {
+		return ErrUnavailable
+	}
+	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionPowerAutomatic, PowerAutomatic: &enabled}
 	_, err := c.callRequest(ctx, req)
 	return err
 }
