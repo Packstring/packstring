@@ -203,7 +203,14 @@
   const moeExpertCount = $derived(Object.values(detail?.fits ?? {}).find((f) => f?.done && f.expertCount > 0)?.expertCount ?? 0);
 </script>
 
-<section class="panel">
+<header class="page-head">
+  <div>
+    <h1>Explore</h1>
+    <p>Find GGUF models on Hugging Face, see which of your GPUs each quantisation fits on, and download them.</p>
+  </div>
+</header>
+
+<section class="explore">
   {#if downloads.length}
     <div class="downloads">
       {#each downloads as d (d.key)}
@@ -247,8 +254,8 @@
         <input type="password" autocomplete="off" spellcheck="false" placeholder="hf_…" bind:value={tokenInput} />
       </label>
       <div class="row">
-        <button class="primary" type="submit" disabled={tokenBusy || !tokenInput.trim()}>{tokenBusy ? 'Checking…' : 'Save token'}</button>
-        <button type="button" onclick={() => { showToken = false; tokenInput = ''; tokenError = ''; }}>Cancel</button>
+        <button class="primary sm" type="submit" disabled={tokenBusy || !tokenInput.trim()}>{tokenBusy ? 'Checking…' : 'Save token'}</button>
+        <button type="button" class="sm" onclick={() => { showToken = false; tokenInput = ''; tokenError = ''; }}>Cancel</button>
       </div>
       <p class="muted small">Packstring checks it with Hugging Face, stores it encrypted for your Windows account, and sends it only to huggingface.co.</p>
       {#if tokenError}<p class="err small">{tokenError}</p>{/if}
@@ -257,11 +264,11 @@
   {#if tokenError && !showToken}<p class="err small">{tokenError}</p>{/if}
 
   <div class="split-view">
-    <div class="left">
+    <div class="left card">
       <input class="search" placeholder="Search Hugging Face for GGUF models" bind:value={query} />
       <div class="row wrap filters" role="group" aria-label="Filter by task">
         {#each taskOptions as option}
-          <button class:active={task === option.value} aria-pressed={task === option.value} onclick={() => (task = option.value)}>{option.label}</button>
+          <button class="chip-btn" class:active={task === option.value} aria-pressed={task === option.value} onclick={() => (task = option.value)}>{option.label}</button>
         {/each}
         <label class="toggle"><input type="checkbox" bind:checked={moeOnly} /> MoE only</label>
       </div>
@@ -293,7 +300,7 @@
       </div>
     </div>
 
-    <div class="detail">
+    <div class="detail card">
       {#if loadingDetail}
         <p class="muted pad">Loading {selected}…</p>
       {:else if detailError}
@@ -310,7 +317,7 @@
           <span class="chip">♥ {compact(detail.likes)}</span>
           <span class="chip">Updated {ago(detail.updated)}</span>
           {#if detail.gated}<span class="chip warn">Gated</span>{/if}
-          <button onclick={() => ExploreService.OpenWeb(detail!.id)}>Open on Hugging Face ↗</button>
+          <button class="sm" onclick={() => ExploreService.OpenWeb(detail!.id)}>Open on Hugging Face ↗</button>
         </div>
 
         <div class="row wrap chips small">
@@ -377,7 +384,7 @@
               </select>
             </label>
             {#if detail.inLibrary?.[quant.id]}
-              <p class="ok small">Already downloaded: {detail.inLibrary[quant.id]}. <button class="link" onclick={() => onOpenModels?.()}>Load it from Models</button></p>
+              <p class="ok small">Already downloaded: {detail.inLibrary[quant.id]}. <button class="link" onclick={() => onOpenModels?.()}>Load it from the Library</button></p>
             {:else}
               <button class="primary" disabled={jobFor(quant.id)?.state === 'running' || !folder} onclick={() => jobFor(quant.id)?.state === 'paused' ? resumeDownload(jobFor(quant.id)!.key) : download()}>
                 {jobFor(quant.id)?.state === 'running' ? 'Downloading…' : jobFor(quant.id)?.state === 'paused' ? 'Resume download' : `Download ${quant.label} · ${gb(quant.bytes + (withVision && detail.mmproj?.length ? detail.mmproj[0].size : 0))} GB`}
@@ -405,81 +412,77 @@
 </section>
 
 <style>
-  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: grid; gap: 12px; }
-  h3 { font-size: 18px; }
-  h4 { font-size: 14px; margin: 4px 0 0; font-weight: 600; }
+  .explore { display: grid; gap: var(--sp-3); }
+  h3 { font-size: var(--fs-xl); }
+  h4 { font-size: var(--fs-md); margin: var(--sp-1) 0 0; font-weight: 600; }
   p { margin: 0; }
-  .row { display: flex; align-items: center; gap: 8px; }
-  .between { justify-content: space-between; }
+  .row { display: flex; align-items: center; gap: var(--sp-2); }
   .wrap { flex-wrap: wrap; }
-  .muted { color: var(--muted); }
-  .small { font-size: 12px; }
-  .err { color: var(--err); }
-  .warn { color: var(--warn); }
-  .ok { color: var(--ok); }
-  .pad { padding: 12px; }
+  .pad { padding: var(--sp-3); }
   .nowrap { white-space: nowrap; }
   .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  input:not([type='checkbox']), select { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); min-width: 0; }
-  button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); cursor: pointer; }
-  button:disabled { opacity: 0.5; cursor: default; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; justify-self: end; padding: 8px 16px; }
-  button.link { border: none; background: none; padding: 0; color: var(--accent); }
+  input:not([type='checkbox']), select { min-width: 0; }
+  button.primary { justify-self: end; }
 
-  .downloads { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
-  .dl { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: grid; gap: 4px; background: var(--bg); }
-  .bar { height: 6px; border-radius: 3px; background: var(--code-bg); overflow: hidden; }
-  .bar .fill { height: 100%; background: var(--accent); transition: width 0.4s; }
+  .downloads { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--sp-2); }
+  .dl { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-2) 10px; display: grid; gap: var(--sp-1); background: var(--surface); box-shadow: var(--shadow-sm); }
+  .bar { height: 6px; border-radius: var(--r-pill); background: var(--surface-2); overflow: hidden; }
+  .bar .fill { height: 100%; background: var(--accent); border-radius: var(--r-pill); transition: width 0.4s; }
   .bar .fill.done { background: var(--ok); }
   .bar .fill.failed { background: var(--err); }
 
-  .split-view { display: grid; grid-template-columns: minmax(280px, 2fr) 3fr; gap: 12px; }
-  @media (max-width: 860px) { .split-view { grid-template-columns: 1fr; } }
-  .left { display: grid; gap: 8px; align-content: start; min-width: 0; }
-  .search { width: 100%; padding: 8px 10px; }
-  .filters { gap: 5px; }
-  .filters button.active { color: var(--accent); border-color: var(--accent); background: var(--panel); }
-  .toggle { display: inline-flex; align-items: center; gap: 5px; margin-left: 4px; font-size: 12px; }
-  .list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden auto; max-height: max(260px, 64vh); background: var(--bg); }
-  .item { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--border); border-radius: 0; padding: 10px 12px; background: none; }
-  .item .row { min-width: 0; }
-  .item.sel { background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+  .account { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--sp-3); }
+  .token { display: grid; gap: var(--sp-2); border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-3); background: var(--surface); max-width: 640px; }
+  .token label { display: grid; gap: 6px; }
+  .token input { font-family: var(--mono); }
+  .token .primary { justify-self: start; }
 
-  /* The panel grows with its content and the window scrolls; only the
+  .split-view { display: grid; grid-template-columns: minmax(280px, 2fr) 3fr; gap: var(--sp-3); align-items: start; }
+  @media (max-width: 860px) { .split-view { grid-template-columns: 1fr; } }
+  .left { display: grid; gap: var(--sp-2); align-content: start; min-width: 0; }
+  .search { width: 100%; }
+  .filters { gap: var(--sp-1); }
+  .chip-btn { padding: 2px 10px; border-radius: var(--r-pill); border: 1px solid var(--border-strong); background: var(--surface); color: var(--muted); font-size: var(--fs-sm); }
+  .chip-btn.active { color: var(--accent); border-color: transparent; background: var(--accent-soft); }
+  .toggle { display: inline-flex; align-items: center; gap: 5px; margin-left: var(--sp-1); font-size: var(--fs-sm); color: var(--muted); }
+  .list { border: 1px solid var(--border); border-radius: var(--r-md); overflow: hidden auto; max-height: max(260px, 64vh); }
+  .item { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--border); border-radius: 0; padding: var(--sp-2) var(--sp-3); background: none; }
+  .item:last-child { border-bottom: 0; }
+  .item:hover { background: var(--surface-2); }
+  .item .row { min-width: 0; }
+  .item.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+
+  /* The card grows with its content and the window scrolls; only the
      quant list has its own scroll, so nothing gets squashed on small screens. */
-  .detail { border: 1px solid var(--border); border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .detail { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
   .detail > * { flex: none; }
   .chips { gap: 6px; }
-  .chip { border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
-  .chip.cap { color: var(--accent); border-color: var(--accent); }
-  .chip.warn { color: var(--warn); border-color: var(--warn); }
+  .chip { border-radius: var(--r-pill); padding: 2px 10px; font-size: var(--fs-sm); background: var(--surface-2); color: var(--muted); }
+  .chip.cap { color: var(--accent); background: var(--accent-soft); }
+  .chip.warn { color: var(--warn); background: var(--warn-soft); }
 
-  .quants { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow: hidden auto; max-height: max(220px, 45vh); }
-  .quant { flex: none; display: grid; grid-template-columns: minmax(0, 1.3fr) auto minmax(0, 1.4fr) auto; align-items: center; gap: 6px 10px; text-align: left; border: none; border-bottom: 1px solid var(--border); border-radius: 0; padding: 8px 10px; background: none; }
-  .quant .fitcell { font-size: 11px; gap: 2px 8px; }
+  .quants { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--r-md); overflow: hidden auto; max-height: max(220px, 45vh); }
+  .quant { flex: none; display: grid; grid-template-columns: minmax(0, 1.3fr) auto minmax(0, 1.4fr) auto; align-items: center; gap: 6px 10px; text-align: left; border: none; border-bottom: 1px solid var(--border); border-radius: 0; padding: var(--sp-2) 10px; background: none; }
+  .quant:last-child { border-bottom: 0; }
+  .quant:hover { background: var(--surface-2); }
+  .quant .fitcell { font-size: var(--fs-xs); gap: 2px var(--sp-2); }
   .quant .tags { flex-wrap: nowrap; }
-  .quant.sel { background: var(--bg); box-shadow: inset 3px 0 0 var(--accent); }
+  .quant.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
   .ql { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .fitcell { display: flex; gap: 8px; flex-wrap: wrap; }
+  .fitcell { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
   .tags { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
-  .tag { border: 1px solid var(--border); border-radius: 999px; padding: 0 8px; font-size: 11px; }
-  .tag.rec { color: var(--accent); border-color: var(--accent); }
-  .tag.on { color: var(--ok); border-color: var(--ok); }
-  .fit { font-size: 11px; padding: 0 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
-  .fit.fits { color: var(--ok); }
-  .fit.fits-when-free { color: var(--warn); }
-  .fit.split { color: var(--accent); }
-  .fit.too-big { color: var(--err); }
-  .dot { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-  .dot::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .tag, .fit { border-radius: var(--r-pill); padding: 0 var(--sp-2); font-size: var(--fs-xs); white-space: nowrap; background: var(--surface-2); color: var(--muted); }
+  .tag.rec { color: var(--accent); background: var(--accent-soft); }
+  .tag.on { color: var(--ok); background: var(--ok-soft); }
+  .fit.fits { color: var(--ok); background: var(--ok-soft); }
+  .fit.fits-when-free { color: var(--warn); background: var(--warn-soft); }
+  .fit.split { color: var(--accent); background: var(--accent-soft); }
+  .fit.too-big { color: var(--err); background: var(--err-soft); }
+  .dot { display: inline-flex; align-items: center; gap: var(--sp-1); white-space: nowrap; }
+  .dot::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--subtle); }
   .dot.fits::before { background: var(--ok); }
   .dot.fits-when-free::before { background: var(--warn); }
   .dot.too-big::before { background: var(--err); }
-  .account { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-  .token { display: grid; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg); max-width: 640px; }
-  .token label { display: grid; gap: 6px; }
-  .token input { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; }
-  .token .primary { justify-self: start; padding: 5px 14px; }
-  .readme-box { border: 1px solid var(--border); border-radius: 8px; padding: 4px 16px; background: var(--bg); }
-  .download { display: grid; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg); }
+  .readme-box { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-1) var(--sp-4); }
+  .download { display: grid; gap: var(--sp-2); border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-3); background: var(--surface-2); }
 </style>
