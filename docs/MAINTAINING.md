@@ -61,9 +61,14 @@ Release builds are made by the GitHub Actions workflow in [`.github/workflows/re
 
 1. checks Go tests and vet;
 2. generates the Wails bindings and checks the frontend;
-3. builds `bin/packstring.exe`;
-4. packages the Windows zip and its SHA-256 file; and
-5. cross-compiles the Linux agent tarball.
+3. generates `THIRD_PARTY_LICENSES.txt` from the linked Go modules and the production npm packages (`internal/cmd/third-party-notices`);
+4. builds `bin/packstring.exe`;
+5. packages the Windows zip with `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md` and `THIRD_PARTY_LICENSES.txt`, plus its SHA-256 file;
+6. cross-compiles the Linux agent tarball with the same licence files;
+7. checks that both archives contain those files; and
+8. in the public repo only, attests the build provenance of the exe, the zip and the tarball (`gh attestation verify`).
+
+When you add a dependency, the generated file picks it up automatically. Add it to the overview table in `THIRD_PARTY_NOTICES.md` if it's a main component, or if you use it under one of several licences.
 
 The first public releases are unsigned. SignPath Foundation signing is planned for a later release.
 

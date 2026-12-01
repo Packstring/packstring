@@ -107,14 +107,6 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go test ./internal/... -v
 
-      # Dry run of the release's Linux agent tarball (release.yml runs the
-      # same command on tags), so packaging breaks show up before a release.
-      - name: Package Linux agent (dry run)
-        run: |
-          go run ./internal/cmd/package-agent -version 0.0.0-ci -out dist
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          tar -tvzf dist/packstring-agent-0.0.0-ci-linux-amd64.tar.gz
-
       - name: Generate bindings
         run: wails3 generate bindings -ts -i -clean=true
 
@@ -125,8 +117,21 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run check
 
+      - name: Generate third-party license texts
+        run: |
+          go run ./internal/cmd/third-party-notices -out dist/THIRD_PARTY_LICENSES.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - name: Build app
         run: wails3 build
+
+      - name: Package Linux agent (licence dry run)
+        run: |
+          # package-agent writes text files with LF, whatever the checkout's line endings.
+          go run ./internal/cmd/package-agent -version 0.0.0-ci -out dist -licenses dist/THIRD_PARTY_LICENSES.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          tar -tvzf dist/packstring-agent-0.0.0-ci-linux-amd64.tar.gz
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       # The top-level package embeds frontend/dist, so it only compiles after
       # the app build has produced it.

@@ -1015,23 +1015,26 @@
   const buildBytes = $derived(builds.reduce((sum, b) => sum + b.sizeBytes, 0));
 </script>
 
-<section class="panel">
-  <div class="row between wrap">
-    <h2>Models</h2>
-    <div class="row wrap">
-      <input class="search" placeholder="Search models" bind:value={query} />
-      <label class="small"><input type="checkbox" bind:checked={fitsOnly} /> Fits only</label>
-      <button onclick={addFolder}>Add folder…</button>
-    </div>
+<header class="page-head">
+  <div>
+    <h1>Library</h1>
+    <p>The .gguf files in your model folders, which GPU each one fits on, and adding them to llama-swap.</p>
   </div>
+  <div class="actions">
+    <input class="search" placeholder="Search models" bind:value={query} />
+    <label class="check"><input type="checkbox" bind:checked={fitsOnly} /> Fits only</label>
+    <button onclick={addFolder}>Add folder…</button>
+  </div>
+</header>
 
-  <section class="preset-box">
+<section class="library">
+  <section class="card preset-box">
     <div class="row between wrap">
       <div>
         <h3>Presets</h3>
         <span class="muted small">Reusable llama-server settings for different kinds of work.</span>
       </div>
-      <button onclick={() => (showPresets = !showPresets)}>{showPresets ? 'Hide presets' : 'Manage presets'}</button>
+      <button class="sm" onclick={() => (showPresets = !showPresets)}>{showPresets ? 'Hide presets' : 'Manage presets'}</button>
     </div>
     {#if showPresets}
       <div class="preset-layout">
@@ -1048,10 +1051,10 @@
             <div class="row between wrap">
               <div><h3>{viewedPreset.name}</h3><p class="muted small">{viewedPreset.description}</p></div>
               <div class="row">
-                <button onclick={() => copyPreset(viewedPreset!)}>Copy…</button>
+                <button class="sm" onclick={() => copyPreset(viewedPreset!)}>Copy…</button>
                 {#if !viewedPreset.builtIn}
-                  <button onclick={() => renamePreset(viewedPreset!)}>Rename…</button>
-                  <button class="danger" disabled={presetDialogBusy} onclick={() => deletePreset(viewedPreset!.name)}>{deletePresetName === viewedPreset.name ? 'Delete?' : 'Delete'}</button>
+                  <button class="sm" onclick={() => renamePreset(viewedPreset!)}>Rename…</button>
+                  <button class="danger sm" disabled={presetDialogBusy} onclick={() => deletePreset(viewedPreset!.name)}>{deletePresetName === viewedPreset.name ? 'Delete?' : 'Delete'}</button>
                 {/if}
               </div>
             </div>
@@ -1154,7 +1157,7 @@
       {/if}
     </div>
 
-    <div class="detail">
+    <div class="detail card">
       {#if !selected}
         <p class="muted pad">Pick a model to see where it fits and load it onto a GPU.</p>
       {:else}
@@ -1595,9 +1598,9 @@
     </div>
   {/if}
 
-  <button class="link" onclick={() => (showBuilds ? (showBuilds = false) : openBuilds())}>llama-server builds ({builds.length} · {formatBytes(buildBytes)}) {showBuilds ? '▴' : '▾'}</button>
+  <button class="link builds-toggle" onclick={() => (showBuilds ? (showBuilds = false) : openBuilds())}>llama-server builds ({builds.length} · {formatBytes(buildBytes)}) {showBuilds ? '▴' : '▾'}</button>
   {#if showBuilds}
-    <div class="official">
+    <div class="card official">
       <div class="row between wrap">
         <h3>Official llama.cpp builds</h3>
         {#if release}
@@ -1639,7 +1642,7 @@
       {#if buildError}<p class="err small">{buildError}</p>{/if}
     </div>
 
-    <table class="builds small">
+    <table class="table builds small">
       <thead><tr><th>Build</th><th>From</th><th>Size</th><th>Devices</th><th></th></tr></thead>
       <tbody>
         {#each builds as b (b.path)}
@@ -1657,141 +1660,142 @@
         {/each}
       </tbody>
     </table>
-    <button onclick={addBuild}>Add your own llama-server build…</button>
+    <button class="add-build" onclick={addBuild}>Add your own llama-server build…</button>
   {/if}
 </section>
 
 <style>
-  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: grid; gap: 12px; }
-  h2 { font-size: 16px; }
-  h3 { font-size: 15px; }
+  .library { display: grid; gap: var(--sp-3); }
+  h3 { font-size: var(--fs-lg); }
+  h4 { font-size: var(--fs-md); }
   p { margin: 0; }
-  .row { display: flex; align-items: center; gap: 8px; }
-  .between { justify-content: space-between; }
+  .row { display: flex; align-items: center; gap: var(--sp-2); }
   .wrap { flex-wrap: wrap; }
-  .muted { color: var(--muted); }
-  .small { font-size: 12px; }
-  .err { color: var(--err); }
-  .warn { color: var(--warn); }
-  .pad { padding: 12px; }
+  .pad { padding: var(--sp-3); }
   .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  code { font-size: 11px; }
-
-  input:not([type='checkbox']):not([type='range']), select { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); min-width: 0; }
-  button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); cursor: pointer; }
-  button:disabled { opacity: 0.5; cursor: default; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button.link { border: none; background: none; padding: 0; color: var(--accent); text-align: left; }
+  code { font-size: var(--fs-xs); }
+  input:not([type='checkbox']):not([type='range']), select { min-width: 0; }
   .search { width: 220px; }
+  .check { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: var(--fs-sm); white-space: nowrap; }
 
-  .preset-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 10px; }
+  .preset-box { display: grid; gap: 10px; }
+  .preset-box h3 { margin: 0; }
   .preset-layout { display: grid; grid-template-columns: minmax(180px, 1fr) 2fr; gap: 10px; }
   @media (max-width: 700px) { .preset-layout { grid-template-columns: 1fr; } }
-  .preset-list, .preset-detail { border: 1px solid var(--border); border-radius: 7px; min-width: 0; }
-  .preset-list { overflow: hidden auto; max-height: 220px; background: var(--bg); }
+  .preset-list, .preset-detail { border: 1px solid var(--border); border-radius: var(--r-md); min-width: 0; }
+  .preset-list { overflow: hidden auto; max-height: 220px; }
   .preset-item { display: grid; gap: 2px; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--border); border-radius: 0; background: none; }
-  .preset-item.sel { background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+  .preset-item:last-child { border-bottom: 0; }
+  .preset-item.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
   .preset-item .row { min-width: 0; }
   .preset-detail { padding: 10px; display: grid; gap: 10px; align-content: start; }
-  .preset-detail h3 { margin: 0; }
   .option-list { display: flex; flex-wrap: wrap; gap: 5px; }
-  .option-list code { border: 1px solid var(--border); border-radius: 5px; padding: 3px 6px; background: var(--code-bg); }
+  .option-list code { border-radius: var(--r-sm); padding: 3px 6px; background: var(--code-bg); }
   .configured-presets { display: grid; gap: 5px; }
   .configured-row { border-top: 1px solid var(--border); padding-top: 5px; }
   .switch-row { width: 100%; }
-  .storage { margin-top: -4px; }
-  .danger { color: var(--err); }
-  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 50; padding: 16px; }
-  .dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; width: min(520px, 100%); display: grid; gap: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.25); }
-  .dialog h2 { font-size: 16px; margin: 0; }
-  .buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
+  .storage { margin-top: calc(-1 * var(--sp-1)); }
+  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 50; padding: var(--sp-4); }
+  .dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-4) var(--sp-5); width: min(520px, 100%); display: grid; gap: 10px; box-shadow: var(--shadow-lg); }
+  .dialog h2 { margin: 0; }
+  .buttons { display: flex; gap: var(--sp-2); justify-content: flex-end; flex-wrap: wrap; margin-top: var(--sp-1); }
 
   .dirs { display: flex; flex-wrap: wrap; gap: 6px; }
-  .chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 4px 2px 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .chip.missing { color: var(--err); }
+  .chip { display: inline-flex; align-items: center; gap: var(--sp-1); border-radius: var(--r-pill); padding: 2px var(--sp-1) 2px 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--surface); border: 1px solid var(--border); }
+  .chip.missing { color: var(--err); background: var(--err-soft); border-color: transparent; }
   .chip .x { border: none; background: none; padding: 0 6px; color: var(--muted); }
+  .chip .x:hover { color: var(--err); }
 
-  .split-view { display: grid; grid-template-columns: minmax(260px, 2fr) 3fr; gap: 12px; min-height: 360px; }
+  .split-view { display: grid; grid-template-columns: minmax(260px, 2fr) 3fr; gap: var(--sp-3); min-height: 360px; }
   @media (max-width: 860px) { .split-view { grid-template-columns: 1fr; } }
-  .list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden auto; max-height: 62vh; background: var(--bg); min-width: 0; }
-  .item { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--border); border-radius: 0; padding: 10px 12px; background: none; }
+  .list { border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden auto; max-height: 62vh; background: var(--surface); min-width: 0; box-shadow: var(--shadow-sm); }
+  .item { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--border); border-radius: 0; padding: 10px var(--sp-3); background: none; }
+  .item:hover { background: var(--surface-2); }
   .item .row { min-width: 0; }
   .item .fit { flex: none; }
-  .item.sel { background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+  .item.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
   .meta { gap: 2px 10px; color: var(--muted); }
-  .tag { border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
-  .tag.on { color: var(--ok); border-color: var(--ok); }
+  .tag { border-radius: var(--r-pill); padding: 0 6px; background: var(--surface-2); }
+  .tag.on { color: var(--ok); background: var(--ok-soft); }
 
-  .fit { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
-  .fit.fits, .fit.loaded { color: var(--ok); }
-  .fit.tight { color: var(--warn); }
-  .fit.fits-when-free { color: var(--warn); }
-  .fit.split { color: var(--accent); }
-  .fit.wont-fit { color: var(--err); }
-  .dot { display: inline-flex; align-items: center; gap: 4px; }
-  .dot::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .fit { font-size: var(--fs-xs); padding: 1px var(--sp-2); border-radius: var(--r-pill); white-space: nowrap; background: var(--surface-2); color: var(--muted); }
+  .fit.fits, .fit.loaded { color: var(--ok); background: var(--ok-soft); }
+  .fit.tight { color: var(--warn); background: var(--warn-soft); }
+  .fit.fits-when-free { color: var(--warn); background: var(--warn-soft); }
+  .fit.split { color: var(--accent); background: var(--accent-soft); }
+  .fit.wont-fit { color: var(--err); background: var(--err-soft); }
+  .fit.too-big { color: var(--err); background: var(--err-soft); }
+  .dot { display: inline-flex; align-items: center; gap: var(--sp-1); }
+  .dot::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--subtle); }
   .dot.fits::before, .dot.loaded::before { background: var(--ok); }
   .dot.tight::before { background: var(--warn); }
   .dot.fits-when-free::before { background: var(--warn); }
   .dot.wont-fit::before { background: var(--err); }
   .dot.too-big::before { background: var(--err); }
-  .hidden { margin: 0 12px 12px; padding-left: 16px; color: var(--muted); display: grid; gap: 2px; }
+  .hidden { margin: 0 var(--sp-3) var(--sp-3); padding-left: var(--sp-4); color: var(--muted); display: grid; gap: 2px; }
 
-  .detail { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 12px; align-content: start; overflow-y: auto; max-height: 62vh; }
-  .field { display: grid; gap: 4px; }
-  .field.check { display: flex; align-items: center; gap: 8px; }
-  .lbl { font-size: 12px; color: var(--muted); }
-  .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+  /* max-content rows: otherwise the grid squashes the clipped title rows to 0 to fit max-height. */
+  .detail { display: grid; grid-auto-rows: max-content; gap: var(--sp-3); align-content: start; overflow-y: auto; max-height: 62vh; min-width: 0; }
+  button.link { text-align: left; }
+  .detail > button.link { justify-self: start; }
+  .field { display: grid; gap: var(--sp-1); }
+  .field.check { display: flex; align-items: center; gap: var(--sp-2); }
+  .lbl { font-size: var(--fs-sm); color: var(--muted); }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--sp-3); }
   .grid2 .wide { grid-column: 1 / -1; }
   .gpu-btn { display: inline-flex; align-items: center; gap: 6px; }
-  .gpu-btn.on { border-color: var(--accent); background: var(--panel); box-shadow: inset 0 0 0 1px var(--accent); }
+  .gpu-btn.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 
-  .benchmark-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 10px; background: var(--bg); }
-  .benchmark-box h3 { margin: 0; }
+  .benchmark-box, .recommendation-box { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-3); display: grid; gap: 10px; background: var(--surface-2); }
+  .recommendation-box { gap: var(--sp-2); }
+  .benchmark-box h3, .recommendation-box h3 { margin: 0; }
   .bench-builds { display: grid; gap: 5px; }
   .sweep-choices { display: grid; gap: 5px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
-  .sweep-summary { display: flex; gap: 10px; flex-wrap: wrap; border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
-  .sweep-skipped { display: grid; gap: 4px; margin-top: 6px; color: var(--muted); }
-  .active-sort { border-color: var(--accent); color: var(--accent); }
+  .sweep-summary { display: flex; gap: 10px; flex-wrap: wrap; border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-2); background: var(--surface); }
+  .sweep-skipped { display: grid; gap: var(--sp-1); margin-top: 6px; color: var(--muted); }
+  .active-sort { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
   input.num { width: 5em; }
   .bench-results { overflow-x: auto; }
-  .bench-results h4 { margin: 8px 0 4px; font-size: 13px; }
-  .bench-table { border-collapse: collapse; width: 100%; }
+  .bench-results h4 { margin: var(--sp-2) 0 var(--sp-1); }
+  .bench-table { border-collapse: collapse; width: 100%; background: var(--surface); }
   .bench-table th, .bench-table td { text-align: left; padding: 5px 7px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: nowrap; }
-  .bench-table .fastest-row { background: color-mix(in srgb, var(--ok) 8%, transparent); }
+  .bench-table th { color: var(--muted); font-weight: 600; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .03em; }
+  .bench-table .fastest-row { background: var(--ok-soft); }
   .bench-table .fastest-cell { color: var(--ok); font-weight: 600; }
 
-  .recommendation-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 8px; background: var(--bg); }
-  .recommendation-box h3 { margin: 0; }
-  .recommendation { display: grid; gap: 3px; width: 100%; text-align: left; background: var(--panel); }
+  .recommendation { display: grid; gap: 3px; width: 100%; text-align: left; background: var(--surface); }
   .recommendation.chosen { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-  .confidence { font-size: 11px; padding: 1px 7px; border: 1px solid currentColor; border-radius: 999px; }
-  .confidence.measured { color: var(--ok); }
-  .confidence.estimated { color: var(--accent); }
+  .confidence { font-size: var(--fs-xs); padding: 1px 7px; border-radius: var(--r-pill); background: var(--surface-2); }
+  .confidence.measured { color: var(--ok); background: var(--ok-soft); }
+  .confidence.estimated { color: var(--accent); background: var(--accent-soft); }
   .confidence.untested { color: var(--muted); }
 
   .needs { display: grid; gap: 10px; }
-  .need { display: grid; gap: 4px; }
-  .bar { position: relative; height: 10px; border-radius: 5px; background: var(--code-bg); overflow: hidden; }
-  .bar .used { position: absolute; inset: 0 auto 0 0; background: var(--border); }
+  .need { display: grid; gap: var(--sp-1); }
+  .bar { position: relative; height: 8px; border-radius: var(--r-pill); background: var(--surface-2); overflow: hidden; }
+  .bar .used { position: absolute; inset: 0 auto 0 0; background: var(--border-strong); }
   .bar .need-fill { position: absolute; top: 0; bottom: 0; opacity: 0.85; background: var(--ok); }
   .need-fill.tight { background: var(--warn); }
   .need-fill.wont-fit { background: var(--err); }
   .need-fill.fits-when-free { background: var(--warn); }
-  .fit-detail { border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; display: grid; gap: 3px; }
-  .issue { font-size: 12px; }
+  .need-fill.too-big { background: var(--err); }
+  .fit-detail { border: 1px solid var(--border); border-radius: var(--r-md); padding: 6px var(--sp-2); display: grid; gap: 3px; }
+  .issue { font-size: var(--fs-sm); }
   .issue.error { color: var(--err); }
   .issue.warning { color: var(--warn); }
   .issue.info { color: var(--muted); }
-  pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; white-space: pre-wrap; word-break: break-all; margin: 6px 0 0; font-size: 12px; }
-  .result { white-space: pre-wrap; font-size: 13px; }
+  pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px; white-space: pre-wrap; word-break: break-all; margin: 6px 0 0; font: var(--fs-sm)/1.4 var(--mono); }
+  .result { white-space: pre-wrap; }
 
-  .official { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 10px; }
+  .builds-toggle { justify-self: start; }
+  .official { display: grid; gap: 10px; }
+  .official h3 { margin: 0; }
   .flavors { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
-  .flavor { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 6px; align-content: start; background: var(--bg); }
+  .flavor { border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px; display: grid; gap: 6px; align-content: start; }
   .flavor button { justify-self: start; }
-  .ok { color: var(--ok); }
   a { color: var(--accent); }
-  .builds { border-collapse: collapse; width: 100%; }
-  .builds th, .builds td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  /* separate + overflow so the rounded corners survive the table border. */
+  .builds { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); border-collapse: separate; border-spacing: 0; overflow: hidden; }
+  .builds td { vertical-align: top; }
+  .add-build { justify-self: start; }
 </style>

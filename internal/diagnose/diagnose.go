@@ -83,7 +83,7 @@ var rules = []rule{
 			}
 			return what + " can't be found.", []string{
 				"Check the file is still there: it may have been moved, renamed or deleted, or its drive isn't connected.",
-				"Re-add the model from the Models tab to point it at the right file.",
+				"Re-add the model from the Library page to point it at the right file.",
 			}
 		},
 	},

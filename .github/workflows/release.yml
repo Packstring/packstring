@@ -23,6 +23,10 @@ jobs:
     # The private repo publishes releases. The public mirror receives the same
     # tags but builds nothing until its PUBLISH_RELEASES variable is 'true'.
     if: github.repository == 'fredheathcote007/packstring' || vars.PUBLISH_RELEASES == 'true'
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     runs-on: ${{ (inputs.runner == 'github' || vars.RUNNER != 'self-hosted') && 'windows-latest' || fromJSON('["self-hosted","Windows"]') }}
     defaults:
       run:
@@ -85,6 +89,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run check
 
+      - name: Generate third-party license texts
+        run: |
+          go run ./internal/cmd/third-party-notices -out dist/THIRD_PARTY_LICENSES.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - name: Build app
         env:
           VERSION: ${{ steps.metadata.outputs.version }}
@@ -107,9 +116,28 @@ jobs:
             Write-Error "Build did not produce $exe"
             exit 1
           }
+          $staging = Join-Path $PWD 'dist\packstring-windows-amd64'
+          if (Test-Path -LiteralPath $staging) {
+            Remove-Item -LiteralPath $staging -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $staging -Force | Out-Null
+          $files = @(
+            @{ Source = $exe; Name = 'packstring.exe' },
+            @{ Source = (Join-Path $PWD 'LICENSE'); Name = 'LICENSE' },
+            @{ Source = (Join-Path $PWD 'NOTICE'); Name = 'NOTICE' },
+            @{ Source = (Join-Path $PWD 'THIRD_PARTY_NOTICES.md'); Name = 'THIRD_PARTY_NOTICES.md' },
+            @{ Source = (Join-Path $PWD 'dist\THIRD_PARTY_LICENSES.txt'); Name = 'THIRD_PARTY_LICENSES.txt' }
+          )
+          foreach ($file in $files) {
+            if (-not (Test-Path -LiteralPath $file.Source)) {
+              Write-Error "Release file is missing: $($file.Source)"
+              exit 1
+            }
+            Copy-Item -LiteralPath $file.Source -Destination (Join-Path $staging $file.Name)
+          }
           $zipName = "packstring-$env:VERSION-windows-amd64.zip"
           $checksumName = "$zipName.sha256"
-          Compress-Archive -LiteralPath $exe -DestinationPath $zipName -Force
+          Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zipName -Force
           $hash = Get-FileHash -LiteralPath $zipName -Algorithm SHA256
           # sha256sum format with a plain LF (Out-File would end it with CRLF).
           [IO.File]::WriteAllText((Join-Path $PWD $checksumName), "$($hash.Hash.ToLowerInvariant())  $zipName`n", [Text.Encoding]::ASCII)
@@ -119,7 +147,28 @@ jobs:
       - name: Package Linux agent
         env:
           VERSION: ${{ steps.metadata.outputs.version }}
-        run: go run ./internal/cmd/package-agent -version $env:VERSION -out dist
+        run: |
+          # package-agent writes text files with LF, whatever the checkout's line endings.
+          go run ./internal/cmd/package-agent -version $env:VERSION -out dist -licenses dist/THIRD_PARTY_LICENSES.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Verify release archive contents
+        env:
+          VERSION: ${{ steps.metadata.outputs.version }}
+        run: |
+          $zipName = "packstring-$env:VERSION-windows-amd64.zip"
+          $agentName = "dist/packstring-agent-$env:VERSION-linux-amd64.tar.gz"
+          go run ./internal/cmd/third-party-notices -check-archive $zipName -check-archive $agentName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Attest build provenance
+        if: github.repository == 'Packstring/packstring'
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: |
+            bin/packstring.exe
+            packstring-${{ steps.metadata.outputs.version }}-windows-amd64.zip
+            dist/packstring-agent-${{ steps.metadata.outputs.version }}-linux-amd64.tar.gz
 
       - name: Generate release notes
         env:

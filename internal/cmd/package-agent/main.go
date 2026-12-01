@@ -1,7 +1,7 @@
 // Command package-agent cross-compiles packstring-agent for Linux amd64 and
 // packs it with the files in packaging/linux into a release tarball:
 //
-//	go run ./internal/cmd/package-agent -version 0.1.25
+//	go run ./internal/cmd/package-agent -version 0.1.25 -licenses dist/THIRD_PARTY_LICENSES.txt
 //
 // writes dist/packstring-agent-0.1.25-linux-amd64.tar.gz and a sha256sum-style
 // .sha256 file next to it. It runs on Windows (the release runner), where the
@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -32,7 +33,8 @@ type file struct {
 	src  string
 	name string
 	mode int64
-	// text files must not contain CR: bash and systemd read them on Linux.
+	// text files are written with LF line endings: bash and systemd read
+	// them on Linux, and a Windows checkout may have converted them to CRLF.
 	text bool
 }
 
@@ -41,16 +43,20 @@ var versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-
 func main() {
 	version := flag.String("version", "", "release version without the leading v (for example 0.1.25)")
 	outDir := flag.String("out", "dist", "directory for the tarball and its .sha256")
+	licenses := flag.String("licenses", "", "generated third-party licence text file")
 	flag.Parse()
-	if err := run(*version, *outDir); err != nil {
+	if err := run(*version, *outDir, *licenses); err != nil {
 		fmt.Fprintln(os.Stderr, "package-agent:", err)
 		os.Exit(1)
 	}
 }
 
-func run(version, outDir string) error {
+func run(version, outDir, licensesPath string) error {
 	if !versionPattern.MatchString(version) {
 		return fmt.Errorf("-version %q must look like X.Y.Z or a semver prerelease", version)
+	}
+	if strings.TrimSpace(licensesPath) == "" {
+		return errors.New("-licenses is required")
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
@@ -70,6 +76,10 @@ func run(version, outDir string) error {
 		{src: filepath.Join("packaging", "linux", "install.sh"), name: "install.sh", mode: 0o755, text: true},
 		{src: filepath.Join("packaging", "linux", "agent.yaml"), name: "agent.yaml", mode: 0o644, text: true},
 		{src: filepath.Join("packaging", "linux", "packstring-agent.service"), name: "packstring-agent.service", mode: 0o644, text: true},
+		{src: "LICENSE", name: "LICENSE", mode: 0o644, text: true},
+		{src: "NOTICE", name: "NOTICE", mode: 0o644, text: true},
+		{src: "THIRD_PARTY_NOTICES.md", name: "THIRD_PARTY_NOTICES.md", mode: 0o644, text: true},
+		{src: licensesPath, name: "THIRD_PARTY_LICENSES.txt", mode: 0o644, text: true},
 	}
 	tarName := base + ".tar.gz"
 	tarPath := filepath.Join(outDir, tarName)
@@ -131,9 +141,12 @@ func writeTarball(path, dir string, files []file, modTime time.Time) (err error)
 		if err != nil {
 			return err
 		}
-		if f.text && bytes.IndexByte(data, '') >= 0 {
-			err = fmt.Errorf("%s has CR line endings; check out packaging/linux with LF (see .gitattributes)", f.src)
-			return err
+		if f.text {
+			data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+			if bytes.IndexByte(data, '\r') >= 0 {
+				err = fmt.Errorf("%s has a stray CR character", f.src)
+				return err
+			}
 		}
 		if err = tw.WriteHeader(&tar.Header{
 			Typeflag: tar.TypeReg, Name: dir + "/" + f.name, Mode: f.mode, Size: int64(len(data)),
