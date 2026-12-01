@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Clipboard, Events } from '@wailsio/runtime';
-  import { ExploreService, InstallerService, LANService, SupervisorService, UIService } from '../bindings/github.com/packstring/packstring';
-  import type { FirewallInfo, InstallInfo, LANInterface, LANKeyInfo, LANStatus, Settings, SupervisorInfo } from '../bindings/github.com/packstring/packstring/models';
+  import { ConfigService, CompanionService, ExploreService, InstallerService, LANService, SupervisorService, UIService } from '../bindings/github.com/packstring/packstring';
+  import type { ConfigPreview, FirewallInfo, InstallInfo, LANInterface, LANKeyInfo, LANStatus, Settings, SupervisorInfo } from '../bindings/github.com/packstring/packstring/models';
   import { SupervisorStatus } from '../bindings/events';
+  import { guardSave } from './saveGuardState.svelte';
+  import ConfigDiff from './ConfigDiff.svelte';
 
   let { onInstallSetup }: { onInstallSetup?: () => void } = $props();
 
@@ -27,11 +29,19 @@
   let version = $state('dev');
   let installInfo = $state<InstallInfo | null>(null);
   let installError = $state('');
+  let companionPreview = $state<ConfigPreview | null>(null);
+  let companionBusy = $state(false);
+  let companionError = $state('');
 
   const swState = $derived(info?.state ?? 'stopped');
   const canStart = $derived(!!info?.binary && (swState === 'stopped' || swState === 'crashed'));
   const running = $derived(swState === 'running');
   const serviceInstalled = $derived(info?.serviceInstalled ?? false);
+  const swapVersion = (value: string | undefined) => {
+    const match = String(value ?? '').match(/\d+/);
+    return match ? Number(match[0]) : 0;
+  };
+  const supports = (minimum: number) => swapVersion(info?.version) >= minimum;
 
   async function refreshLogs() {
     logs = (await SupervisorService.Logs(300)) ?? [];
@@ -275,6 +285,42 @@
   async function openReleases() {
     await ExploreService.OpenLink('https://github.com/Packstring/packstring/releases');
   }
+
+  async function previewCompanion() {
+    companionBusy = true;
+    companionError = '';
+    try {
+      companionPreview = await CompanionService.Preview();
+    } catch (e) {
+      companionError = String(e);
+    } finally {
+      companionBusy = false;
+    }
+  }
+
+  async function decideCompanion(save: boolean) {
+    const pending = companionPreview;
+    if (!pending) return;
+    if (!save) {
+      companionPreview = null;
+      return;
+    }
+    if (!(await guardSave('Writing companion settings to llama-swap'))) return;
+    companionBusy = true;
+    companionError = '';
+    try {
+      const result = await ConfigService.Save(pending.text, pending.baseHash, false);
+      if (!result.saved) {
+        companionError = result.conflict ? 'config.yaml changed before this preview was saved.' : result.problems?.[0]?.message || 'llama-swap rejected the companion config.';
+      } else {
+        companionPreview = null;
+      }
+    } catch (e) {
+      companionError = String(e);
+    } finally {
+      companionBusy = false;
+    }
+  }
 </script>
 
 <section class="panel">
@@ -296,6 +342,7 @@
 
   {#if info?.error && !running}<p class="err">{info.error}</p>{/if}
   {#if actionError}<p class="err">{actionError}</p>{/if}
+  {#if companionError}<p class="err">{companionError}</p>{/if}
   {#if info?.restoreMessage}<p class="restore-status {info.restoreState === 'failed' || info.restoreState === 'blocked' ? 'warn' : ''}">{info.restoreMessage}</p>{/if}
 
   <div class="muted small paths">
@@ -310,6 +357,21 @@
     <button class="link" onclick={toggleSettings}>
       {showSettings ? 'Hide' : 'Show'} settings
     </button>
+  </div>
+
+  <div class="companion-box">
+    <div class="row between">
+      <div>
+        <strong>Packstring companion</strong>
+        <p class="muted small">Packstring supplies placement; llama-swap keeps routing and runtime state.</p>
+      </div>
+      <button disabled={companionBusy || !running || !supports(273)} onclick={previewCompanion}>Write to llama-swap config</button>
+    </div>
+    <div class="companion-features" aria-label="llama-swap companion feature support">
+      <span class:available={supports(276)}>Peers · {supports(276) ? 'available' : 'needs llama-swap v276 or newer'}</span>
+      <span class:available={supports(273)}>Fit selectors · {supports(273) ? 'available' : 'needs llama-swap v273 or newer'}</span>
+      <span class:available={supports(278)}>Metrics · {supports(278) ? 'available' : 'needs llama-swap v278 or newer'}</span>
+    </div>
   </div>
 
   {#if showSettings && settings}
@@ -469,6 +531,19 @@
   {/if}
 </section>
 
+{#if companionPreview}
+  <ConfigDiff
+    original={companionPreview.current}
+    modified={companionPreview.text}
+    title="Review llama-swap companion settings"
+    notes={companionPreview.notes ?? []}
+    warnings={companionPreview.warnings ?? []}
+    error={companionError}
+    busy={companionBusy}
+    onDecision={decideCompanion}
+  />
+{/if}
+
 <style>
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: grid; gap: 10px; }
   .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -516,4 +591,8 @@
   .firewall { gap: 10px; }
   .fw-note code { word-break: break-all; }
   .service-box { display: grid; gap: 5px; grid-column: 1 / -1; border: 1px solid var(--border); border-radius: 6px; padding: 9px 10px; }
+  .companion-box { display: grid; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
+  .companion-features { display: flex; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+  .companion-features span { border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; }
+  .companion-features span.available { color: var(--ok); border-color: var(--ok); }
 </style>

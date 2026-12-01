@@ -1,6 +1,12 @@
 # Packstring
 
-Packstring is a Windows companion for [llama-swap](https://github.com/mostlygeek/llama-swap) and [llama.cpp](https://github.com/ggml-org/llama.cpp). It gives each GPU its own lane, supports split models across two cards, manages llama.cpp builds, and helps benchmark and tune them. It can run llama-swap as a Windows service, expose a keyed LAN API, and manage Linux hosts through `packstring-agent`.
+Run a different model on each GPU, including mixed NVIDIA and AMD cards, from one Windows app on top of llama-swap.
+
+<!-- Screenshots are added after the UI polish; uncomment when docs/media/*.png exist.
+![Two GPU lanes running different models](docs/media/lanes.png)
+-->
+
+Packstring is for people running llama-swap or llama.cpp on a Windows PC with more than one GPU. It also helps when a few machines need one view of their models and inference endpoints. It manages GPU lanes, official llama.cpp builds, service mode, and a keyed LAN API without becoming the chat client.
 
 Packstring does not replace llama-swap. It is not a chat app. Use a client such as Open WebUI or OpenCode for chat and other workflows.
 
@@ -13,12 +19,38 @@ Packstring does not replace llama-swap. It is not a chat app. Use a client such 
 - Finds existing llama.cpp builds and downloads official CUDA, ROCm/HIP, Vulkan and SYCL (Intel) Windows releases with SHA-256 checks.
 - ROCm builds may need AMD's HIP SDK. Packstring adds its runtime folder to the model's PATH when it finds the SDK.
 - Estimates VRAM use, recommends placements, benchmarks backends, and provides per-model tuning.
-- Saves sets of loaded models as workload profiles, and switches between them by hand or on a schedule.
+- Checks whether a model will fit before it loads, keeping a per-GPU headroom free (1.5 GiB by default). A load that clearly won't fit is refused with the numbers; integrated GPUs are left out unless you opt in.
+- Saves workload profiles and switches between them by hand or on a schedule.
+- Works with newer llama-swap features when they're available: shows llama-swap peers in the model catalogue, suggests `fit` and `spillover` selectors through the config preview, and shows llama-swap's own GPU readings. Each feature says which llama-swap version it needs.
 - Runs llama-swap in the desktop app or as the optional `PackstringLlamaSwap` Windows service.
-- Provides persistent logs, request history, failure diagnosis, and a config preview before changes are saved.
-- Exposes only the OpenAI-compatible inference routes through its optional LAN gateway. It never exposes llama-swap's management API.
-- Pairs with Linux hosts running `packstring-agent`: see their GPUs and models, browse one model catalogue across hosts, and load, unload or swap models remotely. Host administration is kept separate from inference traffic.
-- Includes an Explore page for Hugging Face GGUF models, with fit estimates, README text, and the model-card licence when Hugging Face provides one.
+- Keeps logs and request history, diagnoses model failures, and previews config changes before saving.
+- Exposes only OpenAI-compatible inference routes through its optional keyed LAN gateway. It never exposes llama-swap's management API.
+- Pairs with Linux hosts running `packstring-agent`: see their GPUs and models, browse one model catalogue across hosts, and load, unload or swap models remotely.
+- Includes an Explore page for Hugging Face GGUF models, with fit estimates and the model-card licence when Hugging Face provides one.
+
+<!-- Screenshots section: uncomment when docs/media/*.png exist.
+## Screenshots
+
+<table>
+  <tr>
+    <td><img src="docs/media/lanes.png" width="280" alt="GPU lanes"></td>
+    <td><img src="docs/media/performance.png" width="280" alt="Benchmark and tuning"></td>
+    <td><img src="docs/media/catalog.png" width="280" alt="Model catalogue across hosts"></td>
+  </tr>
+  <tr>
+    <td align="center">GPU lanes</td>
+    <td align="center">Benchmark and tuning</td>
+    <td align="center">Model catalogue across hosts</td>
+  </tr>
+</table>
+-->
+
+## How it compares
+
+- Running llama-swap by hand gives the upstream configuration surface. Packstring adds GPU lanes, placement forms, build management, and previews around it.
+- LM Studio is a polished chat app; Packstring is not a chat app. Packstring focuses on per-GPU lanes for llama-swap, including mixed NVIDIA and AMD cards.
+- If you use Ollama, Packstring is a different layer: it manages llama-swap and llama.cpp, with explicit device placement and official Windows builds.
+- Packstring can run llama-swap as a Windows service and expose a keyed LAN API that forwards only inference routes.
 
 ## Supported
 
@@ -35,6 +67,8 @@ Packstring does not promise that a particular driver, runtime, llama.cpp build, 
 ## Download and install
 
 Download the Windows zip from [Releases](https://github.com/Packstring/packstring/releases). There is no installer yet. You also need a compatible [llama-swap release](https://github.com/mostlygeek/llama-swap/releases).
+
+<!-- Add winget and Scoop install links here when the packages are published. -->
 
 Always check the checksum before running the app. Compare the output of this command with the matching `.sha256` file:
 

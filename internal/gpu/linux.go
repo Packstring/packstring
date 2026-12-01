@@ -60,7 +60,8 @@ func (l Linux) cards() ([]linuxCard, error) {
 		deviceID := readHexFile(filepath.Join(dev, "device"))
 		vendor := VendorFromPCI(vendorID)
 		total := bytesMiB(readIntFile(filepath.Join(dev, "mem_info_vram_total")))
-		integrated := vendor == "amd" && total > 0 && total <= 2048
+		shared := 0 // Linux's DRM interface does not expose a comparable budget.
+		integrated := LikelyIntegrated(vendor, total, shared)
 		out = append(out, linuxCard{card: name, dev: dev, gpu: GPU{Index: len(out), Name: fallbackName(vendor, deviceID), Vendor: vendor,
 			VendorID: vendorID, DeviceID: deviceID, PCI: pci, PCIBus: pciBusAddress(pci), TotalMiB: total, Integrated: integrated}})
 	}

@@ -11,7 +11,7 @@
 			"FileDescription": "Windows desktop GUI for llama-swap",
 			"LegalCopyright": "© 2026, The Packstring contributors",
 			"ProductName": "Packstring",
-			"Comments": "This is a comment"
+			"Comments": "Run a different model on each GPU, including mixed NVIDIA and AMD cards, from one Windows app on top of llama-swap."
 		}
 	}
 }

@@ -3,7 +3,7 @@
   import VendorTag from './VendorTag.svelte';
   import { onMount } from 'svelte';
   import { GPUService, LanesService, ModelsService, ProfilesService } from '../bindings/github.com/packstring/packstring';
-  import type { LanesView } from '../bindings/github.com/packstring/packstring/models';
+  import type { GPUPlacementSetting, LanesView } from '../bindings/github.com/packstring/packstring/models';
   import type { Profile, ProfilePreview, ProfileScheduleEntry, ProfileScheduleStatus, ProfileSwitchResult } from '../bindings/github.com/packstring/packstring/models';
   import type { Model } from '../bindings/github.com/packstring/packstring/internal/lanes/models';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
@@ -25,16 +25,48 @@
   let actionError = $state('');
   let firstLoad = $state(true);
   let now = $state(Date.now());
+  let preferenceError = $state('');
+  let preferenceMessage = $state('');
+  let preferenceBusy = $state(false);
+  // Edits live here, not in `view`: refresh() replaces `view` every 2 seconds.
+  let drafts = $state<Record<string, { headroomMiB: number; allowIntegrated: boolean }>>({});
+
+  function settingKey(s: GPUPlacementSetting) {
+    return s.identity.uuid || s.identity.pci || s.identity.name;
+  }
 
   async function refresh() {
     try {
       const [v, s] = await Promise.all([LanesService.Get(), GPUService.Sample()]);
       view = v;
+      for (const setting of v?.gpuSettings ?? []) {
+        const k = settingKey(setting);
+        if (!(k in drafts)) drafts[k] = { headroomMiB: setting.headroomMiB, allowIntegrated: setting.allowIntegrated };
+      }
       samples = Object.fromEntries((s ?? []).map((x) => [x.index, x]));
     } catch (e) {
       actionError = String(e);
     } finally {
       firstLoad = false;
+    }
+  }
+
+  async function saveGPUPreference(setting: GPUPlacementSetting) {
+    preferenceBusy = true;
+    preferenceError = '';
+    preferenceMessage = '';
+    try {
+      const k = settingKey(setting);
+      const d = drafts[k];
+      const mib = Math.round(Number(d.headroomMiB));
+      await LanesService.SaveGPUPreference(setting.identity, mib, d.allowIntegrated);
+      preferenceMessage = `Saved headroom for ${setting.gpu.name}.`;
+      delete drafts[k];
+      await refresh();
+    } catch (e) {
+      preferenceError = String(e);
+    } finally {
+      preferenceBusy = false;
     }
   }
 
@@ -714,6 +746,34 @@
   {/if}
 </section>
 
+<section class="panel gpu-settings">
+  <details>
+    <summary><h2>GPU headroom</h2> <span class="muted small">VRAM kept free on each card before a model loads</span></summary>
+    <p class="muted small">Vision models add 512 MiB for the projector. A load that clearly won't fit is refused; a tight fit loads with a warning.</p>
+    {#if preferenceError}<p class="err small">{preferenceError}</p>{/if}
+    {#if preferenceMessage}<p class="ok small">{preferenceMessage}</p>{/if}
+    <div class="gpu-preferences">
+      {#each view?.gpuSettings ?? [] as setting (settingKey(setting))}
+        {@const d = drafts[settingKey(setting)]}
+        {#if d}
+          <div class="gpu-preference">
+            <div class="row between"><strong>{setting.gpu.name}</strong>{#if setting.gpu.integrated}<span class="badge">iGPU</span>{/if}</div>
+            <label class="small">Headroom (MiB)
+              <input class="num" type="number" min="256" max="65536" step="256" bind:value={d.headroomMiB} />
+            </label>
+            {#if setting.gpu.integrated}
+              <label class="small"><input type="checkbox" bind:checked={d.allowIntegrated} /> Allow this iGPU as a placement target</label>
+            {/if}
+            <button class="sm" disabled={preferenceBusy} onclick={() => saveGPUPreference(setting)}>Save</button>
+          </div>
+        {/if}
+      {:else}
+        <span class="muted small">No GPUs detected yet.</span>
+      {/each}
+    </div>
+  </details>
+</section>
+
 <section class="panel profiles-panel">
   <div class="card-head">
     <div>
@@ -881,6 +941,14 @@
   .profiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--sp-3); }
   .profile-card { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-3); display: grid; gap: var(--sp-2); }
   .profile-models { display: grid; gap: var(--sp-1); max-height: 150px; overflow: auto; }
+  .gpu-settings summary { cursor: pointer; display: flex; align-items: baseline; gap: 10px; }
+  .gpu-settings summary h2 { display: inline; margin: 0; }
+  .gpu-settings details[open] summary { margin-bottom: var(--sp-2); }
+  .gpu-preferences { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--sp-3); margin-top: var(--sp-2); }
+  .gpu-preference { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-3); display: grid; gap: var(--sp-2); }
+  .gpu-preference label { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+  .gpu-preference input.num { width: 100px; }
+  .gpu-preference button { justify-self: start; }
   .profile-models label { overflow-wrap: anywhere; }
   .save-profile { justify-self: start; }
   .schedule-box { border-top: 1px solid var(--border); padding-top: var(--sp-3); display: grid; gap: var(--sp-2); }
