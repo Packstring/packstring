@@ -57,6 +57,9 @@
       minimap: { enabled: false },
       renderSideBySide: true,
       scrollBeyondLastLine: false,
+      // Font set here, not in CSS: Monaco measures text from its own options.
+      fontFamily: token('--mono'),
+      fontSize: 12,
     });
     editor.setModel({ original: originalModel, modified: modifiedModel });
     return () => {
@@ -98,8 +101,5 @@
   .err { margin: 0; }
   .editor { background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-md); min-height: 0; height: 100%; flex: 1 1 auto; overflow: hidden; }
   .editor :global(.monaco-editor), .editor :global(.monaco-editor-background), .editor :global(.monaco-editor .margin) { background: var(--code-bg) !important; }
-  .editor :global(.monaco-editor), .editor :global(.monaco-editor .view-lines), .editor :global(.monaco-editor .margin-view-overlays) { font-family: var(--mono) !important; font-size: var(--fs-xs) !important; }
-  .editor :global(.monaco-editor .line-insert .view-line span), .editor :global(.monaco-editor .line-insert span) { color: var(--ok) !important; }
-  .editor :global(.monaco-editor .line-delete .view-line span), .editor :global(.monaco-editor .line-delete span) { color: var(--err) !important; }
   .buttons { display: flex; gap: var(--sp-2); justify-content: flex-end; flex-wrap: wrap; margin-top: var(--sp-1); }
 </style>

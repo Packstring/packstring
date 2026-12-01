@@ -101,7 +101,7 @@
   const cachedAt = (h: CatalogHost) => (h.cachedAt && !h.cachedAt.startsWith('0001') ? h.cachedAt : '');
   const keyOf = (m: CatalogModel) => m.hostId + '/' + m.id;
   const hostTone = (state: string) => (state === 'online' ? 'ok' : state === 'connecting' ? '' : 'warn');
-  const modelTone = (status: string) => status === 'ready' ? 'ok' : ['starting', 'loading'].includes(status) ? 'warn' : status === 'failed' ? 'err' : '';
+  const modelTone = (status: string) => status === 'ready' ? 'ok' : ['starting', 'loading'].includes(status) ? 'warn' : ['failed', 'unavailable'].includes(status) ? 'err' : '';
 </script>
 
 <header class="page-head">
