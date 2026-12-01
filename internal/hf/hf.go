@@ -183,10 +183,14 @@ type apiModel struct {
 	Downloads    int             `json:"downloads"`
 	Likes        int             `json:"likes"`
 	LastModified string          `json:"lastModified"`
-	Gated        json.RawMessage `json:"gated"` // false, or "auto"/"manual"
-	Pipeline     string          `json:"pipeline_tag"`
-	Tags         []string        `json:"tags"`
-	GGUF         *struct {
+	Gated        json.RawMessage `json:"gated"`   // false, or "auto"/"manual"
+	License      any             `json:"license"` // a string or a list of strings
+	CardData     *struct {
+		License any `json:"license"`
+	} `json:"cardData"`
+	Pipeline string   `json:"pipeline_tag"`
+	Tags     []string `json:"tags"`
+	GGUF     *struct {
 		Total        int64  `json:"total"`
 		Architecture string `json:"architecture"`
 		ContextLen   int    `json:"context_length"`
@@ -355,6 +359,7 @@ type Detail struct {
 	Params    int64   `json:"params"`
 	Arch      string  `json:"arch"`
 	MaxCtx    int     `json:"maxCtx"`
+	License   string  `json:"license"`
 	Tools     bool    `json:"tools"`
 	Reasoning bool    `json:"reasoning"`
 	Quants    []Quant `json:"quants"`  // smallest first
@@ -402,7 +407,11 @@ func (c *Client) Detail(ctx context.Context, id string) (Detail, error) {
 	if err := c.getJSON(ctx, c.base()+"/api/models/"+id+"?blobs=true", &m); err != nil {
 		return Detail{}, err
 	}
-	d := Detail{Repo: m.repo(), WebURL: DefaultBase + "/" + id}
+	license := licenseText(m.License)
+	if license == "" && m.CardData != nil {
+		license = licenseText(m.CardData.License)
+	}
+	d := Detail{Repo: m.repo(), License: license, WebURL: DefaultBase + "/" + id}
 	if m.GGUF != nil {
 		d.Params, d.Arch, d.MaxCtx = m.GGUF.Total, m.GGUF.Architecture, m.GGUF.ContextLen
 		t := m.GGUF.ChatTemplate
@@ -644,4 +653,22 @@ func (c *Client) FileURL(id string, f File) string {
 		parts[i] = url.PathEscape(p)
 	}
 	return c.base() + "/" + id + "/resolve/main/" + strings.Join(parts, "/")
+}
+
+// licenseText turns Hugging Face's licence metadata, which is either a string
+// or a list of strings, into display text such as "apache-2.0, mit".
+func licenseText(v any) string {
+	switch t := v.(type) {
+	case string:
+		return strings.TrimSpace(t)
+	case []any:
+		var parts []string
+		for _, item := range t {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				parts = append(parts, strings.TrimSpace(s))
+			}
+		}
+		return strings.Join(parts, ", ")
+	}
+	return ""
 }

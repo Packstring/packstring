@@ -48,7 +48,7 @@ The same machine moves between the two (separate during the day, split for a big
 |---|---|
 | Chat / playground | Link to llama-swap's `/ui` playground |
 | ~~Hugging Face model download~~ | **Built** (Explore tab): search, quant picker with fit per GPU, README, resumable SHA-checked downloads, optional token for gated models |
-| Benchmarking / automatic split tuning | Roadmap Stage 3–4 ([#17](https://github.com/fredheathcote007/packstring/issues/17), [#27](https://github.com/fredheathcote007/packstring/issues/27)) |
+| Benchmarking / automatic split tuning | Roadmap Stage 3–4 (#17, #27) |
 | ~~Building or managing llama.cpp versions~~ | **Downloading is built:** official Vulkan / CUDA / ROCm releases, SHA-checked, plus finding existing builds. Building from source stays out of scope |
 | Vendor-specific extras (AMD ADLX/ROCm telemetry, Intel) | MVP covers NVIDIA **and AMD** through vendor-neutral Windows APIs (§6.4); richer per-vendor stats are help wanted |
 | macOS / Linux | Not blocked, but untested; llama-dash already covers servers |
@@ -277,7 +277,7 @@ The version-based plan this section had is replaced by [ROADMAP.md](ROADMAP.md):
 What happened to the original plan:
 
 - **v0.0 vertical slice:** done, and well past it (GPU lanes, drag-and-drop, Models library, Add model).
-- **v0.1 MVP:** most of §6 is built. Still open: service mode ([#9](https://github.com/fredheathcote007/packstring/issues/9)), the flag catalogue ([#12](https://github.com/fredheathcote007/packstring/issues/12)), failure diagnosis ([#7](https://github.com/fredheathcote007/packstring/issues/7)), a split model tested end to end ([#5](https://github.com/fredheathcote007/packstring/issues/5)), an installer and releases ([#2](https://github.com/fredheathcote007/packstring/issues/2)).
+- **v0.1 MVP:** most of §6 is built. Still open: service mode (#9), the flag catalogue (#12), failure diagnosis (#7), a split model tested end to end (#5), an installer and releases (#2).
 - **v0.3 HF browse/download and llama.cpp builds:** built early, because finding models and builds that fit was the first thing needed to replace LM Studio.
 - **v0.2 and Later** items are spread over Stages 3–4.
 
@@ -287,7 +287,7 @@ What happened to the original plan:
 2. A read-only `GET /api/config` (effective config after macros), so the GUI can show what llama-swap actually resolved.
 3. An explicit load endpoint (`POST /api/models/load/:id`) instead of sending a dummy request.
 4. Publishing `config-schema.json` as a versioned release asset.
-5. **A reload that keeps unchanged models running** (found in the [#4](https://github.com/fredheathcote007/packstring/issues/4) hardware test, [#31](https://github.com/fredheathcote007/packstring/issues/31)). Notes for whoever writes it:
+5. **A reload that keeps unchanged models running** (found in the #4 hardware test, #31). Notes for whoever writes it:
    - In v274, any change to `config.yaml` stops every running model, so requests in progress on all GPUs are cut. The client's stream just ends: no error, no `finish_reason`, no `[DONE]`. Clients that don't check for `[DONE]` treat the partial answer as complete.
    - Ask: on reload, keep a model's process running when its `cmd`, `env` and other settings are unchanged, and only stop the ones that changed or were removed. Failing that, end cut streams with an error event, so clients know.
    - Also ask whether an in-flight count could be exposed (`/api/inflight/` appears in the v274 binary but returns 404). Packstring currently asks each llama-server's `/slots` instead.
@@ -307,7 +307,7 @@ None of these blocks the MVP. Packstring works around #5 by asking before it sav
 | Q6 | Can the display GPU be detected reliably on Windows (DXGI adapter used by the desktop)? | Spike | Ask the user on first run |
 | Q7 | Minimum supported llama-swap version | Team | The latest release at v0.1 time, then N-10 releases |
 | Q8 | How should it relate to llama-dash (shared schema/YAML library?) | Talk to ndom91 | Stay separate and link to each other |
-| Q9 | **Mixed NVIDIA + AMD strategy *for split models*:** a single Vulkan build for both cards, or CUDA on the 4070 plus `rpc-server` (ROCm/HIP build) on the 7900 XTX? (Separate mode is settled: CUDA build for the 4070, ROCm or Vulkan for the 7900 XTX.) | Benchmark on the maintainers' machine | **Vulkan for now** (one process, simplest), which is what Packstring picks for cross-vendor splits. RPC still to benchmark, as part of [#5](https://github.com/fredheathcote007/packstring/issues/5) and [#17](https://github.com/fredheathcote007/packstring/issues/17) |
+| Q9 | **Mixed NVIDIA + AMD strategy *for split models*:** a single Vulkan build for both cards, or CUDA on the 4070 plus `rpc-server` (ROCm/HIP build) on the 7900 XTX? (Separate mode is settled: CUDA build for the 4070, ROCm or Vulkan for the 7900 XTX.) | Benchmark on the maintainers' machine | **Vulkan for now** (one process, simplest), which is what Packstring picks for cross-vendor splits. RPC still to benchmark, as part of #5 and #17 |
 | Q11 | ~~For 7900 XTX-only models, which build is the default: Vulkan or ROCm/HIP?~~ **Decided 2026-11-22: ROCm** when installed (needs AMD's HIP SDK), else Vulkan. decider-4b on the XTX: ROCm pp512 5878 / tg128 162 tok/s vs Vulkan 4508 / 185, so ROCm is much faster at prompt processing, a little slower at generation | Benchmark | — |
 | Q10 | Does LM Studio's **Vulkan** runtime already split across both cards on this machine? | Maintainer (hands-on test) | Affects how we position the project, not its scope |
 
@@ -319,7 +319,7 @@ None of these blocks the MVP. Packstring works around #5 by asking before it sav
 | Config schema changes often (about 2 releases/week) | Pin the schema per supported version; CI test against the latest upstream release weekly |
 | VRAM estimates are off on mixed cards | Show the estimate next to actual VRAM after load; allow per-GPU headroom; record the error so estimates can be calibrated |
 | Comment-preserving writes corrupt unusual YAML (anchors, merges) | Byte-identical round-trip tests on real configs; always back up; refuse to save if the round-trip check fails |
-| Vulkan is slower than CUDA on the NVIDIA card | Done: each model has its own build, CUDA for NVIDIA-only models, ROCm for AMD-only, Vulkan for split ones; moving a model picks the right build. Measured comparisons in [#17](https://github.com/fredheathcote007/packstring/issues/17) |
+| Vulkan is slower than CUDA on the NVIDIA card | Done: each model has its own build, CUDA for NVIDIA-only models, ROCm for AMD-only, Vulkan for split ones; moving a model picks the right build. Measured comparisons in #17 |
 | Matching llama.cpp devices to physical adapters is ambiguous | Match by name and VRAM; ask once and remember |
 | Leftover processes on Windows | Job Objects in child mode; "kill leftover llama-server" tool in Settings |
 | SmartScreen warnings on unsigned v0.1 | Explain in README; apply to SignPath after v0.1 |

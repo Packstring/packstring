@@ -17,7 +17,17 @@ This is for maintainers. Contributors should read [CONTRIBUTING.md](../CONTRIBUT
 - It never forces. If public `main` has diverged or a public tag has moved, the job fails, and a person has to look.
 - It never pushes other branches, and never runs on PRs.
 
-**Releases** still publish from the private repo. The public repo's `release.yml` stays skipped until the public repo sets `PUBLISH_RELEASES=true`. See #160 and #163.
+**Releases** still publish from the private repo. The public repo's `release.yml` stays skipped until the public repo sets `PUBLISH_RELEASES=true`. See private issues #160 and #163.
+
+## Issues: where they live and how to refer to them
+
+- **Feature work and bugs live in the public repo.** Anything a contributor could comment on or pick up is a public issue, with the same labels and milestones as before. The ten open feature issues were copied there on 2026-12-01 (public #1 to #10); each private original has a comment pointing to its copy.
+- **The private repo keeps maintainer-only issues:** release checklists, runner and secret setup, anything that names machines or addresses.
+- **The two repos number issues separately.** Public #5 and private #5 are different issues, and every commit on `main` is mirrored to the public repo. So:
+  - **In commit messages, never write a bare `#N`**, and never `Fixes #N`. Mirrored to the public repo, it would link (or close) the public issue with that number. Put issue links in the PR description instead; it isn't mirrored.
+  - **To close a public issue from a private PR,** write `Fixes Packstring/packstring#N` in the PR description. If it doesn't close when the PR merges, close it by hand with a link to the release.
+  - **Keep issue numbers out of private PR titles.** The merge commit's message includes the title, and that message is mirrored.
+  - Merge commits always say `Merge pull request #N` with the private PR number. These only add a "mentioned" note to a public issue with the same number; they never close it.
 
 ## Never do these
 
@@ -44,3 +54,33 @@ If the contributor pushes again after your review, start again at step 2 with th
 ## Authorship
 
 Commits in this repo use the author name "Packstring maintainer" (set in the repo's local git config) and the GitHub noreply address. Web-UI merges use the GitHub profile's display name, so keep that set to "Packstring maintainer" too. Contributors' own commits keep their own names.
+
+## Release
+
+Release builds are made by the GitHub Actions workflow in [`.github/workflows/release.yml`](../.github/workflows/release.yml). A release tag is `vX.Y.Z` or a semantic-version prerelease. The workflow:
+
+1. checks Go tests and vet;
+2. generates the Wails bindings and checks the frontend;
+3. builds `bin/packstring.exe`;
+4. packages the Windows zip and its SHA-256 file; and
+5. cross-compiles the Linux agent tarball.
+
+The first public releases are unsigned. SignPath Foundation signing is planned for a later release.
+
+## Internal layout
+
+The top-level Go services expose the Wails API. The Svelte 5 + TypeScript UI is in [`frontend/`](../frontend/). Focused packages live under [`internal/`](../internal/):
+
+| Package | Responsibility |
+| --- | --- |
+| `lanes`, `placement`, `devices`, `gpu` | GPU lanes, model placement, device discovery, and stable GPU identity. |
+| `configstore`, `capacity`, `estimator`, `calibration` | Previewed config edits, llama-swap capacity pools, VRAM estimates, and measured corrections. |
+| `builds`, `library`, `flags` | Official llama.cpp downloads, backend discovery, and llama-server flag checks. |
+| `supervisor`, `service`, `langateway` | Child-process mode, the optional Windows service, and the restricted LAN inference gateway. |
+| `logstore`, `diagnose`, `history`, `diagbundle` | Persistent logs, failure explanations, request history, and redacted diagnostics. |
+| `hf` | Hugging Face search, model metadata, README loading, and resumable downloads. |
+| `bench`, `perf`, `presets`, `loadstage` | llama-bench sweeps, live performance data, saved settings, and load progress. |
+| `hostagent`, `hostapi`, `agentruntime`, `adminapi`, `admincontrol` | The Linux host agent, its API, and remote administration. |
+| `swapclient`, `procs`, `firewall`, `installer`, `secret` | llama-swap's API, process control, the firewall rule, self-update, and DPAPI secrets. |
+
+Config changes from the GUI must continue to go through the config preview and `ConfigDiff`. Do not write `config.yaml` directly from a new UI action.
