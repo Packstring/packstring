@@ -55,6 +55,8 @@ func writeFakeZip(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Closed again below to check the error; this covers the t.Fatal paths.
+	defer f.Close()
 	zw := zip.NewWriter(f)
 	header := &zip.FileHeader{Name: "packstring.exe", Method: zip.Store}
 	header.SetModTime(time.Unix(0, 0))
