@@ -159,6 +159,30 @@
   </div>
 {/if}
 
+{#if view?.llamaSwapGPUs?.length}
+  <section class="panel llama-gpus">
+    <div class="row between"><h2>llama-swap GPU gauges</h2><span class="muted small">v278+</span></div>
+    <p class="muted small">Optional readings from llama-swap's Prometheus endpoint. They stay separate because its PCI/UUID labels are not reliably available in every Packstring Windows adapter inventory; Packstring's own collector remains the chart source below.</p>
+    <div class="gpus">
+      {#each view.llamaSwapGPUs as gpu (gpu.id)}
+        <div class="gpu">
+          <div class="row between"><strong>{gpu.name || gpu.id}</strong><code>{gpu.id}</code></div>
+          <div class="metrics">
+            {#if gpu.temperatureAvailable}<span><small>Temperature</small>{gpu.temperatureC.toFixed(1)} °C</span>{/if}
+            {#if gpu.vramTemperatureAvailable}<span><small>VRAM temperature</small>{gpu.vramTemperatureC.toFixed(1)} °C</span>{/if}
+            {#if gpu.utilAvailable}<span><small>Utilisation</small>{gpu.utilPercent.toFixed(1)}%</span>{/if}
+            {#if gpu.memoryUsedAvailable}<span><small>Memory used</small>{gib(gpu.memoryUsedBytes / 1024 / 1024)} GiB</span>{/if}
+            {#if gpu.memoryTotalAvailable}<span><small>Memory total</small>{gib(gpu.memoryTotalBytes / 1024 / 1024)} GiB</span>{/if}
+            {#if gpu.memoryUtilAvailable}<span><small>Memory utilisation</small>{gpu.memoryUtilPercent.toFixed(1)}%</span>{/if}
+            {#if gpu.fanAvailable}<span><small>Fan</small>{gpu.fanPercent.toFixed(1)}%</span>{/if}
+            {#if gpu.powerAvailable}<span><small>Power</small>{gpu.powerWatts.toFixed(1)} W</span>{/if}
+          </div>
+        </div>
+      {/each}
+    </div>
+  </section>
+{/if}
+
 <section class="panel">
   <div class="row between"><h2>GPU VRAM</h2><span class="muted small">live sample</span></div>
   {#if gpus.length === 0}

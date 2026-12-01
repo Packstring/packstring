@@ -67,7 +67,6 @@ const (
 	pdhFmtLarge   = 0x00000400
 	pdhMoreData   = 0x800007D2
 	pdhNoInstance = 0x800007D1 // PDH_CSTATUS_NO_INSTANCE
-	integratedMax = 2 << 30    // adapters with < 2 GiB dedicated VRAM are treated as iGPUs
 )
 
 type luid struct {
@@ -139,7 +138,8 @@ func (Windows) List() ([]GPU, error) {
 			Vendor:     VendorFromPCI(d.VendorID),
 			LUID:       luidString(d.AdapterLuid),
 			TotalMiB:   int(d.DedicatedVideoMemory >> 20),
-			Integrated: uint64(d.DedicatedVideoMemory) < integratedMax,
+			SharedMiB:  int(d.SharedSystemMemory >> 20),
+			Integrated: LikelyIntegrated(VendorFromPCI(d.VendorID), int(d.DedicatedVideoMemory>>20), int(d.SharedSystemMemory>>20)),
 		})
 	}
 	// ADL has the PCI bus number that DXGI's public adapter description omits.

@@ -1,7 +1,12 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -9,14 +14,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/packstring/packstring/internal/companion"
+	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/hostapi"
 	"github.com/packstring/packstring/internal/lanes"
+	"github.com/packstring/packstring/internal/supervisor"
+	"github.com/packstring/packstring/internal/swapclient"
 )
 
 // The combined model catalog (#25, decision 3): every model on this PC and on
 // each paired host, with the host it runs on and the OpenAI-compatible base
-// URL a LAN client uses for it. It is read-only; there is no federated /v1
-// yet, so each URL reaches only its own host.
+// URL a LAN client uses for it. It is read-only; each URL reaches only its
+// own agent or llama-swap peer.
 
 // Catalog host states.
 const (
@@ -43,8 +52,13 @@ type CatalogHost struct {
 	CachedAt         time.Time `json:"cachedAt,omitempty"`
 	InferenceBaseURL string    `json:"inferenceBaseUrl"`
 	// InferenceURLNote says why there is no URL, or what using it needs.
-	InferenceURLNote string `json:"inferenceUrlNote,omitempty"`
-	ModelCount       int    `json:"modelCount"`
+	InferenceURLNote  string    `json:"inferenceUrlNote,omitempty"`
+	ModelCount        int       `json:"modelCount"`
+	Source            string    `json:"source"`
+	PeerLastFetchedAt time.Time `json:"peerLastFetchedAt,omitempty"`
+	PeerLastAttempt   time.Time `json:"peerLastAttempt,omitempty"`
+	PeerTruncated     bool      `json:"peerTruncated,omitempty"`
+	PeerDropped       int       `json:"peerDropped,omitempty"`
 }
 
 // CatalogModel is one model on one host.
@@ -65,6 +79,10 @@ type CatalogModel struct {
 	GPUs             []string `json:"gpus"`
 	InferenceBaseURL string   `json:"inferenceBaseUrl"`
 	InferenceURLNote string   `json:"inferenceUrlNote,omitempty"`
+	// Source identifies the authority for this row. Agent rows carry richer
+	// placement/state data; peer rows come from llama-swap's /v1/models.
+	Source   string `json:"source"`
+	TargetID string `json:"targetId,omitempty"`
 }
 
 type Catalog struct {
@@ -83,6 +101,7 @@ type catalogPart struct {
 // name with the same model on several hosts kept together (this PC first).
 func mergeCatalog(parts []catalogPart, now time.Time) Catalog {
 	out := Catalog{Hosts: []CatalogHost{}, Models: []CatalogModel{}, FetchedAt: now}
+	parts = dedupePeerParts(parts)
 	order := map[string]int{}
 	sort.SliceStable(parts, func(i, j int) bool {
 		a, b := parts[i].Host, parts[j].Host
@@ -117,6 +136,73 @@ func mergeCatalog(parts []catalogPart, now time.Time) Catalog {
 		return order[a.HostID] < order[b.HostID]
 	})
 	return out
+}
+
+// dedupePeerParts drops peer rows that duplicate a paired agent's richer row.
+// A peer may still advertise an extra model, so only identical model IDs are
+// removed; the source host remains visible when it has anything unique.
+func dedupePeerParts(parts []catalogPart) []catalogPart {
+	agentByHost := map[string]map[string]bool{}
+	for _, part := range parts {
+		if part.Host.Source == "llama-swap-peer" || part.Host.InferenceBaseURL == "" {
+			continue
+		}
+		host := hostPort(part.Host.InferenceBaseURL)
+		if host == "" {
+			continue
+		}
+		ids := agentByHost[host]
+		if ids == nil {
+			ids = map[string]bool{}
+			agentByHost[host] = ids
+		}
+		for _, model := range part.Models {
+			ids[strings.ToLower(model.ID)] = true
+		}
+	}
+	out := make([]catalogPart, 0, len(parts))
+	for _, part := range parts {
+		if part.Host.Source != "llama-swap-peer" {
+			out = append(out, part)
+			continue
+		}
+		ids := agentByHost[hostPort(part.Host.InferenceBaseURL)]
+		if len(ids) == 0 {
+			out = append(out, part)
+			continue
+		}
+		kept := part.Models[:0]
+		for _, model := range part.Models {
+			if !ids[strings.ToLower(model.ID)] {
+				kept = append(kept, model)
+			}
+		}
+		if len(kept) > 0 || len(part.Models) == 0 {
+			part.Models = kept
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func hostPort(raw string) string {
+	u, err := url.Parse(strings.TrimRight(raw, "/"))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	if port == "" {
+		return strings.ToLower(u.Host)
+	}
+	return strings.ToLower(net.JoinHostPort(u.Hostname(), port))
 }
 
 // modelStatus maps a llama-swap state the way the host agent does.
@@ -161,7 +247,7 @@ func localInferenceURL(set Settings, lan LANStatus) (string, string) {
 func localCatalog(view LanesView, set Settings, lan LANStatus, now time.Time) catalogPart {
 	url, note := localInferenceURL(set, lan)
 	host := CatalogHost{ID: localCatalogHostID, Label: "This PC", Local: true, FetchedAt: now,
-		InferenceBaseURL: url, InferenceURLNote: note}
+		InferenceBaseURL: url, InferenceURLNote: note, Source: "packstring-local"}
 	switch {
 	case view.Error != "":
 		host.State, host.Error = CatalogHostSwapDown, view.Error
@@ -182,7 +268,8 @@ func localCatalog(view LanesView, set Settings, lan LANStatus, now time.Time) ca
 		}
 		models = append(models, CatalogModel{HostID: host.ID, HostLabel: host.Label, Local: true,
 			ID: m.ID, Name: m.Name, Aliases: []string{}, Status: status, Available: host.State == CatalogHostOnline && url != "",
-			Backend: m.Backend, GPUs: gpus, InferenceBaseURL: url, InferenceURLNote: note})
+			Backend: m.Backend, GPUs: gpus, InferenceBaseURL: url, InferenceURLNote: note,
+			Source: "packstring-local", TargetID: m.ID})
 	}
 	for _, l := range view.Lanes {
 		for _, m := range l.Models {
@@ -232,7 +319,7 @@ func remoteLabel(saved SavedHost, snap *RemoteSnapshot, cache *remoteCache) stri
 // remoteCatalog builds a paired host's entries. snap is nil while the first
 // read is still in progress. It returns the cache to keep.
 func remoteCatalog(saved SavedHost, snap *RemoteSnapshot, cache *remoteCache, now time.Time) (catalogPart, *remoteCache) {
-	host := CatalogHost{ID: saved.ID, Label: remoteLabel(saved, snap, cache), FetchedAt: now}
+	host := CatalogHost{ID: saved.ID, Label: remoteLabel(saved, snap, cache), FetchedAt: now, Source: "packstring-agent"}
 	var models *hostapi.Models
 	var lanesSnap *hostapi.Lanes
 	switch {
@@ -333,16 +420,87 @@ func remoteCatalog(saved SavedHost, snap *RemoteSnapshot, cache *remoteCache, no
 			aliases := append([]string{}, m.Aliases...)
 			out = append(out, CatalogModel{HostID: host.ID, HostLabel: host.Label, ID: m.ID, Name: m.Name, Aliases: aliases,
 				Status: status, Available: online && url != "", Backend: p.backend, GPUs: p.gpus,
-				InferenceBaseURL: url, InferenceURLNote: note})
+				InferenceBaseURL: url, InferenceURLNote: note, Source: "packstring-agent", TargetID: m.ID})
 		}
 	}
 	return catalogPart{Host: host, Models: out}, cache
+}
+
+// localPeerCatalog derives peer model rows from this host's /v1/models list.
+// The list contains fully qualified IDs (peerID/modelID); /api/peers only
+// supplies status, while config.yaml supplies each peer's proxy URL.
+func localPeerCatalog(configured []configstore.PeerSummary, statuses []swapclient.Peer, models []swapclient.Model, now time.Time) []catalogPart {
+	statusByID := make(map[string]swapclient.Peer, len(statuses))
+	for _, status := range statuses {
+		statusByID[status.ID] = status
+	}
+	known := make(map[string]bool, len(configured))
+	for _, peer := range configured {
+		known[peer.ID] = true
+	}
+	modelByPeer := make(map[string][]swapclient.Model)
+	for _, model := range models {
+		parts := strings.SplitN(model.ID, "/", 2)
+		if len(parts) == 2 && known[parts[0]] && parts[1] != "" {
+			modelByPeer[parts[0]] = append(modelByPeer[parts[0]], swapclient.Model{ID: parts[1], Name: model.Name, Aliases: model.Aliases})
+		}
+	}
+	out := make([]catalogPart, 0, len(configured))
+	for _, peer := range configured {
+		base, err := swapclient.NormalizeBaseURL(peer.Proxy)
+		hostID := peerHostID(peer.ID, base)
+		host := CatalogHost{ID: hostID, Label: peer.ID, State: CatalogHostOffline, FetchedAt: now, Source: "llama-swap-peer"}
+		if err != nil {
+			host.Error = "configured peer proxy is invalid: " + err.Error()
+			out = append(out, catalogPart{Host: host})
+			continue
+		}
+		host.InferenceBaseURL = base + "/v1"
+		status, hasStatus := statusByID[peer.ID]
+		if hasStatus {
+			host.ModelCount = status.Models
+			if status.Catalog != nil {
+				host.PeerLastFetchedAt = status.Catalog.FetchedAt
+				host.PeerLastAttempt = status.Catalog.LastAttempt
+				host.PeerTruncated = status.Catalog.Truncated
+				host.PeerDropped = status.Catalog.Dropped
+				host.Error = status.Catalog.LastError
+			}
+			if (status.Catalog != nil && status.Catalog.Available) || (status.Catalog == nil && status.Models > 0) {
+				host.State = CatalogHostOnline
+			} else if host.Error == "" {
+				host.Error = "peer catalog is unavailable"
+			}
+		} else {
+			host.Error = "peer status was not returned by llama-swap"
+		}
+		peerModels := modelByPeer[peer.ID]
+		if host.ModelCount == 0 {
+			host.ModelCount = len(peerModels)
+		}
+		rows := make([]CatalogModel, 0, len(peerModels))
+		for _, model := range peerModels {
+			target := peer.ID + "/" + model.ID
+			rows = append(rows, CatalogModel{HostID: hostID, HostLabel: host.Label, ID: model.ID, Name: model.Name,
+				Aliases: append([]string(nil), model.Aliases...), Status: string(hostapi.ModelUnknown), Available: host.State == CatalogHostOnline,
+				InferenceBaseURL: host.InferenceBaseURL, Source: "llama-swap-peer", TargetID: target})
+		}
+		out = append(out, catalogPart{Host: host, Models: rows})
+	}
+	return out
+}
+
+func peerHostID(id, base string) string {
+	seed := id + "\x00" + base
+	sum := sha256.Sum256([]byte(seed))
+	return "peer-" + fmt.Sprintf("%x", sum[:8])
 }
 
 // CatalogService serves the combined catalog to the GUI.
 type CatalogService struct {
 	lanes    *LanesService
 	lan      *LANService
+	sup      *SupervisorService
 	settings *settingsStore
 	remote   *RemoteHostsService
 	now      func() time.Time
@@ -363,9 +521,12 @@ type remoteRead struct {
 	err  error
 }
 
-func NewCatalogService(lanesSvc *LanesService, lan *LANService, settings *settingsStore, remote *RemoteHostsService) *CatalogService {
+func NewCatalogService(lanesSvc *LanesService, lan *LANService, settings *settingsStore, remote *RemoteHostsService, sup ...*SupervisorService) *CatalogService {
 	s := &CatalogService{lanes: lanesSvc, lan: lan, settings: settings, remote: remote, now: time.Now, wait: 12 * time.Second,
 		caches: map[string]*remoteCache{}, inflight: map[string]*remoteRead{}}
+	if len(sup) > 0 {
+		s.sup = sup[0]
+	}
 	s.local = lanesSvc.Get
 	s.snapshot = remote.Snapshot
 	return s
@@ -378,6 +539,7 @@ func (s *CatalogService) Get() (Catalog, error) {
 		return Catalog{}, err
 	}
 	results := make([]catalogPart, len(hosts)+1)
+	var localPeers []catalogPart
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -390,7 +552,31 @@ func (s *CatalogService) Get() (Catalog, error) {
 		if s.lan != nil && set.LANShare {
 			lan = s.lan.Status()
 		}
-		results[0] = localCatalog(s.local(), set, lan, s.now())
+		now := s.now()
+		results[0] = localCatalog(s.local(), set, lan, now)
+		if s.sup != nil {
+			info := s.sup.Info()
+			if info.State == supervisor.Running && info.URL != "" && companion.Supports(info.Version, companion.PeersVersion) {
+				configured := []configstore.PeerSummary{}
+				if info.Config != "" {
+					if doc, loadErr := configstore.New(info.Config).Load(); loadErr == nil {
+						configured, _ = configstore.Peers(doc.Text)
+					}
+				}
+				client := swapclient.NewClient(info.URL, nil)
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				statuses, statusErr := client.Peers(ctx)
+				models, modelErr := client.Models(ctx)
+				cancel()
+				if statusErr != nil {
+					statuses = nil
+				}
+				if modelErr != nil {
+					models = nil
+				}
+				localPeers = localPeerCatalog(configured, statuses, models, now)
+			}
+		}
 	}()
 	for i, h := range hosts {
 		wg.Add(1)
@@ -420,7 +606,8 @@ func (s *CatalogService) Get() (Catalog, error) {
 		}(i, h)
 	}
 	wg.Wait()
-	return mergeCatalog(results, s.now()), nil
+	parts := append(results, localPeers...)
+	return mergeCatalog(parts, s.now()), nil
 }
 
 // read waits up to s.wait for a host's snapshot, sharing one read per host

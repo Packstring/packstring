@@ -8,6 +8,7 @@
     title = 'Review changes',
     notes = [],
     warnings = [],
+    error = '',
     saveEnabled = true,
     busy = false,
     onDecision,
@@ -17,6 +18,7 @@
     title?: string;
     notes?: string[];
     warnings?: string[];
+    error?: string;
     saveEnabled?: boolean;
     busy?: boolean;
     onDecision: (save: boolean) => void;
@@ -56,6 +58,7 @@
         {#each warnings as warning}<li>{warning}</li>{/each}
       </ul>
     {/if}
+    {#if error}<p class="err">{error}</p>{/if}
     <div class="editor" bind:this={host}></div>
     <div class="buttons">
       {#if saveEnabled}
@@ -76,6 +79,7 @@
   .muted { color: var(--muted); }
   .small { font-size: 12px; }
   .warnings { margin: 0; padding-left: 18px; color: var(--warn); font-size: 12px; }
+  .err { margin: 0; color: var(--err); font-size: 12px; }
   .editor { border: 1px solid var(--border); border-radius: 7px; min-height: 0; height: 100%; flex: 1 1 auto; overflow: hidden; }
   .buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
   button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); cursor: pointer; }
