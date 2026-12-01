@@ -179,7 +179,7 @@ func describe(kind string) *Flavor {
 			For: "AMD Radeon; an alternative to Vulkan. Needs AMD's HIP SDK installed (for hipBLAS/rocBLAS)"}
 	case kind == "sycl":
 		return &Flavor{ID: kind, Label: "SYCL (oneAPI)", Framework: "SYCL",
-			For: "Intel Arc and integrated graphics; an alternative to Vulkan. Comes with Intel's oneAPI runtime; needs a recent Intel graphics driver"}
+			For: "Intel Arc and integrated graphics; an alternative to Vulkan. Needs Intel's oneAPI Base Toolkit and a recent Intel graphics driver"}
 	case kind == "cpu":
 		return &Flavor{ID: kind, Label: "CPU only", Framework: "CPU", For: "no GPU"}
 	}

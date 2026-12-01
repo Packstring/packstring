@@ -99,15 +99,53 @@ func TestManagedBackend(t *testing.T) {
 
 func TestManagedSYCLBackendNeedsNoPath(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("ONEAPI_ROOT", filepath.Join(root, "missing-oneapi"))
+	t.Setenv("ProgramFiles(x86)", filepath.Join(root, "missing-program-files"))
+	t.Setenv("ProgramFiles", filepath.Join(root, "missing-program-files"))
 	exe := filepath.Join(root, "b12627-sycl", "llama-server.exe")
 	write(t, exe, 1)
 	got := FindBackends([]string{exe}, nil, nil, false)
 	if len(got) != 1 || got[0].Framework != "SYCL" || got[0].Label != "llama.cpp b12627 SYCL (oneAPI)" {
 		t.Fatalf("backend = %+v", got)
 	}
-	// The release zip bundles the oneAPI runtime, so no PATH entry is added.
+	// No runtime was found, so don't add a misleading PATH entry.
 	if len(got[0].Env) != 0 {
 		t.Errorf("env = %q, want none", got[0].Env)
+	}
+}
+
+func TestManagedSYCLBackendAddsOneAPIPath(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ONEAPI_ROOT", filepath.Join(root, "oneAPI"))
+	t.Setenv("ProgramFiles(x86)", filepath.Join(root, "unused"))
+	t.Setenv("ProgramFiles", filepath.Join(root, "unused"))
+	compiler := filepath.Join(root, "oneAPI", "compiler", "2025.0", "bin")
+	mkl := filepath.Join(root, "oneAPI", "mkl", "2025.0", "bin")
+	write(t, filepath.Join(compiler, "sycl7.dll"), 1)
+	write(t, filepath.Join(mkl, "mkl_core.dll"), 1)
+	exe := filepath.Join(root, "b12627-sycl", "llama-server.exe")
+	write(t, exe, 1)
+
+	got := FindBackends([]string{exe}, nil, nil, false)
+	if len(got) != 1 {
+		t.Fatalf("backends = %+v", got)
+	}
+	want := "PATH=" + compiler + ";" + mkl + ";${env.PATH}"
+	if len(got[0].Env) != 1 || got[0].Env[0] != want {
+		t.Fatalf("env = %q, want %q", got[0].Env, want)
+	}
+}
+
+func TestOneAPIBinsUsesDefaultProgramFilesX86Root(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ONEAPI_ROOT", "")
+	t.Setenv("ProgramFiles(x86)", root)
+	t.Setenv("ProgramFiles", filepath.Join(root, "other"))
+	dir := filepath.Join(root, "Intel", "oneAPI", "tbb", "2022.0", "bin")
+	write(t, filepath.Join(dir, "tbb12.dll"), 1)
+	got := OneAPIBins()
+	if len(got) != 1 || got[0] != dir {
+		t.Fatalf("OneAPIBins = %q, want %q", got, dir)
 	}
 }
 

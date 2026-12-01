@@ -1,7 +1,7 @@
 # Packstring MVP Spec — Windows desktop GUI for llama-swap
 
 > **Status:** Draft v0.1 · 2026-11-20, updated 2026-11-23 · Name: **Packstring**
-> **Licence:** Apache-2.0 · **Backend:** unmodified [llama-swap](https://github.com/mostlygeek/llama-swap) · **Platform:** Windows 10/11 x64, NVIDIA and AMD
+> **Licence:** Apache-2.0 · **Backend:** unmodified [llama-swap](https://github.com/mostlygeek/llama-swap) · **Platform:** Windows 10/11 x64, NVIDIA, AMD and Intel
 >
 > This is the original design. What's built and what's next now live in [ROADMAP.md](ROADMAP.md) and its GitHub issues. Where the build went beyond this spec (Hugging Face downloads, llama.cpp build downloads, a backend per GPU), the sections below are updated or marked.
 
@@ -49,8 +49,8 @@ The same machine moves between the two (separate during the day, split for a big
 | Chat / playground | Link to llama-swap's `/ui` playground |
 | ~~Hugging Face model download~~ | **Built** (Explore tab): search, quant picker with fit per GPU, README, resumable SHA-checked downloads, optional token for gated models |
 | Benchmarking / automatic split tuning | Roadmap Stage 3–4 (#17, #27) |
-| ~~Building or managing llama.cpp versions~~ | **Downloading is built:** official Vulkan / CUDA / ROCm releases, SHA-checked, plus finding existing builds. Building from source stays out of scope |
-| Vendor-specific extras (AMD ADLX/ROCm telemetry, Intel) | MVP covers NVIDIA **and AMD** through vendor-neutral Windows APIs (§6.4); richer per-vendor stats are help wanted |
+| ~~Building or managing llama.cpp versions~~ | **Downloading is built:** official Vulkan / CUDA / ROCm / SYCL releases, SHA-checked, plus finding existing builds. Building from source stays out of scope |
+| Vendor-specific extras (AMD ADLX/ROCm telemetry, Intel temperature and power) | MVP covers NVIDIA, AMD and Intel discovery and VRAM through vendor-neutral Windows APIs (§6.4). Intel temperature and power remain unavailable unless Windows exposes a documented dependency-free source |
 | macOS / Linux | Not blocked, but untested; llama-dash already covers servers |
 | Forking or patching llama-swap | Never; any upstream need goes through an issue |
 
@@ -233,8 +233,15 @@ placement:
   - MVP `windows` provider (any vendor): DXGI `EnumAdapters1`/`QueryVideoMemoryInfo` for the adapter list and budgets, plus `\GPU Adapter Memory(*)\Dedicated Usage` counters, joined by adapter LUID.
   - MVP `nvidia` provider: `nvidia-smi` for utilisation, temperature and power.
   - Help wanted: an `amd` provider (ADLX) for AMD utilisation, temperature and power.
-- **iGPUs** (e.g. Ryzen "AMD Radeon(TM) Graphics") are detected and hidden from placement by default, with a toggle to show them.
-- **Mapping to llama.cpp:** match `--list-devices` entries to physical adapters by name and VRAM size. If there is any doubt, ask the user once and remember the answer.
+- **Intel telemetry:** the dependency-free Windows collector reports Intel VRAM and engine usage where available, but does not invent temperature or power readings. The UI shows those fields as not available.
+- **iGPUs** (e.g. Ryzen "AMD Radeon(TM) Graphics" or "Intel(R) Graphics") are detected and hidden from placement by default, with a toggle to show them. An Intel Arc card is discrete and remains eligible for placement.
+- **Mapping to llama.cpp:** match `VulkanN` and `SYCLN` entries to physical adapters by normalized name, then the saved stable adapter identity; never use the device index as identity. If there is any doubt, ask the user once and remember the answer.
+
+**Intel backend support**
+
+- Official `llama-bNNNN-bin-win-sycl-x64.zip` releases appear beside Vulkan, CUDA and ROCm builds.
+- Vulkan is the default backend for Intel GPUs because it needs no oneAPI runtime. SYCL is offered when its `ggml-sycl.dll` dependencies can be found, using `ONEAPI_ROOT` or `%ProgramFiles(x86)%\Intel\oneAPI`; those runtime folders are added to the model's `env` PATH. If they are missing, the diagnosis names Intel's oneAPI Base Toolkit and the Intel graphics driver without inventing a download link.
+- Fixture coverage includes Level Zero-style `Intel(R) Arc(TM) A770 Graphics` and `Intel(R) Graphics` entries from a SYCL build, with the Arc card not treated as an integrated GPU.
 
 ### 6.5 Models list and logs (G5)
 
@@ -269,6 +276,10 @@ The llama-swap binary path, config path, listen address and port, child or servi
 - **CI:** GitHub Actions on `windows-latest`: lint, test and build the installer on every PR. On a tag: build, publish a release draft, then update winget.
 - **Telemetry:** none. The app makes no outbound network calls except the opt-in "check for updates" and "download llama-swap".
 - **Accessibility:** keyboard-navigable, works in light and dark themes, and colour is never the only signal on fit bars (icons and text too).
+
+**Intel real-hardware acceptance still required**
+
+The remaining test on Windows hardware is exactly: load a model on an Intel Arc card with the Vulkan build, then with the SYCL build when oneAPI is installed, while a model on a neighboring NVIDIA or AMD card remains running. Confirm that the models use the intended physical cards after desktop and service `--list-devices` ordering differs, that the Arc card is not hidden as an iGPU, that oneAPI runtime PATH handling works, and that Intel temperature and power are shown as unavailable rather than guessed.
 
 ## 9. Milestones
 

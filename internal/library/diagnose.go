@@ -24,7 +24,7 @@ var knownSources = []struct {
 	{regexp.MustCompile(`(?i)^(hipblas|rocblas|hipblaslt|rocsolver|hiprtc|amdhip64|amd_comgr)`), "AMD's HIP SDK"},
 	{regexp.MustCompile(`(?i)^(cudart|cublas|cublaslt|nvrtc)64`), "the CUDA runtime"},
 	{regexp.MustCompile(`(?i)^(vulkan-1)\.dll$`), "the GPU driver (Vulkan)"},
-	{regexp.MustCompile(`(?i)^(svml|libmmd|sycl|mkl_|ur_|pi_)`), "Intel's oneAPI runtime"},
+	{regexp.MustCompile(`(?i)^(svml|libmmd|sycl|mkl_|ur_|pi_|tbb|umf)`), "Intel's oneAPI runtime"},
 	{regexp.MustCompile(`(?i)^(msvcp140|vcruntime140|vcomp140)`), "the Microsoft Visual C++ Redistributable"},
 }
 

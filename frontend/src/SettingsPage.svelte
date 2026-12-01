@@ -318,7 +318,7 @@
         </div>
       {/if}
       <label class="check wide"><input type="checkbox" bind:checked={settings.useBenchmarkSelection} /> Use comparable benchmark results to choose builds</label>
-      <p class="muted small field-note">When off, Packstring uses CUDA for NVIDIA, ROCm for AMD, and Vulkan as the fallback.</p>
+      <p class="muted small field-note">When off, Packstring uses CUDA for NVIDIA, ROCm for AMD, and Vulkan for Intel or as the fallback.</p>
       <div><button class="primary" disabled={busy} onclick={save}>Save</button></div>
     </div>
   {:else}

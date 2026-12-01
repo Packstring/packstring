@@ -11,7 +11,7 @@ Open work is tracked in the [public issues](https://github.com/Packstring/packst
 
 ## Where things stand (2026-12-01)
 
-Stages 1 to 5 are done. The only Stage 4 item still open is Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)). The latest release is **v0.1.32** (2026-12-01), the first one also built and published by the public repo.
+Stages 1 to 5 are done. Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)) is implemented and fixture-tested; its Windows acceptance test remains open because this host has no Intel GPU. The latest release is **v0.1.32** (2026-12-01), the first one also built and published by the public repo.
 
 **Built and tested on the dev machine:**
 - **GPU lanes.**
@@ -37,7 +37,7 @@ Stages 1 to 5 are done. The only Stage 4 item still open is Intel GPU support ([
   - Benchmarking across backends.
   - VRAM calibration.
   - Placement recommendations.
-  - GPU temperature and power for all vendors.
+  - GPU temperature and power where the vendor provides a supported source.
   - Model loading progress.
 - **Tuning.** Per-model llama-server settings, and a settings sweep ("overclocking") that finds each model's best settings.
 - **Profiles.** Workload profiles with safe switching, time-based scheduling, and scheduling that's aware of agent workloads.
@@ -49,7 +49,7 @@ Stages 1 to 5 are done. The only Stage 4 item still open is Intel GPU support ([
 - **Releases.** Versioned GitHub Releases with a Windows zip and a Linux agent tarball, and CI required on `main`.
 
 **Not done yet:**
-- Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)).
+- Intel GPU hardware acceptance for the implemented SYCL/Vulkan support ([#10](https://github.com/Packstring/packstring/issues/10)); see the exact test in [`docs/MVP-SPEC.md`](MVP-SPEC.md).
 - Public release: code signing, the security pass and the shared workflow set; see [Public release](#public-release).
 - Deep tuning, power profiles, backend A/B, templates and quotas in [Stage 6](#stage-6-deep-tuning-and-power-later).
 
@@ -100,7 +100,7 @@ Decisions based on measurements, not assumptions.
 | #20 | Model presets | P1 | Done 2026-11-24 |
 | #21 | Workload profiles with safe switching | P1 | Done 2026-11-25 |
 | #22 | Model loading progress | P1 | Done 2026-11-24 |
-| #23 | GPU temperature and power for all vendors | P1 | Done 2026-11-26 |
+| #23 | GPU temperature and power where supported | P1 | Done 2026-11-26 |
 | #24 | Download and build management polish | P1 | Done 2026-11-25 |
 | #67 | Explore: filter by task and MoE | P1 | Done 2026-11-25 |
 
@@ -114,7 +114,7 @@ Decisions based on measurements, not assumptions.
 | #28 | Agent-aware workload scheduling | P2 | Done 2026-11-26 |
 | #29 | Time-based profile scheduling | P2 | Done 2026-11-25 |
 | #30 | Remote administration UI | P2 | Done 2026-12-01 |
-| [#10](https://github.com/Packstring/packstring/issues/10) | Intel GPU support (SYCL and Vulkan builds) | P2 | Open |
+| [#10](https://github.com/Packstring/packstring/issues/10) | Intel GPU support (SYCL and Vulkan builds) | P2 | Implemented; Intel hardware acceptance open |
 
 **Also shipped outside the milestones:**
 - **Tuning:**

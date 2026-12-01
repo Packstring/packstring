@@ -102,6 +102,8 @@ func isDir(p string) bool {
 
 var buildRE = regexp.MustCompile(`\bb(\d{4,6})\b`)
 
+var oneAPIRuntimeDLL = regexp.MustCompile(`(?i)^(sycl|mkl_|libmmd|svml|ur_|pi_|tbb|umf).*\.dll$`)
+
 // FrameworkOf names a llama-server build's GPU backend from the ggml backend
 // DLL next to it (ggml-cuda.dll, ggml-hip.dll ...), falling back to the
 // folder name. "" if neither says.
@@ -168,6 +170,7 @@ func FindBackends(managed, extra, inConfig []string, withLMStudio bool) []Backen
 	}
 	// Official builds Packstring downloaded (folders named b12627-cuda-12.4).
 	hipBin := HIPSDKBin()
+	oneAPIBins := OneAPIBins()
 	for _, p := range managed {
 		b := plainBackend(p, "Packstring")
 		kind := strings.TrimPrefix(filepath.Base(filepath.Dir(p)), b.Version+"-")
@@ -177,9 +180,13 @@ func FindBackends(managed, extra, inConfig []string, withLMStudio bool) []Backen
 		if b.Framework == "ROCm" && hipBin != "" {
 			b.Env = []string{"PATH=" + hipBin + ";${env.PATH}"}
 		}
-		// The official SYCL zip bundles Intel's oneAPI runtime DLLs (sycl,
-		// MKL, TBB, Unified Runtime) beside the exe, so unlike ROCm it needs
-		// nothing on PATH; only the Intel graphics driver's Level Zero loader.
+		// The official SYCL zip does not include every oneAPI runtime DLL. Add
+		// the installed runtime folders to the model's environment, just like
+		// the HIP SDK for ROCm. The Level Zero loader still comes from the
+		// Intel graphics driver.
+		if b.Framework == "SYCL" && len(oneAPIBins) > 0 {
+			b.Env = []string{"PATH=" + strings.Join(oneAPIBins, ";") + ";${env.PATH}"}
+		}
 		add(b)
 	}
 	for _, p := range extra {
@@ -209,6 +216,87 @@ func FindBackends(managed, extra, inConfig []string, withLMStudio bool) []Backen
 		}
 	}
 	return out
+}
+
+// OneAPIBins finds the oneAPI folders that contain runtime DLLs needed by the
+// official Windows SYCL build. ONEAPI_ROOT is used first; the default install
+// is under Program Files (x86)\Intel\oneAPI.
+func OneAPIBins() []string {
+	var roots []string
+	seenRoots := map[string]bool{}
+	addRoot := func(root string) {
+		root = strings.Trim(strings.TrimSpace(root), `"`)
+		if root == "" {
+			return
+		}
+		key := strings.ToLower(filepath.Clean(root))
+		if !seenRoots[key] {
+			seenRoots[key] = true
+			roots = append(roots, root)
+		}
+	}
+	addRoot(os.Getenv("ONEAPI_ROOT"))
+	for _, pf := range []string{os.Getenv("ProgramFiles(x86)"), os.Getenv("ProgramFiles")} {
+		if pf != "" {
+			addRoot(filepath.Join(pf, "Intel", "oneAPI"))
+		}
+	}
+
+	var out []string
+	seen := map[string]bool{}
+	add := func(dir string) {
+		if !hasOneAPIRuntimeDLL(dir) {
+			return
+		}
+		key := strings.ToLower(filepath.Clean(dir))
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, filepath.Clean(dir))
+		}
+	}
+	for _, root := range roots {
+		// ONEAPI_ROOT may point at the complete toolkit, a component, or a
+		// versioned component directory, so check the common shapes.
+		for _, dir := range []string{root, filepath.Join(root, "bin"), filepath.Join(root, "bin", "intel64")} {
+			add(dir)
+		}
+		// ReadDir, not Glob: a user-set ONEAPI_ROOT may contain [ or ], which
+		// Glob would treat as a pattern.
+		for _, component := range []string{"compiler", "mkl", "tbb", "umf"} {
+			versions, err := os.ReadDir(filepath.Join(root, component))
+			if err != nil {
+				continue
+			}
+			for _, v := range versions {
+				if !v.IsDir() {
+					continue
+				}
+				dir := filepath.Join(root, component, v.Name())
+				for _, sub := range []string{
+					"bin",
+					filepath.Join("bin", "intel64"),
+					filepath.Join("redist", "intel64"),
+					filepath.Join("redist", "intel64", "vc_mt"),
+				} {
+					add(filepath.Join(dir, sub))
+				}
+			}
+		}
+	}
+	return out
+}
+
+func hasOneAPIRuntimeDLL(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && oneAPIRuntimeDLL.MatchString(entry.Name()) {
+			return true
+		}
+	}
+	return false
 }
 
 func managedLabel(kind string) string {

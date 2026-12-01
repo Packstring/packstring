@@ -5,21 +5,25 @@
   import type { Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import { clockText, gatedLabel, gatedTitle } from './clocks';
 
-  let { sample, name }: { sample: Sample; name: string } = $props();
+  let { sample, name, vendor = '' }: { sample: Sample; name: string; vendor?: string } = $props();
+  const unavailable = (intel: boolean) => intel ? 'not available' : '–';
 </script>
 
 <div class="telemetry" aria-label="{name} live telemetry">
   <div><small>Load</small><span>{sample.utilAvailable ? `${sample.utilPct}%` : '–'}</span></div>
   <div>
     <small>Temp</small>
-    <span>{sample.tempAvailable ? `${sample.tempC}°C` : '–'}{#if sample.hotspotC > 0}<span class="tag" title="Hotspot (junction) temperature: the hottest point on the GPU chip">hotspot {sample.hotspotC.toFixed(0)}°C</span>{/if}</span>
+    <span>{sample.tempAvailable ? `${sample.tempC}°C` : unavailable(vendor === 'intel')}{#if sample.hotspotC > 0}<span class="tag" title="Hotspot (junction) temperature: the hottest point on the GPU chip">hotspot {sample.hotspotC.toFixed(0)}°C</span>{/if}</span>
   </div>
-  <div><small>Power</small><span>{sample.powerAvailable ? `${sample.powerW.toFixed(0)} W` : '–'}</span></div>
+  <div><small>Power</small><span>{sample.powerAvailable ? `${sample.powerW.toFixed(0)} W` : unavailable(vendor === 'intel')}</span></div>
   <div title="GPU core / memory clock">
     <small>Clocks</small>
     <span>{#if sample.clocksAvailable}{@const label = gatedLabel(sample.gpuClockMHz, sample.memoryClockMHz)}{clockText(sample.gpuClockMHz, sample.memoryClockMHz)}{#if label}<span class="tag" title={gatedTitle}>{label}</span>{/if}{:else}–{/if}</span>
   </div>
 </div>
+{#if vendor === 'intel' && !sample.tempAvailable && !sample.powerAvailable}
+  <p class="muted small note">Intel temperature and power are not available from Windows' dependency-free GPU counters.</p>
+{/if}
 {#if sample.throttling}<p class="warn small throttle">Possible thermal throttling: clocks are down while the GPU is hot and busy.</p>{/if}
 
 <style>

@@ -1,0 +1,4 @@
+load_backend: loaded SYCL backend
+Available devices:
+  SYCL0: Intel(R) Arc(TM) A770 Graphics (16368 MiB, 15000 MiB free)
+  SYCL1: Intel(R) Graphics (512 MiB, 500 MiB free)
