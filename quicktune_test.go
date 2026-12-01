@@ -26,7 +26,7 @@ func TestRewriteQuickCmdReplacesOwnedFlags(t *testing.T) {
 			t.Fatalf("old tune flag %q survived: %s", old, got)
 		}
 	}
-	for _, want := range []string{`"C:\Program Files\llama\llama-server.exe"`, `-m "D:\my models\chat.gguf"`, "--port ${PORT}", "-ts 60,40", "-mg 0", "-ub 512", "-ncmoe 3", `-ot "blk.0=Vulkan0;blk.1=CUDA0"`, "--ctx-size 8192"} {
+	for _, want := range []string{`"C:\Program Files\llama\llama-server.exe"`, `-m "D:\my models\chat.gguf"`, "--port ${PORT}", "-ts 60,40", "-mg 0", "-ub 512", "-ncmoe 3", `-ot "blk.0=Vulkan0;blk.1=CUDA0"`, "-c 8192"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("rewritten command lacks %q: %s", want, got)
 		}

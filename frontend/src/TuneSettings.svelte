@@ -4,7 +4,7 @@
   import { ModelsService, PresetsService } from '../bindings/github.com/packstring/packstring';
   import ConfigDiff from './ConfigDiff.svelte';
   import { guardSave } from './saveGuardState.svelte';
-  import type { ConfigPreview, QuickTuneStatus, TuneView } from '../bindings/github.com/packstring/packstring/models';
+  import type { ConfigPreview, DeepTuneStatus, QuickTuneStatus, TuneView } from '../bindings/github.com/packstring/packstring/models';
   import type { Version } from '../bindings/github.com/packstring/packstring/internal/tune/models';
   import type { Tuning } from '../bindings/github.com/packstring/packstring/internal/lanes/models';
   import type { Preset, Option } from '../bindings/github.com/packstring/packstring/internal/presets/models';
@@ -27,13 +27,21 @@
   let quickRollback = $state(false);
   let quickHistory = $state<Version[]>([]);
   let quickTimer: ReturnType<typeof setInterval> | undefined;
+  let deep = $state<DeepTuneStatus>({ state: 'idle', error: '', progress: { modelID: '', state: 'idle', stage: '', completed: 0, total: 0, runs: 0, elapsedSeconds: 0, estimatedSeconds: 0, message: '', error: '' } });
+  let deepBusy = $state(false);
+  let deepError = $state('');
+  let deepProfile = $state('Chat');
+  let deepPreview = $state<ConfigPreview | null>(null);
+  let deepTimer: ReturnType<typeof setInterval> | undefined;
+  let exportMessage = $state('');
   let templateMode = $state<'default' | 'builtin' | 'file'>('default');
   let templateError = $state('');
 
   onMount(() => {
     load();
     loadQuickHistory();
-    return () => { if (quickTimer) clearInterval(quickTimer); };
+    pollDeep();
+    return () => { if (quickTimer) clearInterval(quickTimer); if (deepTimer) clearInterval(deepTimer); };
   });
 
   async function load() {
@@ -53,6 +61,13 @@
 
   async function loadQuickHistory() {
     try { quickHistory = (await ModelsService.QuickTuneHistory(modelID)) ?? []; } catch { quickHistory = []; }
+  }
+
+  async function pollDeep() {
+    try {
+      deep = await ModelsService.DeepTuneStatus();
+      if (deep.state !== 'running' && deepTimer) { clearInterval(deepTimer); deepTimer = undefined; }
+    } catch (e) { deepError = errText(e); }
   }
 
   async function pollQuick() {
@@ -81,6 +96,49 @@
   }
 
   async function cancelQuickTune() { await ModelsService.CancelQuickTune(); await pollQuick(); }
+
+  async function startDeepTune() {
+    deepBusy = true; deepError = '';
+    try {
+      try { await ModelsService.StartDeepTune(modelID, deepProfile, false); }
+      catch (e) {
+        const message = errText(e);
+        if (!message.toLowerCase().includes('confirm unloading') || !window.confirm(`${message}\n\nUnload those models and continue?`)) throw e;
+        await ModelsService.StartDeepTune(modelID, deepProfile, true);
+      }
+      await pollDeep();
+      if (deepTimer) clearInterval(deepTimer);
+      deepTimer = setInterval(pollDeep, 1000);
+    } catch (e) { deepError = errText(e); }
+    finally { deepBusy = false; }
+  }
+
+  async function cancelDeepTune() { await ModelsService.CancelDeepTune(); await pollDeep(); }
+
+  async function previewDeepTune() {
+    deepBusy = true; deepError = '';
+    try { deepPreview = await ModelsService.DeepTunePreview(modelID); }
+    catch (e) { deepError = errText(e); }
+    finally { deepBusy = false; }
+  }
+
+  async function saveDeepPreview() {
+    const p = deepPreview; if (!p) return;
+    if (!(await guardSave(`Apply Deep tune to ${view?.name || modelID}`))) return;
+    deepBusy = true; deepError = '';
+    try {
+      const r = await ModelsService.SaveDeepTune(modelID, p);
+      if (!r.tuned) { deepError = r.error || 'The config was not saved.'; return; }
+      deepPreview = null; await loadQuickHistory(); onSaved?.();
+    } catch (e) { deepError = errText(e); }
+    finally { deepBusy = false; }
+  }
+
+  async function exportRouterINI() {
+    exportMessage = '';
+    try { const path = await ModelsService.ExportRouterINI(); if (path) exportMessage = `Saved ${path}`; }
+    catch (e) { exportMessage = errText(e); }
+  }
 
   async function previewQuickTune() {
     quickBusy = true; quickError = '';
@@ -269,6 +327,31 @@
         {/if}
         {#if quickError}<p class="err small">{quickError}</p>{/if}
       </section>
+      <section class="quick-box">
+        <div class="row between wrap">
+          <div><h3>Deep tune</h3><p class="muted small">An overnight screen and search using request history.</p></div>
+          <div class="row">
+            {#if deep.state === 'running'}<button class="danger" disabled={deepBusy} onclick={cancelDeepTune}>Cancel</button>{:else}<button class="primary" disabled={deepBusy} onclick={startDeepTune}>Run Deep tune</button>{/if}
+          </div>
+        </div>
+        <div class="row wrap"><label class="field"><span class="lbl">Profile</span><select bind:value={deepProfile}><option>Agent</option><option>Chat</option><option>Serve</option></select></label><button disabled={deepBusy} onclick={exportRouterINI}>Export llama.cpp router INI</button></div>
+        {#if exportMessage}<p class="muted small">{exportMessage}</p>{/if}
+        {#if deep.state === 'running'}<p class="muted small">{deep.progress.stage || deep.progress.message || 'Measuring…'} · {deep.progress.runs || 0} runs · about {Math.max(1, Math.round((deep.progress.estimatedSeconds || 3600) / 60))} min</p>
+        {:else if deep.state === 'failed'}<p class="err small">{deep.error || 'Deep tune failed.'}</p>
+        {:else if deep.state === 'cancelled'}<p class="muted small">Deep tune cancelled.</p>{/if}
+        {#if deep.result && deep.result.modelID === modelID}
+          <div class="quick-result">
+            <strong>Deep tune complete</strong>
+            {#each deep.result.profiles ?? [] as profile}<p class="small">{profile.name}: {profile.bestTokS.toFixed(1)} vs {profile.currentTokS.toFixed(1)} tok/s ({profile.gainPercent >= 0 ? '+' : ''}{profile.gainPercent.toFixed(0)}%) · gen {profile.best.generationTokS.toFixed(1)} tok/s{#if profile.name.startsWith('Serve ')} total{/if}</p>{/each}
+            <p class="small">Max context {deep.result.maxContext} · {deep.result.runs} runs · {deep.result.durationSeconds}s</p>
+            {#if deep.result.droppedKnobs?.length}<p class="muted small">Dropped: {deep.result.droppedKnobs.join(', ')}</p>{/if}
+            {#if deep.result.warnings?.length}<p class="warn small">{deep.result.warnings.join(' ')}</p>{/if}
+            {#if deep.result.stale}<p class="warn small">This result is stale; run Deep tune again.</p>{/if}
+            <button disabled={deepBusy || deep.result.stale} onclick={previewDeepTune}>Review and apply flags</button>
+          </div>
+        {/if}
+        {#if deepError}<p class="err small">{deepError}</p>{/if}
+      </section>
       <section class="template-box">
         <div><h3>Chat template</h3><p class="muted small">Use the model default, a built-in name, or a Jinja file.</p></div>
         <label class="field"><span class="lbl">Template</span>
@@ -324,6 +407,9 @@
 {/if}
 {#if quickPreview}
   <ConfigDiff original={quickPreview.current} modified={quickPreview.text} title={quickRollback ? 'Review Quick tune rollback' : 'Review Quick tune'} notes={quickPreview.notes ?? []} warnings={quickPreview.warnings ?? []} busy={quickBusy} onDecision={(save) => (save ? saveQuickPreview() : (quickPreview = null))} />
+{/if}
+{#if deepPreview}
+  <ConfigDiff original={deepPreview.current} modified={deepPreview.text} title="Review Deep tune" notes={deepPreview.notes ?? []} warnings={deepPreview.warnings ?? []} busy={deepBusy} onDecision={(save) => (save ? saveDeepPreview() : (deepPreview = null))} />
 {/if}
 
 <style>

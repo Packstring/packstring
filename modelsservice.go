@@ -77,8 +77,12 @@ type ModelsService struct {
 	downloads      map[string]*Download
 	tuneMu         sync.Mutex
 	tuneRun        *quickTuneRun
+	deepRun        *deepTuneRun
 	tuneHistory    *tune.History
+	history        *HistoryService
 }
+
+func (m *ModelsService) setHistoryService(history *HistoryService) { m.history = history }
 
 type infoEntry struct {
 	mod  time.Time

@@ -276,7 +276,15 @@ placement:
 - Use it for flag autocomplete in "extra args" and the "flag not supported" warning. This keeps the GUI correct as llama.cpp adds flags, without needing a new app release.
 - The parser lives in its own package with golden-file tests against saved `--help` outputs. This is a good first contribution area.
 
-### 6.7 Settings
+### 6.7 Deep tuning (Part 1)
+
+- The Tune page has Quick tune and a background Deep tune. Deep tune warns before unloading models on the same lanes, shows progress and an estimate, and can be cancelled.
+- It screens one factor at a time from the current placement for tensor split, main GPU, MoE CPU layers, batch and ubatch, threads, KV cache, flash attention, and configured speculative decoding. Effects inside twice the standard deviation of three baseline runs are dropped. Search randomises run order, uses a warm-up, three-run medians, coarse-to-fine grid refinement, and the existing fit check.
+- It replays Agent, Chat and Serve N profiles built from request history, with a thin-history Agent fallback. Each profile is scored by effective tok/s for its shape (prompt plus reply tokens over the time to read and write them), so Agent favours prompt speed and Chat favours generation. Results show all profiles, gains, dropped knobs, maximum context, run count and elapsed time. The maximum context is reported, not applied. The context probe uses a repeated plain-text prompt and stops at the trained and fit limits.
+- Every proposed candidate passes `QualityCheck`; models with an explicit chat template also pass the existing deterministic tool-call check. KLD, needle-in-a-haystack and soak checks are deferred to Part 2.
+- Deep results carry the same build, model and stable GPU fingerprint as other measurements and become stale when it changes. Applying a result still goes through the config preview. **Export llama.cpp router INI** uses the native save dialog and writes one preset section per configured llama-server model.
+
+### 6.8 Settings
 
 The llama-swap binary path, config path, listen address and port, child or service mode, start with Windows, theme, and default model folders (scanned for `.gguf` files).
 
