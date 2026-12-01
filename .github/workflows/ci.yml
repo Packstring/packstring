@@ -129,7 +129,9 @@ jobs:
         run: |
           # A reused runner workspace keeps files checked out before
           # .gitattributes asked for LF, so rewrite the LF files from the index.
-          git ls-files -- LICENSE NOTICE THIRD_PARTY_NOTICES.md packaging/linux | git checkout-index -f --stdin
+          # Pass the names as arguments: Windows PowerShell pipes them with a BOM and CRLF.
+          $lfFiles = @(git ls-files -- LICENSE NOTICE THIRD_PARTY_NOTICES.md packaging/linux)
+          git checkout-index -f -- @lfFiles
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go run ./internal/cmd/package-agent -version 0.0.0-ci -out dist -licenses dist/THIRD_PARTY_LICENSES.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
