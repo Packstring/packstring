@@ -217,6 +217,44 @@ export const configView = (): M.ConfigView => ({
   ],
 });
 
+const GB = 1e9;
+const quant = (label: string, gb: number, parts = 1): HF.Quant => ({
+  id: label, label, sizeMiB: Math.round((gb * GB) / 1048576), bytes: gb * GB,
+  files: Array.from({ length: parts }, (_, i) => ({ path: `${label}/Qwen3-30B-A3B-${label}-0000${i + 1}.gguf`, size: (gb * GB) / parts, sha256: '' })),
+});
+const qfit = (need: number, overall: string, statuses: string[]): M.QuantFit => ({
+  done: true, needMiB: need, expertCount: 128, overall, error: '', fits: statuses.map((status, gpu) => ({ gpu, needMiB: need, availableMiB: 0, headroomMiB: 1024, marginMiB: 0, source: 'estimated', status })),
+});
+export const exploreDetail = (id: string): M.ExploreDetail => ({
+  id, author: id.split('/')[0], name: id.split('/')[1] ?? id, downloads: 412000, likes: 310, updated: ago(86400 * 20),
+  gated: false, pipeline: 'text-generation', tags: ['gguf', 'moe'], vision: false, params: 30.5e9, arch: 'qwen3moe', maxCtx: 40960,
+  license: 'apache-2.0', tools: true, reasoning: true,
+  quants: [quant('Q3_K_M', 14.7), quant('Q4_K_M', 18.6), quant('Q5_K_M', 21.7), quant('Q6_K', 25.1), quant('Q8_0', 32.5, 2)],
+  helpers: [], mmproj: [], webURL: `https://huggingface.co/${id}`,
+  fits: {
+    Q3_K_M: qfit(15800, 'fits', ['fits', 'fits', 'wont-fit']),
+    Q4_K_M: qfit(19700, 'fits', ['fits', 'fits-when-free', 'wont-fit']),
+    Q5_K_M: qfit(22800, 'fits', ['fits', 'wont-fit', 'wont-fit']),
+    Q6_K: qfit(26200, 'split', ['wont-fit', 'wont-fit', 'wont-fit']),
+    Q8_0: qfit(33600, 'split', ['wont-fit', 'wont-fit', 'wont-fit']),
+  },
+  recommended: 'Q4_K_M', inLibrary: { Q4_K_M: `${MODELS}\\Qwen3-30B-A3B-Q4_K_M.gguf` },
+  folders: [{ path: MODELS, source: 'Packstring', exists: true }], gpus, defaultCtx: 32768,
+});
+export const exploreDownloads = (): M.ModelDownload[] => [
+  { key: 'dl-1', repo: 'unsloth/Qwen3-30B-A3B-GGUF', quant: 'Q5_K_M', label: 'Q5_K_M', folder: MODELS, done: 9.4 * GB, total: 21.7 * GB, file: 'Qwen3-30B-A3B-Q5_K_M.gguf', state: 'running', error: '', path: '' },
+];
+export const exploreReadme = `# Qwen3-30B-A3B GGUF
+
+Quantised GGUF files of **Qwen3-30B-A3B**, a mixture-of-experts model with 30.5B parameters, of which 3.3B are active per token.
+
+| Quant | Size | Notes |
+|---|---|---|
+| Q4_K_M | 18.6 GB | Good default |
+| Q5_K_M | 21.7 GB | Higher quality |
+| Q8_0 | 32.5 GB | Near lossless |
+`;
+
 // A made-up paired Linux host for the host page (#host:workstation).
 const rgpu = (id: string, name: string, vendor: string, totalMiB: number, usedMiB: number, util: number, temp: number, power: number) => ({
   id, name, vendor, totalMiB, integrated: false, available: true,
