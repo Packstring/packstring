@@ -23,12 +23,12 @@
 {#if sample.throttling}<p class="warn small throttle">Possible thermal throttling: clocks are down while the GPU is hot and busy.</p>{/if}
 
 <style>
-  .telemetry { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 6px 10px; border-radius: 6px; background: var(--code-bg); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .telemetry { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 6px 10px; border-radius: var(--r-md); background: var(--surface-2); font-size: var(--fs-md); font-variant-numeric: tabular-nums; }
   .telemetry > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-  .telemetry small { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .telemetry small { color: var(--subtle); font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
   .telemetry span { white-space: nowrap; }
-  .tag { color: var(--muted); margin-left: 6px; font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid currentColor; text-transform: uppercase; vertical-align: 1px; }
+  .tag { color: var(--muted); margin-left: 6px; font-size: 10px; padding: 0 6px; border-radius: var(--r-pill); border: 1px solid var(--border-strong); text-transform: uppercase; vertical-align: 1px; }
   .warn { color: var(--warn); }
-  .small { font-size: 12px; }
+  .small { font-size: var(--fs-sm); }
   .throttle { margin: 0; }
 </style>
