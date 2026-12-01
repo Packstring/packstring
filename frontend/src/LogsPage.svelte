@@ -157,7 +157,8 @@
     <p>Packstring, llama-swap and model output in one place. Choose sources with the chips; turn off Live to stop following.</p>
   </div>
   <div class="actions">
-    <button onclick={() => LogService.OpenFolder()}>Open folder</button>
+    {#if exported}<span class="bundle" title={exported}>Saved: {exported}</span>{/if}
+    <button onclick={() => LogService.OpenFolder().catch((e) => (error = String(e)))}>Open folder</button>
     <button onclick={exportBundle} disabled={exporting}>{exporting ? 'Exporting…' : 'Export diagnostic bundle'}</button>
   </div>
 </header>
@@ -206,7 +207,6 @@
   <div class="foot muted small">
     <span>{entries.length} line{entries.length === 1 ? '' : 's'}{entries.length >= 2000 ? ' (newest shown; narrow the filters to see older ones)' : ''}</span>
     <span class="spacer"></span>
-    {#if exported}<span class="bundle" title={exported}>Saved: {exported}</span>{/if}
     <span class="folder" title={folder}>Kept for 30 days in {folder}</span>
     <button class="sm" onclick={copyShown} disabled={!entries.length}>Copy shown</button>
   </div>
@@ -236,9 +236,11 @@
   .foot { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
   .spacer { flex: 1; }
   .folder { max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .bundle { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
+  .bundle { max-width: 320px; font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
   .err { margin: 0; }
   @media (max-width: 700px) {
+    /* The header wraps to more lines here. */
+    .logs { height: calc(100vh - 180px); }
     .row { grid-template-columns: 1fr; gap: 0; padding: 4px 10px; }
   }
 </style>
