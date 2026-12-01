@@ -20,7 +20,7 @@ Text size controls sit at the bottom. Below 900px wide the sidebar becomes
 an icon rail, with each page's name as its tooltip. Choosing a page always
 shows this PC; choosing a paired host shows its read-only view. `#lanes`,
 `#models`, `#performance` and the other page names in the URL open that page
-at start.
+at start; `#host:<id>` opens a paired host (`#host:workstation` in demo mode).
 
 ## Look
 

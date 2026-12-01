@@ -18,6 +18,7 @@
   import { guardSave } from './saveGuardState.svelte';
 
   // "#config" / "#overview" / "#models" / "#catalog" / "#explore" / "#logs" / "#performance" / "#history" opens that tab directly; GPU lanes is home.
+  // "#host:<id>" opens that paired host's page.
   type Tab = 'lanes' | 'models' | 'catalog' | 'explore' | 'overview' | 'config' | 'logs' | 'performance' | 'history';
   const hashTab = location.hash.slice(1);
   const startTab: Tab = (['config', 'overview', 'models', 'catalog', 'explore', 'logs', 'performance', 'history'] as const).find((t) => t === hashTab) ?? 'lanes';
@@ -35,7 +36,7 @@
   // Paired hosts (read-only). '' is this PC; the sidebar's Hosts group shows
   // only when at least one host is paired.
   let hosts = $state<SavedHost[]>([]);
-  let hostID = $state('');
+  let hostID = $state(hashTab.startsWith('host:') ? hashTab.slice(5) : '');
   const remoteHost = $derived(hosts.find((h) => h.id === hostID) ?? null);
   const remote = $derived(remoteHost !== null);
   async function refreshHosts() {

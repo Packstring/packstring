@@ -47,7 +47,8 @@ $profileDir = Join-Path ([IO.Path]::GetTempPath()) ("packstring-shots-" + [guid]
 try {
     foreach ($theme in $Themes) {
         foreach ($page in $Pages) {
-            $file = Join-Path $outDir "$page-$theme.png"
+            # "host:workstation" -> host-workstation-light.png (no colons in file names)
+            $file = Join-Path $outDir ("{0}-{1}.png" -f ($page -replace ':', '-'), $theme)
             $browserArgs = @(
                 '--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
                 "--user-data-dir=$profileDir",
