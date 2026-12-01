@@ -6,7 +6,7 @@ The order matters: some steps unlock later ones. For the reasoning behind each c
 
 - [ ] **Hands-on test:** do LM Studio 0.4.24+ argument overrides accept `-ts` and `-ot`? Record the result (spec Q2).
 - [x] **Name chosen: Packstring** (2026-11-20). Free on GitHub, npm and winget; .dev domain taken.
-- [ ] **Claim the name now:** create the GitHub org `packstring` and register a domain (e.g. packstring.app or .io; confirm at a registrar).
+- [x] **Claim the name:** the GitHub org `Packstring` exists (2026-12-01). A domain (for example packstring.app or .io) isn't registered yet.
 - [ ] **Talk to mostlygeek, written by you, not AI.** Comment on [#761](https://github.com/mostlygeek/llama-swap/issues/761) or [#590](https://github.com/mostlygeek/llama-swap/issues/590), or start a Discussion. Cover:
   - what it is: a Windows companion focused on dual-GPU placement;
   - how it should relate to his planned web config;
@@ -35,7 +35,7 @@ The order matters: some steps unlock later ones. For the reasoning behind each c
 - [ ] **PR template** with a linked-issue field and a DCO reminder.
 - [ ] **Labels:** `good first issue`, `help wanted`, `wontfix`, `needs-repro`, `area:placement`, `area:config`, `area:gpu`, `area:supervisor`, `area:ui`, `vendor:amd`, `vendor:intel`.
 - [ ] Turn on **Discussions** with Q&A, Ideas and Show & tell categories. Hold off on Discord.
-- [ ] **Branch protection** on `main`: PR required, CI passing, one review, DCO check (the DCO GitHub App).
+- [x] **Rulesets** on the public `main` and tags: only the mirror's deploy key can write. PRs are reviewed on public and merged in private (see [MAINTAINING.md](MAINTAINING.md)). Still to add: the DCO GitHub App on the public repo.
 
 ## CI / releases
 

@@ -2,12 +2,13 @@ Fixes #<issue>
 
 ## What and why
 
-<!-- Written by you, in your own words. -->
+<!-- What changed and why. AI help is fine; you're answerable for it. -->
 
 ## How tested
 
-- [ ] `go test ./...`
+- [ ] `go test ./internal/...` and `go test .` after `wails3 build`
 - [ ] `npm run check` (frontend)
-- [ ] Tried on a real machine (GPUs: )
+- [ ] Ran it on a real machine (GPUs and backend: )
 
+- [ ] I've read and understood every change in this PR
 - [ ] Commits are signed off (`git commit -s`)
