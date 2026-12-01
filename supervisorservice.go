@@ -225,6 +225,17 @@ func (s *SupervisorService) info() SupervisorInfo {
 	}
 }
 
+// installedVersionCache keeps the last version read from the service exe.
+// info() runs every second, so the version resource is parsed again only
+// when the file's path, size or modification time changes (an update).
+var installedVersionCache struct {
+	mu      sync.Mutex
+	path    string
+	size    int64
+	mod     time.Time
+	version string
+}
+
 // readInstalledServiceVersion is only a file read. It is used for services
 // built before the named-pipe field was added and never executes the service.
 func readInstalledServiceVersion() string {
@@ -232,11 +243,22 @@ func readInstalledServiceVersion() string {
 	if err != nil || path == "" {
 		return ""
 	}
-	version, err := installer.ReadVersion(path)
+	fi, err := os.Stat(path)
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(version)
+	c := &installedVersionCache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.path == path && c.size == fi.Size() && c.mod.Equal(fi.ModTime()) {
+		return c.version
+	}
+	version, err := installer.ReadVersion(path)
+	if err != nil {
+		version = ""
+	}
+	c.path, c.size, c.mod, c.version = path, fi.Size(), fi.ModTime(), strings.TrimSpace(version)
+	return c.version
 }
 
 func normalizeVersion(version string) string {

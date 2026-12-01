@@ -12,7 +12,7 @@ func TestSupervisorInfoUsesServiceDetails(t *testing.T) {
 	const serviceBinary = `C:\dev\llama-standalone\bin\llama-swap-v269.exe`
 	oldPackstringVersion := packstringVersion
 	packstringVersion = "v0.1.33"
-	defer func() { packstringVersion = oldPackstringVersion }()
+	t.Cleanup(func() { packstringVersion = oldPackstringVersion })
 	remote := service.NewClient(service.TransportFunc(func(_ context.Context, req service.Request) (service.Response, error) {
 		return service.Response{
 			Version: service.ProtocolVersion, ID: req.ID, OK: true,
