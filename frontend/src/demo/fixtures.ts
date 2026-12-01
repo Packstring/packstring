@@ -121,10 +121,15 @@ export const supervisor = (): M.SupervisorInfo => ({
   binary: 'C:\\Packstring\\llama-swap\\llama-swap.exe', version: 'v171', versionWarning: '', config: 'C:\\Packstring\\config.yaml', serviceInstalled: false,
 });
 
-const fit = (gpu: number, free: number, need: number) => ({ gpu, name: gpus[gpu].name, freeMiB: free, totalMiB: gpus[gpu].totalMiB, needMiB: need, fits: need <= free, verdict: need <= free ? 'fits' : 'too-big' });
+// Free VRAM now and the card's total, so a model can fit now, fit once llama-swap
+// unloads others, or be too large for the card.
+const fit = (gpu: number, free: number, need: number): M.GPUFit => ({
+  gpu, needMiB: need, availableMiB: free, headroomMiB: 1024, marginMiB: free - 1024 - need, source: 'estimated',
+  status: need + 1024 <= free ? 'fits' : need <= free ? 'tight' : need <= (gpus[gpu]?.totalMiB ?? 0) - 600 ? 'fits-when-free' : 'wont-fit',
+});
 const lib = (file: string, name: string, arch: string, params: string, quant: string, fileMiB: number, need: number, inConfig: string[] | null, experts = 0): M.LibraryModel => ({
   path: `${MODELS}\\${file}`, name, folder: MODELS, root: MODELS, fileMiB, mmproj: '', arch, params, quant, maxCtx: 131072, needMiB: need,
-  fits: [fit(0, 24000, need), fit(1, 15800, need)] as unknown as M.GPUFit[], overall: need < 15800 ? 'fits' : need < 24000 ? 'some' : 'split', inConfig, layers: 48, experts,
+  fits: [fit(0, 9000, need), fit(1, 15800, need)], overall: need <= 15800 ? 'fits' : need <= 23900 ? 'fits-when-free' : 'split', inConfig, layers: 48, experts,
 });
 export const library = (): M.LibraryView => ({
   defaultCtx: 16384, gpus, hidden: [],
