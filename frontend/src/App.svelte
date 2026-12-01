@@ -118,10 +118,15 @@
     else tab = t;
   }
 
+  // Throws, so the Settings page can show a failure where it happened.
+  async function reloadInstallInfo() {
+    installInfo = await InstallerService.Info();
+    installError = '';
+  }
+
   async function refreshInstallInfo() {
     try {
-      installInfo = await InstallerService.Info();
-      installError = '';
+      await reloadInstallInfo();
     } catch (e) {
       installError = String(e);
     }
@@ -356,7 +361,7 @@
 
   <!-- Settings stays mounted once opened so unsaved edits survive tab switches. -->
   {#if settingsMounted}
-    <div class="tab" hidden={tab !== 'settings' || remote}><SettingsPage active={tab === 'settings'} {installInfo} onInstallChange={refreshInstallInfo} /></div>
+    <div class="tab" hidden={tab !== 'settings' || remote}><SettingsPage active={tab === 'settings'} {installInfo} onInstallChange={reloadInstallInfo} /></div>
   {/if}
 
   <div class="tab" hidden={tab !== 'overview' || remote}>
