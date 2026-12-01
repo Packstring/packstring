@@ -20,7 +20,10 @@ permissions:
 
 jobs:
   release:
-    runs-on: ${{ inputs.runner == 'github' && 'windows-latest' || fromJSON('["self-hosted","Windows"]') }}
+    # The private repo publishes releases. The public mirror receives the same
+    # tags but builds nothing until its PUBLISH_RELEASES variable is 'true'.
+    if: github.repository == 'fredheathcote007/packstring' || vars.PUBLISH_RELEASES == 'true'
+    runs-on: ${{ (inputs.runner == 'github' || vars.RUNNER != 'self-hosted') && 'windows-latest' || fromJSON('["self-hosted","Windows"]') }}
     defaults:
       run:
         shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; & '{0}'; exit $LASTEXITCODE"
@@ -46,14 +49,19 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          # The runner keeps Go's module and build caches on disk; uploading
-          # them to GitHub fails here (Git's tar.exe can't handle the paths).
-          cache: false
+          # Desk-PC keeps Go's module and build caches on disk (uploading them
+          # fails there: Git's tar.exe can't handle the paths). GitHub's
+          # runners start empty, so they use the Actions cache instead.
+          cache: ${{ (inputs.runner == 'github' || vars.RUNNER != 'self-hosted') }}
+          cache-dependency-path: go.sum
 
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          package-manager-cache: false # same: npm's cache stays on the runner
+          package-manager-cache: false
+          # Same split as Go: Desk-PC keeps npm's cache on disk.
+          cache: ${{ (inputs.runner == 'github' || vars.RUNNER != 'self-hosted') && 'npm' || '' }}
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Install Wails CLI and Task
         run: |
