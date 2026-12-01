@@ -138,4 +138,13 @@ func TestRewriteChatTemplate(t *testing.T) {
 	if err != nil || got != `llama-server --model m.gguf --chat-template-file "C:\Program Files\Qwen3-Coder.jinja" --jinja` {
 		t.Fatalf("spaces = %q (%v)", got, err)
 	}
+	// A bare flag with no value is replaced whole, and the next flag is kept.
+	got, err = RewriteChatTemplate(`llama-server --chat-template --jinja`, "", `C:	.jinja`)
+	if err != nil || got != `llama-server --chat-template-file "C:	.jinja" --jinja` {
+		t.Fatalf("bare flag = %q (%v)", got, err)
+	}
+	got, err = RewriteChatTemplate(`llama-server --model m.gguf --chat-template`, "", `C:	.jinja`)
+	if err != nil || got != `llama-server --model m.gguf --chat-template-file "C:	.jinja" --jinja` {
+		t.Fatalf("bare last flag = %q (%v)", got, err)
+	}
 }

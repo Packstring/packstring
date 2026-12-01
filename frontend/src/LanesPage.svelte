@@ -605,7 +605,7 @@
       {/if}
       {#if movable(m)}
         <button class="sm" onclick={() => (tuningModelID = m.id)}>Tune settings</button>
-        <button class="sm" disabled={busy[m.id] || gaming.enabled || gaming.restoring} onclick={() => testToolCalling(m)}>Test tool calling</button>
+        <button class="sm" disabled={busy[m.id] || gaming.enabled || gaming.restoring || gaming.changing} onclick={() => testToolCalling(m)}>Test tool calling</button>
         <select
           class="move"
           aria-label="Move {m.id} to another GPU"

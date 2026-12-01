@@ -118,41 +118,49 @@ func (s *GamingService) Set(enabled bool) error {
 }
 
 func (s *GamingService) restoreLocal(ids []string) {
+	// Try every model, then end Gaming mode either way: the user asked to stop
+	// gaming, so the hold must lift even if a model will not come back.
+	var failed []string
+	var loading []string
 	for _, id := range ids {
 		if err := s.lanes.loadForGamingRestore(id); err != nil {
-			_, _ = s.settings.update(func(cur *Settings) {
-				cur.GamingRestoring = false
-				cur.GamingMessage = "Could not restore models: " + err.Error()
-			})
-			return
+			failed = append(failed, id+": "+err.Error())
+		} else {
+			loading = append(loading, id)
 		}
 	}
 	deadline := time.NewTimer(30 * time.Minute)
 	defer deadline.Stop()
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
-	for {
+	for len(loading) > 0 {
 		running := s.lanes.RunningIDs()
-		all := true
-		for _, id := range ids {
+		var waiting []string
+		for _, id := range loading {
 			if !containsString(running, id) {
-				all = false
+				waiting = append(waiting, id)
 			}
 		}
-		if all {
-			_, _ = s.settings.update(func(cur *Settings) {
-				cur.GamingMode, cur.GamingRestoring, cur.GamingModels, cur.GamingMessage = false, false, nil, "Models restored"
-			})
-			s.lan.SetGaming(false)
-			return
+		if len(waiting) == 0 {
+			break
 		}
 		select {
 		case <-deadline.C:
-			_, _ = s.settings.update(func(cur *Settings) { cur.GamingRestoring = false; cur.GamingMessage = "Could not restore every model" })
-			return
+			for _, id := range waiting {
+				failed = append(failed, id+": did not finish loading")
+			}
+			loading = nil
 		case <-tick.C:
 		}
 	}
+	message := "Models restored"
+	if len(failed) > 0 {
+		message = "Gaming mode is off, but some models did not come back: " + strings.Join(failed, "; ")
+	}
+	_, _ = s.settings.update(func(cur *Settings) {
+		cur.GamingMode, cur.GamingRestoring, cur.GamingModels, cur.GamingMessage = false, false, nil, message
+	})
+	s.lan.SetGaming(false)
 }
 
 func containsString(values []string, want string) bool {

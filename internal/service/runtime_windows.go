@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -1119,29 +1120,25 @@ func (r *runtime) unloadGaming(ids []string) {
 }
 
 func (r *runtime) restoreGaming(ids []string) {
-	var failed string
+	// Try every model, then end Gaming mode either way so the hold lifts.
+	var failed []string
 	for _, id := range ids {
-		if err := r.loadModel(context.Background(), id); err != nil && failed == "" {
-			failed = id + ": " + err.Error()
+		if err := r.loadModel(context.Background(), id); err != nil {
+			failed = append(failed, id+": "+err.Error())
 		}
 	}
-	if failed != "" {
-		r.restoreMu.Lock()
-		r.gamingRestoring = false
-		r.gamingMessage = "Could not restore models: " + failed
-		r.restoreMu.Unlock()
-		return
+	message := "Models restored"
+	if len(failed) > 0 {
+		message = "Gaming mode is off, but some models did not come back: " + strings.Join(failed, "; ")
 	}
 	r.restoreMu.Lock()
 	r.gaming, r.gamingChanging, r.gamingRestoring, r.gamingModels = false, false, false, nil
-	r.gamingMessage = "Models restored"
+	r.gamingMessage = message
 	r.restoreMu.Unlock()
 	if err := r.persistGamingState(); err != nil {
 		r.restoreMu.Lock()
-		r.gaming = true
-		r.gamingMessage = "Models restored, but Gaming mode state could not be saved: " + err.Error()
+		r.gamingMessage = message + ". The Gaming mode state could not be saved: " + err.Error()
 		r.restoreMu.Unlock()
-		return
 	}
 	r.setGatewayGaming(false)
 }

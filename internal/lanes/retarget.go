@@ -182,7 +182,9 @@ func RewriteChatTemplate(raw, template, templateFile string) (string, error) {
 		value = templateFile
 		flagName = "--chat-template-file"
 	}
-	valueToken := func(i int) bool { return i < len(sp) }
+	// A value never starts with "-": a bare flag followed by another flag
+	// has no value to replace.
+	valueToken := func(i int) bool { return i < len(sp) && !strings.HasPrefix(raw[sp[i].start:sp[i].end], "-") }
 	for i := 1; i < len(sp); i++ {
 		tok := raw[sp[i].start:sp[i].end]
 		flag, oldValue, eq := strings.Cut(tok, "=")
@@ -211,7 +213,7 @@ func RewriteChatTemplate(raw, template, templateFile string) (string, error) {
 				edits = append(edits, edit{start: sp[i].start, end: sp[i+1].end, text: flagName + " " + quoteLikeValue(value, raw[sp[i+1].start:sp[i+1].end])})
 				i++
 			} else {
-				edits = append(edits, edit{start: sp[i].end, end: sp[i].end, text: " " + quoteIfNeeded(value)})
+				edits = append(edits, edit{start: sp[i].start, end: sp[i].end, text: flagName + " " + quoteIfNeeded(value)})
 			}
 		}
 	}
