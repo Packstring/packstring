@@ -90,7 +90,7 @@ On PCs with Smart App Control enabled, Windows may block an unsigned app outrigh
 
 ### Optional Windows service
 
-The **Install Windows service** button on the **llama-swap** page asks for administrator permission. The service starts llama-swap at boot, keeps inference running after the GUI closes or the user logs out, captures logs, restores the last models after a restart, and runs the LAN gateway.
+The **Install Windows service** button on the **Settings** page asks for administrator permission. The service starts llama-swap at boot, keeps inference running after the GUI closes or the user logs out, captures logs, restores the last models after a restart, and runs the LAN gateway.
 
 The service runs as the low-rights virtual account `NT SERVICE\PackstringLlamaSwap`, not as LocalSystem. It can read only the llama-swap, build, model, and config paths that Packstring grants during setup.
 
