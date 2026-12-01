@@ -118,7 +118,10 @@
     <h1>History</h1>
     <p>Completed requests kept by Packstring for 30 days. Request and reply bodies are never stored here.</p>
   </div>
-  <label class="check" title="Lets you open a request's captured body, fetched live from llama-swap"><input type="checkbox" bind:checked={bodies} onchange={toggleBodies} /> Allow viewing captures</label>
+  <label class="check" title="Lets you open a request's captured body, fetched live from llama-swap">
+    <input type="checkbox" bind:checked={bodies} onchange={toggleBodies} aria-describedby="captures-desc" /> Allow viewing captures
+    <span id="captures-desc" class="sr-only">Lets you open a request's captured body, fetched live from llama-swap</span>
+  </label>
 </header>
 
 <section class="card history">
