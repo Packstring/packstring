@@ -759,7 +759,7 @@ func (m *ModelsService) RemoveFolder(p string) error {
 // its current llama-server build.
 func (m *ModelsService) BuildPinned(modelID string) bool {
 	set := m.st.get()
-	return slices.Contains(set.PinnedModels, modelID)
+	return slices.Contains(set.PinnedModels, modelID) || set.ModelBuildPins[modelID].BuildPath != ""
 }
 
 // SetBuildPin records the model-specific build update preference.
@@ -772,9 +772,73 @@ func (m *ModelsService) SetBuildPin(modelID string, pinned bool) error {
 		set.PinnedModels = slices.DeleteFunc(set.PinnedModels, func(id string) bool { return id == modelID })
 		if pinned {
 			set.PinnedModels = append(set.PinnedModels, modelID)
+			if set.ModelBuildPins == nil {
+				set.ModelBuildPins = map[string]ModelBuildPin{}
+			}
+			if _, ok := set.ModelBuildPins[modelID]; !ok {
+				if _, _, c, loadErr := m.tunedModel(modelID); loadErr == nil {
+					set.ModelBuildPins[modelID] = modelBuildPinFor(c.Binary, "")
+				}
+			}
+		} else if set.ModelBuildPins != nil {
+			delete(set.ModelBuildPins, modelID)
 		}
 	})
 	return err
+}
+
+// ModelBuildPin reports the exact build pin, if any. A legacy boolean pin is
+// represented by an empty exact path until the model is edited again.
+func (m *ModelsService) ModelBuildPin(modelID string) ModelBuildPin {
+	set := m.st.get()
+	return set.ModelBuildPins[strings.TrimSpace(modelID)]
+}
+
+// SetModelBuildPin stores an exact installed build. An empty path returns the
+// model to following the lane build; config.yaml is unchanged.
+func (m *ModelsService) SetModelBuildPin(modelID, buildPath string) error {
+	modelID = strings.TrimSpace(modelID)
+	buildPath = strings.TrimSpace(buildPath)
+	if modelID == "" {
+		return errors.New("model ID is required")
+	}
+	if buildPath != "" {
+		b, ok := m.backend(buildPath)
+		if !ok || b.Error != "" {
+			return errors.New("that llama.cpp build is not installed")
+		}
+	}
+	_, err := m.st.update(func(set *Settings) {
+		if set.ModelBuildPins == nil {
+			set.ModelBuildPins = map[string]ModelBuildPin{}
+		}
+		if buildPath == "" {
+			delete(set.ModelBuildPins, modelID)
+			return
+		}
+		set.ModelBuildPins[modelID] = modelBuildPinFor(buildPath, "")
+	})
+	return err
+}
+
+func modelBuildPinFor(path, lastGood string) ModelBuildPin {
+	tag, flavor := buildIdentity(path, "")
+	return ModelBuildPin{BuildPath: path, BuildNumber: tag, BuildFlavor: flavor, LastGoodPath: lastGood}
+}
+
+func (m *ModelsService) recordGoodBuild(modelID, buildPath string) {
+	if m.st == nil || strings.TrimSpace(modelID) == "" || strings.TrimSpace(buildPath) == "" {
+		return
+	}
+	_, _ = m.st.update(func(set *Settings) {
+		pin, ok := set.ModelBuildPins[modelID]
+		if !ok || !strings.EqualFold(filepath.Clean(pin.BuildPath), filepath.Clean(buildPath)) {
+			return
+		}
+		pin.LastGoodPath = buildPath
+		pin.LastGoodBuildNumber, pin.LastGoodBuildFlavor = buildIdentity(buildPath, "")
+		set.ModelBuildPins[modelID] = pin
+	})
 }
 
 // ---- Builds ----------------------------------------------------------------

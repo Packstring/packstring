@@ -47,21 +47,23 @@ type QuickTuneProgress struct {
 }
 
 type QuickTuneResult struct {
-	ModelID      string           `json:"modelID"`
-	Fingerprint  tune.Fingerprint `json:"fingerprint"`
-	Regime       tune.Regime      `json:"regime"`
-	RegimeReason string           `json:"regimeReason"`
-	Default      tune.Score       `json:"default"`
-	Best         tune.Score       `json:"best"`
-	Candidate    tune.Candidate   `json:"candidate"`
-	Flags        []string         `json:"flags"`
-	Improved     bool             `json:"improved"`
-	Reason       string           `json:"reason"`
-	Headroom     []tune.GPU       `json:"headroom"`
-	Quality      string           `json:"quality"`
-	Warnings     []string         `json:"warnings"`
-	Stale        bool             `json:"stale"`
-	PreviousCmd  string           `json:"previousCmd"`
+	ModelID          string           `json:"modelID"`
+	Fingerprint      tune.Fingerprint `json:"fingerprint"`
+	Regime           tune.Regime      `json:"regime"`
+	RegimeReason     string           `json:"regimeReason"`
+	Default          tune.Score       `json:"default"`
+	Best             tune.Score       `json:"best"`
+	Candidate        tune.Candidate   `json:"candidate"`
+	Flags            []string         `json:"flags"`
+	Improved         bool             `json:"improved"`
+	Reason           string           `json:"reason"`
+	Headroom         []tune.GPU       `json:"headroom"`
+	Quality          string           `json:"quality"`
+	Warnings         []string         `json:"warnings"`
+	Stale            bool             `json:"stale"`
+	FingerprintState string           `json:"fingerprintState"`
+	CurrentBuildTag  string           `json:"currentBuildTag"`
+	PreviousCmd      string           `json:"previousCmd"`
 }
 
 type QuickTuneStatus struct {
@@ -142,9 +144,11 @@ func (m *ModelsService) QuickTuneStatus() QuickTuneStatus {
 	}
 	m.tuneMu.Unlock()
 	if check != nil {
-		if current, err := m.currentTuneFingerprint(check.ModelID); err == nil && check.Fingerprint.Stale(current) {
+		if current, err := m.currentTuneFingerprint(check.ModelID); err == nil {
 			m.tuneMu.Lock()
-			check.Stale = true
+			check.FingerprintState = string(tune.CompareFingerprint(check.Fingerprint, current))
+			check.Stale = check.FingerprintState == string(tune.FingerprintStale)
+			check.CurrentBuildTag = current.BuildTag
 			m.tuneMu.Unlock()
 		}
 	}
@@ -177,6 +181,29 @@ func (m *ModelsService) currentTuneFingerprint(id string) (tune.Fingerprint, err
 		f.DriverVersions = append(f.DriverVersions, target.physical.DriverVersion)
 	}
 	return f, nil
+}
+
+// qualityCheckModel uses the same temporary llama-server path as Quick tune
+// for the post-load gate required by an exact build pin.
+func (m *ModelsService) qualityCheckModel(ctx context.Context, id string) error {
+	_, summary, c, err := m.tunedModel(id)
+	if err != nil {
+		return err
+	}
+	if !c.LlamaServer || c.Model == "" {
+		return errors.New("quality check needs a llama-server model")
+	}
+	runner := &llamaTuneRunner{models: m, binary: c.Binary, baseCmd: c, env: library.ExpandEnv(summary.Env), ctxSize: c.Ctx}
+	defer runner.Close()
+	candidate := tune.Candidate{TensorSplit: parseTuneSplit(c.TensorSplit), Ubatch: c.UBatch, CPUMoE: c.CPUMoE, MainGPU: mainGPU(c), OverrideTensor: append([]string(nil), c.OverrideTensor...)}
+	run, err := runner.Run(ctx, candidate, 1)
+	if err != nil {
+		return err
+	}
+	if ok, reason := tune.QualityCheck(run.Output); !ok {
+		return errors.New(reason)
+	}
+	return nil
 }
 
 func (m *ModelsService) emitTune(p QuickTuneProgress) {
@@ -401,7 +428,7 @@ func (m *ModelsService) buildAndRunTune(ctx context.Context, id string) (QuickTu
 		fp.DriverVersions = append(fp.DriverVersions, target.physical.DriverVersion)
 	}
 	flags := tune.RenderSupported(out.Best, supports)
-	result := QuickTuneResult{ModelID: id, Fingerprint: fp, Regime: regime.Regime, RegimeReason: regime.Reason, Default: out.DefaultScore, Best: out.BestScore, Candidate: out.Best, Flags: flags, Improved: out.Improved, Reason: out.Reason, Headroom: targetGPUs(targets), Quality: out.Quality, Warnings: warnings, PreviousCmd: summary.Cmd}
+	result := QuickTuneResult{ModelID: id, Fingerprint: fp, FingerprintState: string(tune.FingerprintCurrent), CurrentBuildTag: fp.BuildTag, Regime: regime.Regime, RegimeReason: regime.Reason, Default: out.DefaultScore, Best: out.BestScore, Candidate: out.Best, Flags: flags, Improved: out.Improved, Reason: out.Reason, Headroom: targetGPUs(targets), Quality: out.Quality, Warnings: warnings, PreviousCmd: summary.Cmd}
 	for i, free := range out.BestVRAMMiB {
 		if i < len(result.Headroom) && free > 0 {
 			result.Headroom[i].FreeMiB = free
@@ -570,7 +597,9 @@ func (m *ModelsService) QuickTunePreview(id string) (ConfigPreview, error) {
 		return ConfigPreview{}, errors.New("the latest quick tune belongs to another model")
 	}
 	if current, err := m.currentTuneFingerprint(id); err == nil {
-		r.Stale = r.Fingerprint.Stale(current)
+		r.FingerprintState = string(tune.CompareFingerprint(r.Fingerprint, current))
+		r.Stale = r.FingerprintState == string(tune.FingerprintStale)
+		r.CurrentBuildTag = current.BuildTag
 		m.tuneRun.status.Result.Stale = r.Stale
 	}
 	if r.Stale {
@@ -802,8 +831,10 @@ func (r *llamaTuneRunner) run(ctx context.Context, candidate tune.Candidate, _ i
 		return tune.Run{}, fmt.Errorf("completion returned %s", resp.Status)
 	}
 	var decoded struct {
-		Content string `json:"content"`
-		Timings struct {
+		Content   string `json:"content"`
+		StopType  string `json:"stop_type"`
+		Truncated bool   `json:"truncated"`
+		Timings   struct {
 			PromptPerSecond     float64 `json:"prompt_per_second"`
 			PredictedPerSecond  float64 `json:"predicted_per_second"`
 			GenerationPerSecond float64 `json:"generation_per_second"`
@@ -811,6 +842,9 @@ func (r *llamaTuneRunner) run(ctx context.Context, candidate tune.Candidate, _ i
 	}
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		return tune.Run{}, err
+	}
+	if decoded.Truncated || strings.EqualFold(decoded.StopType, "limit") || strings.EqualFold(decoded.StopType, "length") {
+		return tune.Run{}, errors.New("completion did not finish normally")
 	}
 	gen := decoded.Timings.PredictedPerSecond
 	if gen <= 0 {

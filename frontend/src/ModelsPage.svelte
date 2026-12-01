@@ -45,10 +45,12 @@
   let presets = $state<Preset[]>([]);
   let configured = $state<ModelSummary[]>([]);
   let buildPins = $state<Record<string, boolean>>({});
+  let buildPinPaths = $state<Record<string, string>>({});
   let switchOptions = $state<Record<string, BackendView[]>>({});
   let switchLoading = $state(false);
   let switchError = $state('');
   let switchPreview = $state<ConfigPreview | null>(null);
+  let switchPreviewPin = $state<string | null>(null);
   let showPresets = $state(false);
   let presetName = $state('Chat');
   let presetViewName = $state('Chat');
@@ -71,6 +73,7 @@
   let benchPreset = $state('quick');
   let benchResults = $state<BenchRecord[]>([]);
   let benchProgress = $state<BenchProgressModel | null>(null);
+  let rechecking = $state('');
   let benchError = $state('');
   let benchCPUMoE = $state(0); // MoE layers whose experts stay on the CPU (-ncmoe)
   let loadCPUMoE = $state(0); // CPU expert layers for the placement form
@@ -119,8 +122,10 @@
   async function loadConfigured() {
     try {
       configured = (await ConfigService.Load()).models ?? [];
-      const pins = await Promise.all(configured.map(async (m) => [m.id, await ModelsService.BuildPinned(m.id)] as const));
-      buildPins = Object.fromEntries(pins);
+      const pins = await Promise.all(configured.map(async (m) => [m.id, await ModelsService.BuildPinned(m.id), await ModelsService.ModelBuildPin(m.id)] as const));
+      buildPins = Object.fromEntries(pins.map(([id, pinned]) => [id, pinned]));
+      buildPinPaths = Object.fromEntries(pins.map(([id, _pinned, pin]) => [id, pin?.buildPath || '']));
+      void loadSwitchOptions(configured.map((m) => m.id));
     } catch {
       // The model library remains useful when config.yaml is not ready yet.
     }
@@ -229,6 +234,7 @@
 
   async function previewSwitch(modelID: string, path: string) {
     switchError = '';
+    switchPreviewPin = null;
     try {
       switchPreview = await ModelsService.PreviewSwitchBuild(modelID, path);
     } catch (e) {
@@ -247,6 +253,12 @@
         return;
       }
       switchPreview = null;
+      if (switchPreviewPin !== null) {
+        await ModelsService.SetModelBuildPin(p.id || '', switchPreviewPin);
+        buildPinPaths = { ...buildPinPaths, [p.id || '']: switchPreviewPin };
+        buildPins = { ...buildPins, [p.id || '']: switchPreviewPin !== '' };
+        switchPreviewPin = null;
+      }
       await Promise.all([loadLibrary(), loadConfigured(), loadBuilds()]);
       if (selected?.inConfig?.length) await loadSwitchOptions(selected.inConfig);
     } catch (e) {
@@ -261,6 +273,23 @@
       buildPins = { ...buildPins, [modelID]: pinned };
     } catch (e) {
       switchError = errText(e);
+    }
+  }
+
+  async function setExactBuildPin(modelID: string, path: string) {
+    switchError = '';
+    try {
+      if (!path) {
+        await ModelsService.SetModelBuildPin(modelID, '');
+        buildPinPaths = { ...buildPinPaths, [modelID]: '' };
+        buildPins = { ...buildPins, [modelID]: false };
+        return;
+      }
+      switchPreviewPin = path;
+      switchPreview = await ModelsService.PreviewUseBackend(modelID, path);
+    } catch (e) {
+      switchError = errText(e);
+      switchPreviewPin = null;
     }
   }
   // An older build of the same type, e.g. "b12627" when b12631 is newest.
@@ -797,6 +826,24 @@
     }
   }
 
+  async function recheckBenchmark(r: BenchRecord) {
+    const id = selected?.inConfig?.[0];
+    if (!id) {
+      benchError = 'Add this model to llama-swap before re-checking it.';
+      return;
+    }
+    rechecking = `${r.buildPath}|${r.date}`;
+    benchError = '';
+    try {
+      if (r.splitRatio) await BenchService.CompareBackends(id);
+      else await BenchService.Recheck(selectedPath, id, r.gpu, r.buildPath);
+    } catch (e) {
+      benchError = errText(e);
+    } finally {
+      rechecking = '';
+    }
+  }
+
   function splitNumbers(raw: string): number[] | null {
     const values = raw.split('/').map((x) => Number(x));
     return values.length === 2 && values.every((x) => Number.isFinite(x) && x > 0) ? values.map((x) => Math.round(x)) : null;
@@ -1063,12 +1110,18 @@
         <div class="configured-presets">
           <span class="lbl">Configured models</span>
           {#each configured as model (model.id)}
+            {@const pinPath = buildPinPaths[model.id] ?? ''}
             <div class="row between wrap configured-row">
               <span><strong>{model.id}</strong>{#if model.name} <span class="muted small">{model.name}</span>{/if}</span>
               <div class="row wrap">
                 <button class="link" onclick={() => (tuningModelID = model.id)}>Tune settings</button>
                 <button class="link" onclick={() => saveAsPreset(model)}>Save as preset…</button>
                 <label class="small"><input type="checkbox" checked={buildPins[model.id] ?? false} onchange={(e) => setBuildPin(model.id, (e.currentTarget as HTMLInputElement).checked)} /> Keep this build</label>
+                <select class="small" aria-label="Build pin for {model.id}" value={pinPath} onchange={(e) => setExactBuildPin(model.id, e.currentTarget.value)}>
+                  <option value="">Follow lane build</option>
+                  {#if pinPath && !(switchOptions[model.id] ?? []).some((b) => b.path === pinPath)}<option value={pinPath}>Pinned build</option>{/if}
+                  {#each switchOptions[model.id] ?? [] as b (b.path)}<option value={b.path}>{b.label}</option>{/each}
+                </select>
               </div>
               {#if switchOptions[model.id]?.length}
                 <div class="row wrap switch-row small">
@@ -1319,8 +1372,8 @@
                       <td>{r.splitRatio}</td>
                       <td class:fastest-cell={r.ppTokS === ppFast}>{r.ppTokS.toFixed(1)} ± {r.ppStddev.toFixed(1)}</td>
                       <td class:fastest-cell={r.tgTokS === tgFast}>{r.tgTokS.toFixed(1)} ± {r.tgStddev.toFixed(1)}</td>
-                      <td>{new Date(r.date).toLocaleString()}</td>
-                      <td>{#if r.tgTokS === tgFast && selected.inConfig?.length}<button class="link" onclick={() => useBenchmarkSplit(r)}>Use this split</button>{/if}</td>
+                      <td>{#if r.stale}<span class="warn">Measured on {r.buildTag}; now {r.currentBuildTag || 'a newer build'}</span>{:else}{new Date(r.date).toLocaleString()}{/if}</td>
+                      <td>{#if r.stale && selected.inConfig?.length}<button class="link" disabled={!!rechecking} onclick={() => recheckBenchmark(r)}>{rechecking === `${r.buildPath}|${r.date}` ? 'Re-checking…' : 'Re-check'}</button>{:else if r.tgTokS === tgFast && selected.inConfig?.length}<button class="link" onclick={() => useBenchmarkSplit(r)}>Use this split</button>{/if}</td>
                     </tr>
                   {/each}
                 </tbody>
@@ -1343,10 +1396,13 @@
                         {#if rows.some((x) => x.settings?.cpuMoe)}<td>{r.settings?.cpuMoe || '–'}</td>{/if}
                         <td class:fastest-cell={r.ppTokS === ppFast}>{r.ppTokS.toFixed(1)} ± {r.ppStddev.toFixed(1)}</td>
                         <td class:fastest-cell={r.tgTokS === tgFast}>{r.tgTokS.toFixed(1)} ± {r.tgStddev.toFixed(1)}</td>
-                        <td>{new Date(r.date).toLocaleString()}</td>
+                        <td>{#if r.stale}<span class="warn">Measured on {r.buildTag}; now {r.currentBuildTag || 'a newer build'}</span>{:else}{new Date(r.date).toLocaleString()}{/if}</td>
                         <td>
+                          {#if r.stale && selected.inConfig?.length}
+                            <button class="link" disabled={!!rechecking} onclick={() => recheckBenchmark(r)}>{rechecking === `${r.buildPath}|${r.date}` ? 'Re-checking…' : 'Re-check'}</button>
+                          {/if}
                           <!-- Not for CPU-layer runs: the model's config doesn't keep experts on the CPU, so switching build alone wouldn't match. -->
-                          {#if r.tgTokS === tgFast && !r.settings?.cpuMoe && selected.inConfig?.length && !configuredFor(r)}
+                          {#if !r.stale && r.tgTokS === tgFast && !r.settings?.cpuMoe && selected.inConfig?.length && !configuredFor(r)}
                             <button class="link" onclick={() => useBenchmarkBuild(r)}>Use faster build</button>
                           {/if}
                         </td>

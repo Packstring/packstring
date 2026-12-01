@@ -107,6 +107,21 @@ func TestDeviceIdentitiesPersistByModelAndDeviceName(t *testing.T) {
 	}
 }
 
+func TestModelBuildPinPersistsAndKeepsLastGood(t *testing.T) {
+	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json"), s: defaultSettings()}
+	want := ModelBuildPin{BuildPath: `C:\Packstring\builds\b12721-cuda-13.5\llama-server.exe`, BuildNumber: "12721", BuildFlavor: "cuda-13.5", LastGoodPath: `C:\Packstring\builds\b12721-cuda-12.4\llama-server.exe`, LastGoodBuildNumber: "12721", LastGoodBuildFlavor: "cuda-12.4"}
+	if _, err := st.update(func(s *Settings) { s.ModelBuildPins = map[string]ModelBuildPin{"chat": want} }); err != nil {
+		t.Fatal(err)
+	}
+	again := &settingsStore{path: st.path}
+	if err := again.load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := again.get().ModelBuildPins["chat"]; got != want {
+		t.Fatalf("pin = %+v, want %+v", got, want)
+	}
+}
+
 func TestExploreFiltersPersist(t *testing.T) {
 	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json"), s: defaultSettings()}
 	if _, err := st.update(func(s *Settings) {

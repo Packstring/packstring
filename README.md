@@ -20,6 +20,8 @@ Packstring does not replace llama-swap. It is not a chat app. Use a client such 
 - Estimates VRAM use, recommends placements, benchmarks backends, and provides per-model tuning.
 - Lets each model use its default chat template, a built-in template name, or a `.jinja` file; the model card includes a small tool-call test.
 - Has one-click Gaming mode: it unloads the remembered local models, holds Packstring gateway requests with a clear `503`, and restores those models when turned off. Direct clients sent straight to llama-swap are not held.
+- Compares the installed Vulkan and vendor backends for a lane with the same settings and a short quality check. It shows skipped builds, and changing to the winner goes through a config preview.
+- A model can follow its lane's build or pin an exact installed build. Pinned builds remember the last good load and quality check; measurements show when a build, GPU identity, or driver has made them stale and offer a re-check.
 - Runs a roughly ten-minute Quick tune for a model's current multi-GPU placement, compares measured prompt and generation speed with the defaults, and applies a real win through a reviewed config diff. Applied tunes are fingerprinted, versioned per model, and can be rolled back. A candidate that fails to load or answer is skipped and reported; cancellation stops the tune.
 - Checks whether a model will fit before it loads, keeping a per-GPU headroom free (1.5 GiB by default). A load that clearly won't fit is refused with the numbers; integrated GPUs are left out unless you opt in.
 - Saves workload profiles and switches between them by hand or on a schedule.
