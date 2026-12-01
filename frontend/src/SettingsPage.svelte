@@ -47,12 +47,19 @@
 
   async function refreshLAN() {
     try {
-      const [interfaces, keys, status] = await Promise.all([LANService.Interfaces(), LANService.ListKeys(), LANService.Status()]);
+      const [interfaces, keys, status, fwRule, fwInfo] = await Promise.all([
+        LANService.Interfaces(),
+        LANService.ListKeys(),
+        LANService.Status(),
+        LANService.FirewallStatus().catch(() => null),
+        LANService.FirewallInfo().catch(() => null),
+      ]);
       lanInterfaces = interfaces ?? [];
       lanKeys = keys ?? [];
       lanStatus = status;
       if (settings) settings.lanKeys = lanKeys;
-      [firewallRule, firewallInfo] = await Promise.all([LANService.FirewallStatus().catch(() => null), LANService.FirewallInfo().catch(() => null)]);
+      firewallRule = fwRule;
+      firewallInfo = fwInfo;
       lanError = '';
     } catch (e) {
       lanError = String(e);
