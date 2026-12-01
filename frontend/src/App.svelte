@@ -12,19 +12,21 @@
   import HistoryPage from './HistoryPage.svelte';
   import RemoteHostPage from './RemoteHostPage.svelte';
   import CatalogPage from './CatalogPage.svelte';
+  import SettingsPage from './SettingsPage.svelte';
   import { ConfigService, GPUService, InstallerService, RemoteHostsService, UIService } from '../bindings/github.com/packstring/packstring';
   import type { ConfigRejection, InstallInfo, InstallOptions, SavedHost } from '../bindings/github.com/packstring/packstring/models';
   import { ConfigRejected } from '../bindings/events';
   import { guardSave } from './saveGuardState.svelte';
 
-  // "#config" / "#overview" / "#models" / "#catalog" / "#explore" / "#logs" / "#performance" / "#history" opens that tab directly; GPU lanes is home.
+  // "#config" / "#settings" / "#overview" / "#models" / "#catalog" / "#explore" / "#logs" / "#performance" / "#history" opens that tab directly; GPU lanes is home.
   // "#host:<id>" opens that paired host's page.
-  type Tab = 'lanes' | 'models' | 'catalog' | 'explore' | 'overview' | 'config' | 'logs' | 'performance' | 'history';
+  type Tab = 'lanes' | 'models' | 'catalog' | 'explore' | 'overview' | 'config' | 'settings' | 'logs' | 'performance' | 'history';
   const hashTab = location.hash.slice(1);
-  const startTab: Tab = (['config', 'overview', 'models', 'catalog', 'explore', 'logs', 'performance', 'history'] as const).find((t) => t === hashTab) ?? 'lanes';
+  const startTab: Tab = (['config', 'settings', 'overview', 'models', 'catalog', 'explore', 'logs', 'performance', 'history'] as const).find((t) => t === hashTab) ?? 'lanes';
   let exploreMounted = $state(startTab === 'explore');
   let tab = $state<Tab>(startTab);
   let configMounted = $state(startTab === 'config');
+  let settingsMounted = $state(startTab === 'settings');
   let rejection = $state<ConfigRejection | null>(null);
   let rollbackBusy = $state(false);
   let rollbackError = $state('');
@@ -74,7 +76,7 @@
   const navGroups: { label: string; items: NavItem[] }[] = [
     { label: 'Run', items: [
       { tab: 'lanes', label: 'GPU lanes', title: 'Which models run on which GPU' },
-      { tab: 'overview', label: 'llama-swap', title: 'llama-swap status, GPUs and settings' },
+      { tab: 'overview', label: 'llama-swap', title: 'llama-swap status, GPUs and companion' },
     ] },
     { label: 'Models', items: [
       { tab: 'models', label: 'Library', title: 'Models and llama.cpp builds on this PC' },
@@ -88,6 +90,7 @@
     ] },
     { label: 'Configure', items: [
       { tab: 'config', label: 'Config', title: 'Edit config.yaml' },
+      { tab: 'settings', label: 'Settings', title: 'llama-swap, sharing and Packstring settings' },
     ] },
   ];
   // 16px outline icons, drawn for Packstring.
@@ -101,12 +104,14 @@
     history: 'M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 5v3.2l2.2 1.4',
     logs: 'M3.5 1.5h6l3 3v10h-9zM5.5 7.5h5M5.5 10h5M5.5 12.5h3',
     config: 'M5.5 2.5c-1.5 0-2 .7-2 2v1.6c0 .9-.5 1.4-1.5 1.9 1 .5 1.5 1 1.5 1.9v1.6c0 1.3.5 2 2 2M10.5 2.5c1.5 0 2 .7 2 2v1.6c0 .9.5 1.4 1.5 1.9-1 .5-1.5 1-1.5 1.9v1.6c0 1.3-.5 2-2 2',
+    settings: 'M2.5 4h6M11.5 4h2M2.5 8h2M7.5 8h6M2.5 12h7M12.5 12h1M10 2.5v3M6 6.5v3M11 10.5v3',
     pc: 'M2 3h12v8H2zM6 14h4M8 11v3',
     host: 'M2.5 2.5h11v4.5h-11zM2.5 9h11v4.5h-11zM5 4.75h.01M5 11.25h.01',
   };
   function go(t: Tab) {
     hostID = '';
     if (t === 'config') openConfig();
+    else if (t === 'settings') { settingsMounted = true; tab = 'settings'; }
     else if (t === 'models') openModels(null);
     else if (t === 'logs') openLogs('');
     else if (t === 'explore') { tab = 'explore'; exploreMounted = true; }
@@ -288,7 +293,7 @@
   </div>
 </aside>
 
-<main class:wide={remote || tab === 'config' || tab === 'models' || tab === 'catalog' || tab === 'explore' || tab === 'logs' || tab === 'history'}>
+<main class:wide={remote || tab === 'config' || tab === 'settings' || tab === 'models' || tab === 'catalog' || tab === 'explore' || tab === 'logs' || tab === 'history'}>
 
   {#if installInfo?.show}
     <section class="panel install-card" aria-labelledby="install-title">
@@ -349,8 +354,13 @@
     <div class="tab" hidden={tab !== 'config' || remote}><ConfigPage /></div>
   {/if}
 
+  <!-- Settings stays mounted once opened so unsaved edits survive tab switches. -->
+  {#if settingsMounted}
+    <div class="tab" hidden={tab !== 'settings' || remote}><SettingsPage active={tab === 'settings'} onInstallSetup={refreshInstallInfo} /></div>
+  {/if}
+
   <div class="tab" hidden={tab !== 'overview' || remote}>
-  <LlamaSwapPanel onInstallSetup={refreshInstallInfo} />
+  <LlamaSwapPanel />
 
   <section class="panel">
     <div class="row between">
