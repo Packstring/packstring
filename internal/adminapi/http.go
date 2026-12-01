@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/hostapi"
+	"github.com/packstring/packstring/internal/power"
 )
 
 const (
@@ -98,6 +100,8 @@ func (a *Authority) Handler(agent hostapi.Agent) http.Handler {
 				defer r.Body.Close()
 			}
 			a.serveAction(w, r, device)
+		case hostapi.PowerPath:
+			a.servePower(w, r, agent, device)
 		default:
 			public.ServeHTTP(w, r)
 		}
@@ -150,10 +154,74 @@ func ValidateLoopbackAddress(address string) error {
 
 func isKnownPath(path string) bool {
 	switch path {
-	case hostapi.InfoPath, hostapi.HealthPath, hostapi.GPUsPath, hostapi.LanesPath, hostapi.ModelsPath, hostapi.LogsPath:
+	case hostapi.InfoPath, hostapi.HealthPath, hostapi.GPUsPath, hostapi.LanesPath, hostapi.ModelsPath, hostapi.LogsPath, hostapi.PowerPath:
 		return true
 	default:
 		return false
+	}
+}
+
+type powerAgent interface {
+	PowerSnapshot() (power.Snapshot, error)
+	SetPower(power.SetRequest) (power.Device, error)
+	RestorePower(gpu.Identity) error
+}
+
+func (a *Authority) servePower(w http.ResponseWriter, r *http.Request, agent hostapi.Agent, device Device) {
+	if r.Body != nil {
+		defer r.Body.Close()
+	}
+	controller, ok := agent.(powerAgent)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "power control is unavailable")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		snapshot, err := controller.PowerSnapshot()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "power snapshot unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, snapshot)
+	case http.MethodPost:
+		if device.Scope != ScopeControl {
+			writeError(w, http.StatusForbidden, "control scope is required for power changes")
+			return
+		}
+		var body struct {
+			Action   string           `json:"action"`
+			Request  power.SetRequest `json:"request"`
+			Identity gpu.Identity     `json:"identity"`
+		}
+		if r.Body == nil || json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body) != nil {
+			writeError(w, http.StatusBadRequest, "invalid power request")
+			return
+		}
+		if body.Action == "restore" {
+			if body.Identity.Name == "" {
+				writeError(w, http.StatusBadRequest, "power identity is required")
+				return
+			}
+			if err := controller.RestorePower(body.Identity); err != nil {
+				writeError(w, http.StatusInternalServerError, "could not restore stock power limit")
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+			return
+		}
+		if body.Action != "set" || body.Request.Identity.Name == "" || body.Request.Watts <= 0 {
+			writeError(w, http.StatusBadRequest, "a GPU identity and positive power limit are required")
+			return
+		}
+		row, err := controller.SetPower(body.Request)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not apply power limit")
+			return
+		}
+		writeJSON(w, http.StatusOK, row)
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 

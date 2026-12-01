@@ -31,6 +31,7 @@ parser and runtime remain external attack surface.
 
 | Severity | Where | Finding | Status |
 |---|---|---|---|
+| High | `internal/adminapi/http.go`, `internal/hostagent/agent.go` | The authenticated admin API now has `/admin/api/v1/power`. GET is available to paired devices; POST requires control scope and accepts only set/restore operations. | Accepted; verify mTLS control-scope behaviour on the packaged Linux agent |
 | — | `internal/adminapi`, `adminclient.go` | Admin HTTPS requires TLS 1.3 and a client certificate signed by the host CA. Clients additionally verify the saved server-certificate SHA-256 fingerprint. The API and default service admin listener are loopback-only. | Accepted |
 | — | `internal/adminapi/control.go`, `internal/hostapi/actions.go` | Pairing issues view scope only. Control scope is granted separately on the host; every action is allowlisted, model IDs are checked against the host config, and accepted/refused/failed action outcomes are audited on the Linux agent. | Accepted |
 | — | `adminssh.go`, `remotehosts.go` | SSH uses an argument list, quotes the remote label, validates the saved host and loopback target, and uses `BatchMode` plus `ExitOnForwardFailure`; host aliases are not passed through a shell. | Accepted |
@@ -43,6 +44,7 @@ parser and runtime remain external attack surface.
 
 | Severity | Where | Finding | Status |
 |---|---|---|---|
+| Medium | `internal/service/protocol.go`, `internal/service/runtime_windows.go` | The local pipe now has additive power status, energy, set and restore actions. They are handled by the service account, clamped to the driver's reported range, and persisted for crash recovery; the GUI cannot apply them in child mode. | Accepted; verify the real service account can call NVML and that driver-reset recovery restores stock |
 | — | `internal/service/pipe_windows.go` | The named pipe is protected to the installing user, Administrators, and the service itself, rejects remote clients, uses a first-instance flag, and caps one newline-delimited message at 1 MiB. | Accepted |
 | Medium | `internal/service/state.go`, `internal/service/service_windows.go` | A pipe reload could change the service's llama-swap listen address without a loopback check, allowing the management API to become LAN-visible. | Fixed |
 | Low | `internal/service/runtime_windows.go` | The installing user can start, stop, reload, and change LAN gateway settings through the pipe. This is the intended local owner boundary; the service account is a restricted virtual account and grants read/execute access only to paths referenced by the configured launch commands. | Accepted |

@@ -51,6 +51,7 @@ type BenchProgress struct {
 type BenchService struct {
 	models *ModelsService
 	lanes  *LanesService
+	power  *PowerService
 	store  *bench.Store
 
 	mu      sync.Mutex
@@ -59,6 +60,8 @@ type BenchService struct {
 	pid     int
 	compare BackendCompareStatus
 }
+
+func (s *BenchService) setPowerService(powerService *PowerService) { s.power = powerService }
 
 // BackendCompareStatus is the user-requested A/B run for one lane.
 type BackendCompareStatus struct {

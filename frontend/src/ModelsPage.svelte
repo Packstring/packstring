@@ -66,7 +66,7 @@
   let tuningModelID = $state<string | null>(null);
 
   let benchGPU = $state<number | null>(null);
-  let benchMode = $state<'single' | 'sweep' | 'split'>('single');
+  let benchMode = $state<'single' | 'sweep' | 'power' | 'split'>('single');
   let benchBuilds = $state<string[]>([]);
   let splitBuildPath = $state('');
   let splitPlan = $state<BenchSplitPlan | null>(null);
@@ -401,6 +401,17 @@
       (r.gpuName?.trim().toLowerCase() === name || (!r.gpuName && r.gpu === benchGPU)))
       .sort((a, b) => (sweepSort === 'tg' ? b.tgTokS - a.tgTokS : b.ppTokS - a.ppTokS));
   });
+  const powerRows = $derived.by(() => {
+    if (!selected || benchGPU === null || !sweepBuildPath) return [];
+    const name = gpuBy[benchGPU]?.name?.trim().toLowerCase() ?? '';
+    return benchResults.filter((r) => (r.powerLimitW ?? 0) > 0 && r.preset === benchPreset && r.buildPath === sweepBuildPath &&
+      (r.gpuName?.trim().toLowerCase() === name || (!r.gpuName && r.gpu === benchGPU)))
+      .sort((a, b) => (a.powerLimitW ?? 0) - (b.powerLimitW ?? 0));
+  });
+  const powerSuggested = $derived.by(() => {
+    const stock = powerRows.find((r) => r.powerStock)?.tgTokS ?? powerRows[0]?.tgTokS ?? 0;
+    return powerRows.filter((r) => stock > 0 && r.tgTokS >= stock * 0.95).sort((a, b) => (b.tokPerWatt ?? 0) - (a.tokPerWatt ?? 0))[0] ?? null;
+  });
   const fastest = (rows: BenchRecord[], field: 'ppTokS' | 'tgTokS') => Math.max(...rows.map((r) => r[field]), 0);
   // Name a result's build so CUDA, Vulkan and ROCm runs of the same llama.cpp
   // version can be told apart: the installed build's label ("b12627 CUDA
@@ -724,6 +735,20 @@
       benchProgress = { modelPath: selected.path, state: 'running', buildPath: sweepBuildPath, buildLabel: sweepPlan.buildLabel, completed: 0, total: sweepPlan.selectedCount, message: 'Starting settings sweep…', error: '' };
       try {
         await BenchService.RunSweep(selected.path, benchGPU, sweepBuildPath, benchPreset, sweepOptions);
+      } catch (e) {
+        benchProgress = null;
+        benchError = errText(e);
+      }
+      return;
+    }
+    if (benchMode === 'power') {
+      if (benchGPU === null || !sweepBuildPath) {
+        benchError = 'Choose a GPU and a checked build with llama-bench.exe.';
+        return;
+      }
+      benchProgress = { modelPath: selected.path, state: 'running', buildPath: sweepBuildPath, buildLabel: '', completed: 0, total: 5, message: 'Starting power sweep…', error: '' };
+      try {
+        await BenchService.PowerSweep(selected.path, benchGPU, sweepBuildPath, benchPreset);
       } catch (e) {
         benchProgress = null;
         benchError = errText(e);
@@ -1232,6 +1257,7 @@
               <select bind:value={benchMode}>
                 <option value="single">One GPU</option>
                 <option value="sweep">Settings sweep</option>
+                <option value="power">Power sweep</option>
                 <option value="split" disabled={gpus.length !== 2}>Split across both GPUs</option>
               </select>
             </label>
@@ -1278,7 +1304,7 @@
               </select>
             </label>
           </div>
-          {#if benchMode === 'sweep'}
+          {#if benchMode === 'sweep' || benchMode === 'power'}
             <div class="field">
               <span class="lbl">llama-bench build</span>
               <select bind:value={sweepBuildPath} disabled={!benchOptions.length}>
@@ -1286,6 +1312,7 @@
               </select>
               {#if !benchOptions.length}<span class="muted small">No checked build with llama-bench.exe can use {benchGPUModel?.name ?? 'this GPU'}.</span>{/if}
             </div>
+            {#if benchMode === 'sweep'}
             <div class="field">
               <span class="lbl">Settings to vary</span>
               <div class="sweep-choices">
@@ -1306,6 +1333,7 @@
                 <details class="small"><summary>Skipped combinations</summary><div class="sweep-skipped">{#each sweepPlan.candidates ?? [] as c}{#if !c.fits}<span><code>b {c.settings?.batch || 'default'} · {c.settings?.cacheTypeK || 'f16'}/{c.settings?.cacheTypeV || 'f16'} · {c.settings?.cpuMoe ?? 0} CPU layers</code>: {c.reason}</span>{/if}{/each}</div></details>
               {/if}
               {#if sweepPlan.selectedCount < sweepPlan.combinationCount}<p class="warn small">Some combinations are skipped because the calibrated VRAM estimate leaves too little safety margin. On NVIDIA under Windows, a barely over-capacity run can spill into shared memory and be much slower.</p>{/if}
+            {/if}
             {/if}
           {:else}
           {#if selected.experts > 0}
@@ -1332,10 +1360,20 @@
           {/if}
           {/if}
           <div class="row wrap">
-            <button class="primary" disabled={(benchMode === 'split' ? !splitBuildPath : benchMode === 'sweep' ? !sweepBuildPath || !sweepPlan?.selectedCount : !benchBuilds.length || benchGPU === null) || benchProgress?.state === 'running'} onclick={runBenchmark}>{benchMode === 'sweep' ? 'Run settings sweep' : 'Run benchmark'}</button>
+            <button class="primary" disabled={(benchMode === 'split' ? !splitBuildPath : benchMode === 'sweep' ? !sweepBuildPath || !sweepPlan?.selectedCount : benchMode === 'power' ? !sweepBuildPath || benchGPU === null : !benchBuilds.length || benchGPU === null) || benchProgress?.state === 'running'} onclick={runBenchmark}>{benchMode === 'sweep' ? 'Run settings sweep' : benchMode === 'power' ? 'Run power sweep' : 'Run benchmark'}</button>
             {#if benchProgress?.state === 'running'}<span class="muted small">{benchProgress.message} · {benchProgress.completed}/{benchProgress.total}</span>{/if}
             {#if benchProgress?.state === 'finished'}<span class="ok small">Benchmark complete.</span>{/if}
           </div>
+          {#if powerRows.length}
+            <div class="bench-results">
+              <h4>Power sweep results</h4>
+              {#if powerSuggested}<p class="ok small">Suggested cap: {(powerSuggested.powerLimitW ?? 0).toFixed(0)} W ({(powerSuggested.powerPercent ?? 0).toFixed(0)}% of stock), {(powerSuggested.tokPerWatt ?? 0).toFixed(3)} tok/W.</p>{/if}
+              <table class="bench-table small">
+                <thead><tr><th>Limit</th><th>Generation tok/s</th><th>tok/W</th><th>of stock</th></tr></thead>
+                <tbody>{#each powerRows as r (r.date + r.powerLimitW)}<tr><td>{(r.powerLimitW ?? 0).toFixed(0)} W</td><td>{r.tgTokS.toFixed(2)}</td><td>{(r.tokPerWatt ?? 0).toFixed(3)}</td><td>{r.powerStock ? 'Stock' : `${(r.tgTokS / (powerRows.find((x) => x.powerStock)?.tgTokS || r.tgTokS) * 100).toFixed(0)}%`}</td></tr>{/each}</tbody>
+              </table>
+            </div>
+          {/if}
           {#if benchError}<p class="err small">{benchError}</p>{/if}
           {#if sweepRows.length}
             {@const ppFast = fastest(sweepRows, 'ppTokS')}

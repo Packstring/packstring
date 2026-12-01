@@ -125,7 +125,10 @@ func main() {
 	modelsSvc := NewModelsService(settings, sup, cfgSvc, lanesSvc, presetsSvc)
 	lanesSvc.models = modelsSvc
 	profilesSvc := NewProfilesService(settings, sup, lanesSvc, modelsSvc)
+	powerSvc := NewPowerService(sup, settings)
+	lanesSvc.setPowerService(powerSvc)
 	benchSvc := NewBenchService(modelsSvc, lanesSvc)
+	benchSvc.setPowerService(powerSvc)
 	logSvc.settings = settings
 	logSvc.gpus = gpus
 	logSvc.models = modelsSvc
@@ -159,6 +162,7 @@ func main() {
 			application.NewService(remoteSvc),
 			application.NewService(catalogSvc),
 			application.NewService(companionSvc),
+			application.NewService(powerSvc),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

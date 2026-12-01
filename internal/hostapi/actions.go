@@ -14,6 +14,7 @@ const (
 // CapabilityActions is in Info.Capabilities when the agent serves
 // ActionsPath and SessionPath.
 const CapabilityActions = "actions"
+const CapabilityPower = "power"
 
 // Model actions a control-scope device may request.
 const (

@@ -2,9 +2,10 @@
   import GpuTelemetry from './GpuTelemetry.svelte';
   import VendorTag from './VendorTag.svelte';
   import { onMount } from 'svelte';
-  import { GPUService, PerfService } from '../bindings/github.com/packstring/packstring';
+  import { GPUService, PerfService, PowerService } from '../bindings/github.com/packstring/packstring';
   import type { PerfModel, PerfView, PerfWindow } from '../bindings/github.com/packstring/packstring/models';
   import type { GPU, Sample, TelemetryPoint } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
+  import { ProfileName } from '../bindings/github.com/packstring/packstring/internal/power/models';
   import SpeedChart from './SpeedChart.svelte';
   import { gib } from './format';
 
@@ -15,6 +16,9 @@
   let firstLoad = $state(true);
   let refreshing = false; // skip a tick rather than pile up calls when the backend is slow
   let nowMs = $state(Date.now()); // the charts' "now", moved on each refresh
+  let power = $state<any>(null);
+  let powerBusy = $state(false);
+  let powerError = $state('');
 
   async function refresh() {
     if (refreshing) return;
@@ -33,9 +37,50 @@
     }
   }
 
+  async function refreshPower() {
+    try { power = await PowerService.View(); } catch (e) { powerError = String(e); }
+  }
+
+  async function setPowerAutomatic(enabled: boolean) {
+    powerBusy = true; powerError = '';
+    try { await PowerService.SetAutomatic(enabled); await refreshPower(); } catch (e) { powerError = String(e); }
+    finally { powerBusy = false; }
+  }
+
+  async function applyPower(device: any, watts: number) {
+    if (!Number.isFinite(watts) || watts <= 0) return;
+    powerBusy = true; powerError = '';
+    try { await PowerService.Apply({ identity: device.identity, watts }); await refreshPower(); }
+    catch (e) { powerError = String(e); }
+    finally { powerBusy = false; }
+  }
+
+  async function restorePower(device: any) {
+    powerBusy = true; powerError = '';
+    try { await PowerService.Restore(device.identity); await refreshPower(); }
+    catch (e) { powerError = String(e); }
+    finally { powerBusy = false; }
+  }
+
+  async function saveEfficient(device: any, watts: number) {
+    if (!Number.isFinite(watts) || watts <= 0) return;
+    powerBusy = true; powerError = '';
+    try { await PowerService.SaveProfile(device.identity, { efficientW: watts, selected: ProfileName.ProfileEfficient }); await refreshPower(); }
+    catch (e) { powerError = String(e); }
+    finally { powerBusy = false; }
+  }
+
+  async function applyEfficient(device: any) {
+    powerBusy = true; powerError = '';
+    try { await PowerService.ApplyProfile(device.identity, ProfileName.ProfileEfficient); await refreshPower(); }
+    catch (e) { powerError = String(e); }
+    finally { powerBusy = false; }
+  }
+
   onMount(() => {
     GPUService.List().then((list) => (gpus = list ?? [])).catch((e) => (error = String(e)));
     refresh();
+    refreshPower();
     const timer = setInterval(refresh, 2000);
     return () => clearInterval(timer);
   });
@@ -66,6 +111,30 @@
 </header>
 
 {#if error}<p class="err" role="alert">{error}</p>{/if}
+{#if powerError}<p class="err" role="alert">{powerError}</p>{/if}
+
+<section class="card power-card">
+  <div class="card-head"><div><h2>Power profiles</h2><p>Optional NVIDIA caps for measured efficiency. Nothing changes until you apply it.</p></div><span class="badge accent">Advanced</span></div>
+  <label class="check"><input type="checkbox" checked={power?.snapshot?.applyAutomatically ?? false} disabled={powerBusy} onchange={(e) => setPowerAutomatic((e.currentTarget as HTMLInputElement).checked)} /> Apply power profiles automatically</label>
+  <p class="muted small">Packstring restores stock limits when it exits.</p>
+  {#if power?.note}<p class="muted small">{power.note}</p>{/if}
+  {#if power?.available && power.snapshot.devices?.length}
+    <div class="power-grid">
+      {#each power.snapshot.devices as device (device.identity.uuid || device.identity.pci || device.identity.name)}
+        <div class="power-row">
+          <div><strong>{device.identity.name}</strong><div class="muted small">{device.currentW.toFixed(1)} W now · {device.minW.toFixed(1)}–{device.maxW.toFixed(1)} W · stock {device.defaultW.toFixed(1)} W</div></div>
+          <div class="power-actions"><input aria-label="Power limit for {device.identity.name}" type="number" min={device.minW} max={device.maxW} step="1" value={device.currentW} oninput={(e) => (device.currentW = Number((e.currentTarget as HTMLInputElement).value))} /><span>W</span><button disabled={powerBusy} onclick={() => applyPower(device, device.currentW)}>Apply</button><button disabled={powerBusy} onclick={() => saveEfficient(device, device.currentW)}>Save efficient</button><button disabled={powerBusy} onclick={() => applyEfficient(device)}>Apply efficient</button><button disabled={powerBusy} onclick={() => restorePower(device)}>Restore stock</button></div>
+        </div>
+      {/each}
+    </div>
+  {:else if gpus.some((g) => g.vendor === 'amd')}
+    <p class="muted small">AMD power limits need the ADLX helper (planned).</p>
+  {:else if gpus.some((g) => g.vendor === 'intel')}
+    <p class="muted small">Intel power limits are monitoring and advice only.</p>
+  {:else}
+    <p class="muted small">Power caps can be applied only while the Windows service is installed and running.</p>
+  {/if}
+</section>
 
 {#if firstLoad}
   <section class="card"><p class="muted">Reading running models…</p></section>
@@ -246,6 +315,12 @@
   .fill { height: 100%; background: var(--accent); border-radius: var(--r-pill); transition: width 0.4s; }
   .gauges { display: grid; gap: var(--sp-2); }
   .gauge { display: grid; gap: var(--sp-1); font-variant-numeric: tabular-nums; }
+  .power-card { display: grid; gap: var(--sp-2); margin-bottom: var(--sp-4); }
+  .power-grid { display: grid; gap: var(--sp-2); }
+  .power-row { display: flex; justify-content: space-between; gap: var(--sp-3); align-items: center; border-top: 1px solid var(--border); padding-top: var(--sp-2); }
+  .power-actions { display: flex; align-items: center; gap: var(--sp-1); }
+  .power-actions input { width: 6rem; }
+  @media (max-width: 700px) { .power-row { align-items: flex-start; flex-direction: column; } .power-actions { flex-wrap: wrap; } }
   @media (max-width: 700px) {
     .windows, .charts, .telemetry-charts { grid-template-columns: 1fr; }
   }

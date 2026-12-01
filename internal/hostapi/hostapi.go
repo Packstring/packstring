@@ -22,6 +22,7 @@ const (
 	LanesPath  = APIPrefix + "/lanes"
 	ModelsPath = APIPrefix + "/models"
 	LogsPath   = APIPrefix + "/logs"
+	PowerPath  = APIPrefix + "/power"
 	// SessionPath tells a client its own device ID and scope.
 	SessionPath = APIPrefix + "/session"
 	// ActionsPath takes POSTed model actions from control-scope devices.

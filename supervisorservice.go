@@ -496,7 +496,7 @@ func (s *SupervisorService) resolvedServiceConfig(set Settings) (service.Config,
 	if err != nil {
 		return service.Config{}, fmt.Errorf("config: %w", err)
 	}
-	return service.Config{Binary: binary, Config: config, Listen: listenOrDefault(set), AdminListen: service.DefaultAdminListen, RestoreLastModels: set.RestoreLastModels}, nil
+	return service.Config{Binary: binary, Config: config, Listen: listenOrDefault(set), AdminListen: service.DefaultAdminListen, RestoreLastModels: set.RestoreLastModels, PowerProfilesEnabled: set.PowerApplyAutomatically}, nil
 }
 
 // InstallService elevates once, then the service owns llama-swap across GUI

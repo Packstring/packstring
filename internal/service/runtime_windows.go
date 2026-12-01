@@ -25,6 +25,7 @@ import (
 	"github.com/packstring/packstring/internal/hostapi"
 	"github.com/packstring/packstring/internal/langateway"
 	"github.com/packstring/packstring/internal/logstore"
+	"github.com/packstring/packstring/internal/power"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -64,6 +65,9 @@ type runtime struct {
 	adminAgent         *hostagent.Agent
 	adminServer        *adminapi.Server
 	adminError         error
+	power              *power.Manager
+	powerCancel        context.CancelFunc
+	powerWG            sync.WaitGroup
 	gaming             bool
 	gamingModels       []string
 	gamingChanging     bool
@@ -84,7 +88,18 @@ func newRuntime(cfg Config) (*runtime, error) {
 		return nil, fmt.Errorf("open service log: %w", err)
 	}
 	version, _ := supervisor.Version(cfg.Binary)
-	r := &runtime{cfg: cfg, version: version, logs: logs, active: map[string]string{}, restore: RestoreState{State: RestoreIdle}}
+	recordPath := filepath.Join(dir, "power-record.json")
+	records, recordErr := power.OpenAppliedStore(recordPath)
+	if recordErr != nil {
+		logs.close()
+		return nil, fmt.Errorf("open power recovery record: %w", recordErr)
+	}
+	powerManager := power.NewManager(power.NewDefault(), records)
+	powerManager.SetAutomatic(cfg.PowerProfilesEnabled)
+	if recoverErr := powerManager.Recover(); recoverErr != nil {
+		logs.add("packstring", "warn", "could not restore power limits left by a previous run: "+recoverErr.Error(), time.Now())
+	}
+	r := &runtime{cfg: cfg, version: version, logs: logs, active: map[string]string{}, restore: RestoreState{State: RestoreIdle}, power: powerManager}
 	if authority, authorityErr := adminapi.NewAuthority(dir); authorityErr != nil {
 		r.adminError = authorityErr
 		r.logs.add("packstring", "error", "admin API unavailable: "+authorityErr.Error(), time.Now())
@@ -214,7 +229,35 @@ func (r *runtime) startSupervisor(ctx context.Context) error {
 
 func (r *runtime) Serve(context.Context) error {
 	r.startAdmin()
+	r.startPowerWatchdog()
 	return r.pipe.Serve()
+}
+
+func (r *runtime) startPowerWatchdog() {
+	r.mu.Lock()
+	if r.power == nil || r.powerCancel != nil || r.closed {
+		r.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r.powerCancel = cancel
+	r.powerWG.Add(1)
+	r.mu.Unlock()
+	go func() {
+		defer r.powerWG.Done()
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := r.power.Watchdog(); err != nil {
+					r.logs.add("packstring", "warn", "power watchdog: "+err.Error(), time.Now())
+				}
+			}
+		}
+	}()
 }
 
 func (r *runtime) Close() {
@@ -229,6 +272,13 @@ func (r *runtime) Close() {
 	r.restoreMu.Lock()
 	r.restoreGeneration++
 	r.restoreMu.Unlock()
+	r.mu.Lock()
+	if r.powerCancel != nil {
+		r.powerCancel()
+		r.powerCancel = nil
+	}
+	r.mu.Unlock()
+	r.powerWG.Wait()
 	p.Close()
 	if adminServer != nil {
 		_ = adminServer.HTTP.Close()
@@ -241,6 +291,11 @@ func (r *runtime) Close() {
 		cancel()
 	}
 	_ = s.Stop(context.Background())
+	if r.power != nil {
+		if err := r.power.RestoreAll(); err != nil {
+			r.logs.add("packstring", "error", "could not restore stock GPU power limits: "+err.Error(), time.Now())
+		}
+	}
 	r.logs.close()
 }
 
@@ -407,6 +462,49 @@ func (r *runtime) handle(req Request) Response {
 		} else {
 			err = r.admin.Revoke(req.AdminDeviceID)
 		}
+	case ActionPowerStatus:
+		if r.power == nil {
+			err = errors.New("power control is unavailable")
+		} else {
+			var snapshot power.Snapshot
+			snapshot, err = r.power.Snapshot()
+			resp.PowerSnapshot = &snapshot
+		}
+	case ActionPowerSet:
+		if req.PowerRequest == nil {
+			err = errors.New("power request is missing")
+		} else if r.power == nil {
+			err = errors.New("power control is unavailable")
+		} else {
+			var device power.Device
+			device, err = r.power.Apply(*req.PowerRequest)
+			resp.PowerDevice = &device
+		}
+	case ActionPowerRestore:
+		if r.power == nil {
+			err = errors.New("power control is unavailable")
+		} else if req.PowerIdentity.Name == "" {
+			err = errors.New("power identity is missing")
+		} else {
+			err = r.power.Restore(req.PowerIdentity)
+		}
+	case ActionPowerEnergy:
+		if r.power == nil {
+			err = errors.New("power control is unavailable")
+		} else if req.PowerIdentity.Name == "" {
+			err = errors.New("power identity is missing")
+		} else {
+			resp.PowerEnergyMiliJ, err = r.power.Energy(req.PowerIdentity)
+		}
+	case ActionPowerAutomatic:
+		if r.power == nil || req.PowerAutomatic == nil {
+			err = errors.New("power automatic setting is unavailable")
+		} else {
+			r.power.SetAutomatic(*req.PowerAutomatic)
+			if !*req.PowerAutomatic {
+				err = r.power.RestoreAll()
+			}
+		}
 	default:
 		err = fmt.Errorf("unknown service action %q", req.Action)
 	}
@@ -532,6 +630,9 @@ func (r *runtime) reload(ctx context.Context, cfg Config) error {
 	next := r.makeSupervisor(cfg)
 	r.mu.Lock()
 	r.cfg, r.sup = cfg, next
+	if r.power != nil {
+		r.power.SetAutomatic(cfg.PowerProfilesEnabled)
+	}
 	gatewayCfg := r.gatewayCfg
 	r.mu.Unlock()
 	if gatewayCfg.Enabled {
