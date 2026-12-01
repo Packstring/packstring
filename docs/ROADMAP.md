@@ -135,7 +135,7 @@ These are the "Now" items from the must-have research (2026-12-01). The aim is t
 |---|---|---|---|---|
 | [#1](https://github.com/Packstring/packstring/issues/1) | Quick auto-tuner with versioned apply and rollback to llama-swap | M | P1 (highest value) | Open |
 | [#2](https://github.com/Packstring/packstring/issues/2) | Per-GPU headroom fitter and "will it fit on GPU X" check before load; iGPU excluded by default | S–M | P1 | Done 2026-12-01 |
-| [#3](https://github.com/Packstring/packstring/issues/3) | Companion integration: read llama-swap peers and metrics, emit `fit` selectors and profiles | M | P1 | Open |
+| [#3](https://github.com/Packstring/packstring/issues/3) | Companion integration: llama-swap peers in the model catalogue (v276+), `fit` selectors for duplicate local entries and `spillover` to peers (v273+) through the config preview, and llama-swap's GPU gauges on the Performance page (v278+). Profiles aren't emitted: there is no clear pin mapping yet | M | P1 | Done |
 
 Suggested order: [#2](https://github.com/Packstring/packstring/issues/2) first, because the tuner's seed stage uses it. Then [#1](https://github.com/Packstring/packstring/issues/1), then [#3](https://github.com/Packstring/packstring/issues/3).
 
