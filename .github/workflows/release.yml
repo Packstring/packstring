@@ -148,12 +148,7 @@ jobs:
         env:
           VERSION: ${{ steps.metadata.outputs.version }}
         run: |
-          # A reused runner workspace keeps files checked out before
-          # .gitattributes asked for LF, so rewrite the LF files from the index.
-          # Pass the names as arguments: Windows PowerShell pipes them with a BOM and CRLF.
-          $lfFiles = @(git ls-files -- LICENSE NOTICE THIRD_PARTY_NOTICES.md packaging/linux)
-          git checkout-index -f -- @lfFiles
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # package-agent writes text files with LF, whatever the checkout's line endings.
           go run ./internal/cmd/package-agent -version $env:VERSION -out dist -licenses dist/THIRD_PARTY_LICENSES.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 

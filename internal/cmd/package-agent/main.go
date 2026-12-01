@@ -33,7 +33,8 @@ type file struct {
 	src  string
 	name string
 	mode int64
-	// text files must not contain CR: bash and systemd read them on Linux.
+	// text files are written with LF line endings: bash and systemd read
+	// them on Linux, and a Windows checkout may have converted them to CRLF.
 	text bool
 }
 
@@ -140,9 +141,12 @@ func writeTarball(path, dir string, files []file, modTime time.Time) (err error)
 		if err != nil {
 			return err
 		}
-		if f.text && bytes.IndexByte(data, '') >= 0 {
-			err = fmt.Errorf("%s has CR line endings; check out packaging/linux with LF (see .gitattributes)", f.src)
-			return err
+		if f.text {
+			data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+			if bytes.IndexByte(data, '\r') >= 0 {
+				err = fmt.Errorf("%s has a stray CR character", f.src)
+				return err
+			}
 		}
 		if err = tw.WriteHeader(&tar.Header{
 			Typeflag: tar.TypeReg, Name: dir + "/" + f.name, Mode: f.mode, Size: int64(len(data)),
