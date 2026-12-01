@@ -130,7 +130,8 @@ func main() {
 	uiSvc := &UIService{st: settings}
 	installSvc := NewInstallerService(settings)
 	remoteSvc := NewRemoteHostsService()
-	catalogSvc := NewCatalogService(lanesSvc, lanSvc, settings, remoteSvc)
+	catalogSvc := NewCatalogService(lanesSvc, lanSvc, settings, remoteSvc, sup)
+	companionSvc := NewCompanionService(sup, lanesSvc, cfgSvc, catalogSvc)
 
 	app := application.New(application.Options{
 		Name:        appName,
@@ -154,6 +155,7 @@ func main() {
 			application.NewService(logSvc),
 			application.NewService(remoteSvc),
 			application.NewService(catalogSvc),
+			application.NewService(companionSvc),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

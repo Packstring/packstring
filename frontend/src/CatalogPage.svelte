@@ -122,6 +122,7 @@
             <span class="pill {h.state}">{stateLabel[h.state] ?? h.state}</span>
           </div>
           <span class="muted small">{h.modelCount} model{h.modelCount === 1 ? '' : 's'}{cachedAt(h) ? ` · last read ${since(cachedAt(h))}` : ''}</span>
+          {#if h.peerLastFetchedAt}<span class="muted small">peer catalog fetched {since(h.peerLastFetchedAt)}{h.peerTruncated ? ' · truncated' : ''}{h.peerDropped ? ` · ${h.peerDropped} dropped` : ''}</span>{/if}
           {#if h.inferenceBaseUrl}
             <div class="url">
               <code>{h.inferenceBaseUrl}</code>
@@ -150,7 +151,7 @@
     <p class="muted">{catalog?.models?.length ? 'No model matches the filter.' : 'No models found.'}</p>
   {:else}
     <table>
-      <thead><tr><th>Model</th><th>Host</th><th>Status</th><th>Backend · GPU</th><th>Inference URL</th></tr></thead>
+      <thead><tr><th>Model</th><th>Host</th><th>Source</th><th>Status</th><th>Backend · GPU</th><th>Inference URL</th></tr></thead>
       <tbody>
         {#each models as m (keyOf(m))}
           <tr class:unavailable={!m.available}>
@@ -160,6 +161,7 @@
               {#if m.aliases?.length}<div class="muted small">aka {m.aliases.join(', ')}</div>{/if}
             </td>
             <td>{m.hostLabel}</td>
+            <td class="small">{m.source === 'llama-swap-peer' ? 'llama-swap peer' : m.source === 'packstring-local' ? 'This PC' : 'Packstring agent'}</td>
             <td><span class="state {m.status}">{m.status}</span></td>
             <td class="small">{m.backend || '–'}{#if m.gpus?.length}<div class="muted">{m.gpus.join(' + ')}</div>{/if}</td>
             <td class="small">
