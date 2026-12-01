@@ -108,7 +108,7 @@ The **Install Windows service** button on the **Settings** page asks for adminis
 
 The service runs as the low-rights virtual account `NT SERVICE\PackstringLlamaSwap`, not as LocalSystem. It can read only the llama-swap, build, model, and config paths that Packstring grants during setup.
 
-The service runs its own copy of Packstring from `%ProgramFiles%\Packstring\Service`, and updating the app doesn't update that copy yet. After an update, choose **Uninstall Windows service** and then **Install Windows service** again. Your settings, models and LAN keys are kept.
+The service runs its own copy of Packstring from `%ProgramFiles%\Packstring\Service`. When the app reports that copy is older, choose **Update service** and approve one administrator prompt. Packstring stops the service, replaces its executable, reapplies the current launch settings, and starts it again. The service data directory is not reset, so your settings, models, remembered models, logs and LAN gateway state are kept.
 
 To remove it, choose **Uninstall Windows service** on the same page, then approve the administrator prompt. This removes the `PackstringLlamaSwap` service and its executable under `%ProgramFiles%\Packstring\Service`. Windows removes the virtual service account with the service. The service's settings, logs, remembered models and host identity under `%ProgramData%\Packstring` are left behind. Packstring's user data also remains:
 

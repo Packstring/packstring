@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -172,7 +173,7 @@ func InstallElevated(cfg Config) error {
 	if adminListen == "" {
 		adminListen = DefaultAdminListen
 	}
-	return firewall.RunElevated(exe, []string{"--install-service", "--binary", cfg.Binary, "--config", cfg.Config, "--listen", cfg.Listen, "--admin-listen", adminListen})
+	return firewall.RunElevated(exe, []string{"--install-service", "--binary", cfg.Binary, "--config", cfg.Config, "--listen", cfg.Listen, "--admin-listen", adminListen, "--restore-last-models", strconv.FormatBool(cfg.RestoreLastModels)})
 }
 
 func UninstallElevated() error {
@@ -184,11 +185,17 @@ func UninstallElevated() error {
 }
 
 func InstallFromArgs(args []string) error {
-	cfg := Config{Binary: arg(args, "--binary"), Config: arg(args, "--config"), Listen: arg(args, "--listen"), AdminListen: arg(args, "--admin-listen")}
+	cfg := Config{Binary: arg(args, "--binary"), Config: arg(args, "--config"), Listen: arg(args, "--listen"), AdminListen: arg(args, "--admin-listen"), RestoreLastModels: true}
 	if cfg.AdminListen == "" {
 		cfg.AdminListen = DefaultAdminListen
 	}
-	cfg.RestoreLastModels = true
+	if raw := arg(args, "--restore-last-models"); raw != "" {
+		value, err := strconv.ParseBool(raw)
+		if err != nil {
+			return fmt.Errorf("restore-last-models: %w", err)
+		}
+		cfg.RestoreLastModels = value
+	}
 	if err := validateLaunchConfig(cfg); err != nil {
 		return err
 	}

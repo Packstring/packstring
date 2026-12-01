@@ -128,7 +128,7 @@ The same machine moves between the two (separate during the day, split for a big
 
 - **Discover the binary:** the path from settings, then `PATH`, then winget's install location, then the app's own `bin\`. Show the version (`llama-swap --version`) and warn if it is older than the supported minimum.
 - **Child-process mode (default):** start llama-swap with `--config <path> --listen 127.0.0.1:<port> --watch-config`. Flag names are unverified; check them against the current release's `--help` before coding. Use a Windows Job Object so llama-swap and every backend it spawned are killed when the app exits; this avoids leftover processes, a known problem on Windows.
-- **Service mode:** install, uninstall, start and stop through `kardianos/service` (needs admin rights, so prompt for elevation). The tray app then only talks to llama-swap over HTTP.
+- **Service mode:** install, update, uninstall, start and stop through `kardianos/service` (needs admin rights, so prompt for elevation). The tray app then only talks to llama-swap over HTTP. An update compares the Packstring build in the running service with the app, then reuses one elevated `--install-service` operation to stop, replace and restart it; service data, models and LAN gateway state remain in place.
 - **Health:** poll `/health` (or the equivalent) every 2 s. The tray icon colour shows the state: grey = stopped, amber = starting or reloading, green = healthy, red = crashed. On crash, offer "Show log" and "Restart".
 - **Ports:** detect a conflict before starting and suggest a free port.
 - **Acceptance:** cold start to healthy takes ≤ 5 s, excluding model load. Closing the app in child mode leaves no `llama-swap.exe` or `llama-server.exe` running.

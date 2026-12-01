@@ -13,6 +13,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/packstring/packstring/internal/configstore"
+	"github.com/packstring/packstring/internal/installer"
 	"github.com/packstring/packstring/internal/logstore"
 	"github.com/packstring/packstring/internal/service"
 	"github.com/packstring/packstring/internal/supervisor"
@@ -33,6 +34,10 @@ type SupervisorInfo struct {
 	VersionWarning   string `json:"versionWarning"`
 	Config           string `json:"config"` // config.yaml in use
 	ServiceInstalled bool   `json:"serviceInstalled"`
+	// ServicePackstringVersion is the Packstring build running the service,
+	// distinct from Version, which is llama-swap's version.
+	ServicePackstringVersion string `json:"servicePackstringVersion"`
+	ServiceUpdateAvailable   bool   `json:"serviceUpdateAvailable"`
 }
 
 // SupervisorService runs llama-swap and exposes control to the UI and tray.
@@ -167,6 +172,7 @@ func (s *SupervisorService) info() SupervisorInfo {
 	s.mu.Lock()
 	sup, remote, installed := s.sup, s.remote, s.serviceInstalled
 	binary, version, warning, config, lastErr := s.binary, s.version, s.versionWarning, s.config, s.lastErr
+	servicePackstringVersion := ""
 	serviceErr := s.serviceError
 	s.mu.Unlock()
 	st := sup.Status()
@@ -187,6 +193,10 @@ func (s *SupervisorService) info() SupervisorInfo {
 				version = normalizeVersion(remoteInfo.Version)
 				warning = versionWarning(version)
 			}
+			servicePackstringVersion = strings.TrimSpace(remoteInfo.PackstringVersion)
+		}
+		if servicePackstringVersion == "" {
+			servicePackstringVersion = readInstalledServiceVersion()
 		}
 		if snapshot.Status.URL == "" {
 			snapshot.Status.URL = st.URL
@@ -202,7 +212,53 @@ func (s *SupervisorService) info() SupervisorInfo {
 	if st.State == supervisor.Stopped && st.Error == "" && serviceErr != "" {
 		st.Error = serviceErr
 	}
-	return SupervisorInfo{Status: st, Binary: binary, Version: normalizeVersion(version), VersionWarning: warning, Config: config, ServiceInstalled: installed}
+	comparison := ComparePackstringVersions(packstringVersion, servicePackstringVersion)
+	return SupervisorInfo{
+		Status:                   st,
+		Binary:                   binary,
+		Version:                  normalizeVersion(version),
+		VersionWarning:           warning,
+		Config:                   config,
+		ServiceInstalled:         installed,
+		ServicePackstringVersion: normalizeVersion(servicePackstringVersion),
+		ServiceUpdateAvailable:   comparison == PackstringVersionAppNewer,
+	}
+}
+
+// installedVersionCache keeps the last version read from the service exe.
+// info() runs every second, so the version resource is parsed again only
+// when the file's path, size or modification time changes (an update).
+var installedVersionCache struct {
+	mu      sync.Mutex
+	path    string
+	size    int64
+	mod     time.Time
+	version string
+}
+
+// readInstalledServiceVersion is only a file read. It is used for services
+// built before the named-pipe field was added and never executes the service.
+func readInstalledServiceVersion() string {
+	path, err := service.ExePath()
+	if err != nil || path == "" {
+		return ""
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	c := &installedVersionCache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.path == path && c.size == fi.Size() && c.mod.Equal(fi.ModTime()) {
+		return c.version
+	}
+	version, err := installer.ReadVersion(path)
+	if err != nil {
+		version = ""
+	}
+	c.path, c.size, c.mod, c.version = path, fi.Size(), fi.ModTime(), strings.TrimSpace(version)
+	return c.version
 }
 
 func normalizeVersion(version string) string {
@@ -452,6 +508,12 @@ func (s *SupervisorService) InstallService() error {
 	if installed {
 		return errors.New("llama-swap service is already installed")
 	}
+	return s.installService()
+}
+
+// installService is shared by first install and update so both use exactly
+// one elevated --install-service operation.
+func (s *SupervisorService) installService() error {
 	cfg, err := s.resolvedServiceConfig(s.settings.get())
 	if err != nil {
 		return err
@@ -466,6 +528,18 @@ func (s *SupervisorService) InstallService() error {
 		s.lan.serviceModeChanged(true)
 	}
 	return nil
+}
+
+// UpdateService replaces the service executable and restarts it through the
+// existing elevated install path. The service data directory is untouched.
+func (s *SupervisorService) UpdateService() error {
+	s.mu.Lock()
+	installed := s.serviceInstalled
+	s.mu.Unlock()
+	if !installed {
+		return errors.New("llama-swap service is not installed")
+	}
+	return s.installService()
 }
 
 // UninstallService elevates once and returns control to the normal child mode.
@@ -532,7 +606,7 @@ func (s *SupervisorService) remoteRefresh() {
 	s.mu.Lock()
 	changed := !s.remoteHaveLast || info.State != s.remoteLast.State || info.Error != s.remoteLast.Error || info.PID != s.remoteLast.PID ||
 		info.RestoreState != s.remoteLast.RestoreState || info.RestoreMessage != s.remoteLast.RestoreMessage || info.RestoreCount != s.remoteLast.RestoreCount ||
-		info.Binary != s.remoteLast.Binary || info.Version != s.remoteLast.Version
+		info.Binary != s.remoteLast.Binary || info.Version != s.remoteLast.Version || info.ServicePackstringVersion != s.remoteLast.ServicePackstringVersion || info.ServiceUpdateAvailable != s.remoteLast.ServiceUpdateAvailable
 	s.remoteLast, s.remoteHaveLast = info, true
 	s.mu.Unlock()
 	if changed {

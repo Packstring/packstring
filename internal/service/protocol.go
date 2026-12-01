@@ -110,13 +110,16 @@ type LlamaServerProcess struct {
 
 // Response is the matching reply. Only fields needed by the action are set.
 type Response struct {
-	Version            int                  `json:"version"`
-	ID                 string               `json:"id"`
-	OK                 bool                 `json:"ok"`
-	Error              string               `json:"error,omitempty"`
-	Status             *supervisor.Status   `json:"status,omitempty"`
-	Binary             string               `json:"binary,omitempty"`
-	ServiceVersion     string               `json:"serviceVersion,omitempty"`
+	Version        int                `json:"version"`
+	ID             string             `json:"id"`
+	OK             bool               `json:"ok"`
+	Error          string             `json:"error,omitempty"`
+	Status         *supervisor.Status `json:"status,omitempty"`
+	Binary         string             `json:"binary,omitempty"`
+	ServiceVersion string             `json:"serviceVersion,omitempty"`
+	// PackstringVersion is the version of the Packstring.exe process that
+	// owns this pipe. ServiceVersion remains llama-swap's version.
+	PackstringVersion  string               `json:"packstringVersion,omitempty"`
 	Logs               []string             `json:"logs,omitempty"`
 	DeviceOutput       string               `json:"deviceOutput,omitempty"`
 	Lines              []LogLine            `json:"lines,omitempty"`
@@ -151,9 +154,10 @@ type AdminEnrollment struct {
 // StatusInfo is the status plus details of the binary owned by the service.
 // The fields are optional so older service responses remain readable.
 type StatusInfo struct {
-	Status  supervisor.Status
-	Binary  string
-	Version string
+	Status            supervisor.Status
+	Binary            string
+	Version           string // llama-swap version
+	PackstringVersion string // Packstring service version; empty from older services
 }
 
 // LogLine is a durable llama-swap or service event with its service sequence.
@@ -289,7 +293,7 @@ func (c *Client) StatusInfo(ctx context.Context) (StatusInfo, error) {
 	}
 	status := *r.Status
 	status.RestoreState, status.RestoreMessage, status.RestoreCount = r.RestoreState, r.RestoreMessage, r.RestoreCount
-	return StatusInfo{Status: status, Binary: r.Binary, Version: r.ServiceVersion}, nil
+	return StatusInfo{Status: status, Binary: r.Binary, Version: r.ServiceVersion, PackstringVersion: r.PackstringVersion}, nil
 }
 
 func (c *Client) Start(ctx context.Context) error {

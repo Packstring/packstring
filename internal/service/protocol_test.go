@@ -138,15 +138,38 @@ func TestClientStatusInfoIncludesServiceDetails(t *testing.T) {
 		return Response{
 			Version: ProtocolVersion, ID: req.ID, OK: true,
 			Status: &supervisor.Status{State: supervisor.Running, PID: 269, URL: "http://127.0.0.1:8090"},
-			Binary: `C:\dev\llama-standalone\bin\llama-swap-v269.exe`, ServiceVersion: "v269",
+			Binary: `C:\dev\llama-standalone\bin\llama-swap-v269.exe`, ServiceVersion: "v269", PackstringVersion: "v0.1.32",
 		}, nil
 	}))
 	info, err := c.StatusInfo(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Binary != `C:\dev\llama-standalone\bin\llama-swap-v269.exe` || info.Version != "v269" || info.Status.PID != 269 || info.Status.URL != "http://127.0.0.1:8090" {
+	if info.Binary != `C:\dev\llama-standalone\bin\llama-swap-v269.exe` || info.Version != "v269" || info.PackstringVersion != "v0.1.32" || info.Status.PID != 269 || info.Status.URL != "http://127.0.0.1:8090" {
 		t.Fatalf("service status info = %#v", info)
+	}
+}
+
+func TestStatusMessageRoundTripsPackstringVersionAndAcceptsOlderMessage(t *testing.T) {
+	in := Response{Version: ProtocolVersion, ID: "status", OK: true, ServiceVersion: "v274", PackstringVersion: "v0.1.32"}
+	b, err := EncodeMessage(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out Response
+	if err := DecodeMessage(bytes.TrimSuffix(b, []byte{'\n'}), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.ServiceVersion != in.ServiceVersion || out.PackstringVersion != in.PackstringVersion {
+		t.Fatalf("status round trip = %#v", out)
+	}
+
+	var older Response
+	if err := DecodeMessage([]byte(`{"version":1,"id":"old-status","ok":true,"serviceVersion":"v269"}`), &older); err != nil {
+		t.Fatal(err)
+	}
+	if older.PackstringVersion != "" || older.ServiceVersion != "v269" {
+		t.Fatalf("older status decoded incorrectly: %#v", older)
 	}
 }
 

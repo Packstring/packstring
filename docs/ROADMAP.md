@@ -50,7 +50,6 @@ Stages 1 to 5 are done. The only Stage 4 item still open is Intel GPU support ([
 
 **Not done yet:**
 - Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)).
-- An "Update service" button when the Windows service runs an older version than the app ([#9](https://github.com/Packstring/packstring/issues/9)).
 - Public release: code signing, the security pass and the shared workflow set; see [Public release](#public-release).
 - Deep tuning, power profiles, backend A/B, templates and quotas in [Stage 6](#stage-6-deep-tuning-and-power-later).
 

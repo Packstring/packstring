@@ -119,6 +119,7 @@ export const catalog = (): M.Catalog => {
 export const supervisor = (): M.SupervisorInfo => ({
   state: State.Running, pid: 4120, url: 'http://localhost:8080', error: '', exitCode: 0, startedAt: ago(5400),
   binary: 'C:\\Packstring\\llama-swap\\llama-swap.exe', version: 'v171', versionWarning: '', config: 'C:\\Packstring\\config.yaml', serviceInstalled: false,
+  servicePackstringVersion: '', serviceUpdateAvailable: false,
 });
 
 // Free VRAM now and the card's total, so a model can fit now, fit once llama-swap
