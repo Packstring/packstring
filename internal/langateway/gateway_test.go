@@ -24,11 +24,16 @@ func TestRequestModelRestoresBody(t *testing.T) {
 }
 
 func TestRequestModelRejectsMalformedOrMissingModel(t *testing.T) {
-	for _, body := range []string{"", "{}", `{"model":"  "}`, "not json"} {
-		t.Run(body, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "http://lan/v1/chat/completions", strings.NewReader(body))
+	for _, tc := range []struct{ name, body string }{
+		{"empty body", ""},
+		{"no model field", "{}"},
+		{"blank model", `{"model":"  "}`},
+		{"not json", "not json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "http://lan/v1/chat/completions", strings.NewReader(tc.body))
 			if model, err := requestModel(req); err == nil || model != "" {
-				t.Fatalf("requestModel(%q) = %q, %v; want missing-model error", body, model, err)
+				t.Fatalf("requestModel(%q) = %q, %v; want missing-model error", tc.body, model, err)
 			}
 		})
 	}
