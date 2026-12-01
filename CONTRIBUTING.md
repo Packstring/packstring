@@ -65,6 +65,10 @@ go test .                        # app package (needs the build's frontend/dist)
 
 CI runs the same steps; see `.github/workflows/ci.yml`.
 
+To just build the app once, `.\scripts\build.ps1` checks your tool versions,
+installs the pinned Wails and Task CLIs, and runs the steps above up to
+`wails3 build` (add `-Agent` to build the Linux agent too).
+
 ## Where to start
 
 Look for `good first issue` and `help wanted`. The `internal/flags` parser and

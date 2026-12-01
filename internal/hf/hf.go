@@ -184,6 +184,10 @@ type apiModel struct {
 	Likes        int             `json:"likes"`
 	LastModified string          `json:"lastModified"`
 	Gated        json.RawMessage `json:"gated"` // false, or "auto"/"manual"
+	License      string          `json:"license"`
+	CardData     *struct {
+		License string `json:"license"`
+	} `json:"cardData"`
 	Pipeline     string          `json:"pipeline_tag"`
 	Tags         []string        `json:"tags"`
 	GGUF         *struct {
@@ -355,6 +359,7 @@ type Detail struct {
 	Params    int64   `json:"params"`
 	Arch      string  `json:"arch"`
 	MaxCtx    int     `json:"maxCtx"`
+	License   string  `json:"license"`
 	Tools     bool    `json:"tools"`
 	Reasoning bool    `json:"reasoning"`
 	Quants    []Quant `json:"quants"`  // smallest first
@@ -402,7 +407,11 @@ func (c *Client) Detail(ctx context.Context, id string) (Detail, error) {
 	if err := c.getJSON(ctx, c.base()+"/api/models/"+id+"?blobs=true", &m); err != nil {
 		return Detail{}, err
 	}
-	d := Detail{Repo: m.repo(), WebURL: DefaultBase + "/" + id}
+	license := strings.TrimSpace(m.License)
+	if license == "" && m.CardData != nil {
+		license = strings.TrimSpace(m.CardData.License)
+	}
+	d := Detail{Repo: m.repo(), License: license, WebURL: DefaultBase + "/" + id}
 	if m.GGUF != nil {
 		d.Params, d.Arch, d.MaxCtx = m.GGUF.Total, m.GGUF.Architecture, m.GGUF.ContextLen
 		t := m.GGUF.ChatTemplate

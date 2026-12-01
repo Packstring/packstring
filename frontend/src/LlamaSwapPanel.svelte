@@ -273,7 +273,7 @@
   }
 
   async function openReleases() {
-    await ExploreService.OpenLink('https://github.com/fredheathcote007/packstring/releases');
+    await ExploreService.OpenLink('https://github.com/Packstring/packstring/releases');
   }
 </script>
 

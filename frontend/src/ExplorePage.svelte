@@ -322,6 +322,9 @@
           {#if detail.reasoning}<span class="chip cap">Reasoning</span>{/if}
           {#if moeExpertCount}<span class="chip cap">MoE · {moeExpertCount} experts</span>{/if}
         </div>
+        {#if detail.license}
+          <p class="muted small">Licence: <code>{detail.license}</code> (from the Hugging Face model metadata)</p>
+        {/if}
 
         <h4>Download options <span class="muted small">(fit at {detail.defaultCtx.toLocaleString()} tokens{sizing ? '; sizing from Hugging Face…' : ''})</span></h4>
         {#if detail.gated}

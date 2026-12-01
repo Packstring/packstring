@@ -11,7 +11,7 @@ Each item below is a GitHub issue, and the stages are [milestones](https://githu
 
 ## Where things stand (2026-12-01)
 
-Stages 1 to 4 are done. The only item still open is Intel GPU support ([#35](https://github.com/fredheathcote007/packstring/issues/35)). The latest release is **v0.1.30** (2026-11-30).
+Stages 1 to 4 are done. The only item still open is Intel GPU support ([#35](https://github.com/fredheathcote007/packstring/issues/35)). The latest release is **v0.1.31** (2026-12-01).
 
 **Built and tested on the dev machine:**
 - **GPU lanes.**

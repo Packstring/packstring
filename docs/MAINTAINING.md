@@ -44,3 +44,33 @@ If the contributor pushes again after your review, start again at step 2 with th
 ## Authorship
 
 Commits in this repo use the author name "Packstring maintainer" (set in the repo's local git config) and the GitHub noreply address. Web-UI merges use the GitHub profile's display name, so keep that set to "Packstring maintainer" too. Contributors' own commits keep their own names.
+
+## Release
+
+Release builds are made by the GitHub Actions workflow in [`.github/workflows/release.yml`](../.github/workflows/release.yml). A release tag is `vX.Y.Z` or a semantic-version prerelease. The workflow:
+
+1. checks Go tests and vet;
+2. generates the Wails bindings and checks the frontend;
+3. builds `bin/packstring.exe`;
+4. packages the Windows zip and its SHA-256 file; and
+5. cross-compiles the Linux agent tarball.
+
+The first public releases are unsigned. SignPath Foundation signing is planned for a later release.
+
+## Internal layout
+
+The top-level Go services expose the Wails API. The Svelte 5 + TypeScript UI is in [`frontend/`](../frontend/). Focused packages live under [`internal/`](../internal/):
+
+| Package | Responsibility |
+| --- | --- |
+| `lanes`, `placement`, `devices`, `gpu` | GPU lanes, model placement, device discovery, and stable GPU identity. |
+| `configstore`, `capacity`, `estimator`, `calibration` | Previewed config edits, llama-swap capacity pools, VRAM estimates, and measured corrections. |
+| `builds`, `library`, `flags` | Official llama.cpp downloads, backend discovery, and llama-server flag checks. |
+| `supervisor`, `service`, `langateway` | Child-process mode, the optional Windows service, and the restricted LAN inference gateway. |
+| `logstore`, `diagnose`, `history`, `diagbundle` | Persistent logs, failure explanations, request history, and redacted diagnostics. |
+| `hf` | Hugging Face search, model metadata, README loading, and resumable downloads. |
+| `bench`, `perf`, `presets`, `loadstage` | llama-bench sweeps, live performance data, saved settings, and load progress. |
+| `hostagent`, `hostapi`, `agentruntime`, `adminapi`, `admincontrol` | The Linux host agent, its API, and remote administration. |
+| `swapclient`, `procs`, `firewall`, `installer`, `secret` | llama-swap's API, process control, the firewall rule, self-update, and DPAPI secrets. |
+
+Config changes from the GUI must continue to go through the config preview and `ConfigDiff`. Do not write `config.yaml` directly from a new UI action.

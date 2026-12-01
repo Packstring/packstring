@@ -17,7 +17,7 @@ import (
 
 const detailJSON = `{
   "id": "unsloth/Qwen3.8-27B-GGUF", "author": "unsloth", "downloads": 7532043, "likes": 6271,
-  "lastModified": "2026-11-12T02:15:52.000Z", "gated": false, "tags": ["gguf", "imatrix"],
+  "lastModified": "2026-11-12T02:15:52.000Z", "gated": false, "cardData": {"license": "apache-2.0"}, "tags": ["gguf", "imatrix"],
   "gguf": {"total": 27320697856, "architecture": "qwen35", "context_length": 262144,
            "chat_template": "{%- if tools %}<tool_call>{%- endif %}<think>"},
   "siblings": [
@@ -61,7 +61,7 @@ func TestDetail(t *testing.T) {
 	if !d.Vision || len(d.MMProj) != 2 || d.MMProj[0].Path != "mmproj-F16.gguf" {
 		t.Errorf("mmproj = %+v (F16 should come first)", d.MMProj)
 	}
-	if !d.Tools || !d.Reasoning || d.Arch != "qwen35" || d.MaxCtx != 262144 || d.Name != "Qwen3.8-27B-GGUF" {
+	if !d.Tools || !d.Reasoning || d.Arch != "qwen35" || d.MaxCtx != 262144 || d.License != "apache-2.0" || d.Name != "Qwen3.8-27B-GGUF" {
 		t.Errorf("detail = %+v", d)
 	}
 	if _, err := c.Detail(context.Background(), "../etc/passwd"); err == nil {
