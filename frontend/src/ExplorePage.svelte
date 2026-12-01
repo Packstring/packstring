@@ -220,7 +220,7 @@
           {:else if d.state === 'paused'}
             <div class="row between small muted"><span class="ellipsis">{d.file || 'Partial files kept'}</span><button class="link" onclick={() => resumeDownload(d.key)}>Resume</button></div>
           {:else if d.state === 'done'}
-            <div class="small"><button class="link" onclick={() => onOpenModels?.()}>Open in Models to load it onto a GPU</button></div>
+            <div class="small"><button class="link" onclick={() => onOpenModels?.()}>Open in Library to load it onto a GPU</button></div>
           {:else if d.error}
             <div class="small err">{d.error}</div>
           {/if}
