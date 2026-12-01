@@ -18,6 +18,7 @@ import (
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/diagnose"
+	fitcheck "github.com/packstring/packstring/internal/fit"
 	flagcatalogue "github.com/packstring/packstring/internal/flags"
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/lanes"
@@ -34,6 +35,7 @@ type LanesService struct {
 	sup      *SupervisorService
 	gpus     *GPUService
 	settings *settingsStore
+	models   *ModelsService
 	devs     devices.Cache
 	flags    flagcatalogue.Cache
 
@@ -112,14 +114,23 @@ func (s *LanesService) listDevicesWith(ctx context.Context, binary string, env [
 // LanesView is lanes.View plus llama-swap's state.
 type LanesView struct {
 	lanes.View
-	Running    bool                          `json:"running"` // llama-swap is up (model states are live)
-	LoadErrors map[string]string             `json:"loadErrors"`
-	Diagnoses  map[string]diagnose.Diagnosis `json:"diagnoses"` // why a model failed, when Packstring could tell
-	Error      string                        `json:"error"`     // config couldn't be read or parsed
+	Running     bool                          `json:"running"` // llama-swap is up (model states are live)
+	LoadErrors  map[string]string             `json:"loadErrors"`
+	Diagnoses   map[string]diagnose.Diagnosis `json:"diagnoses"` // why a model failed, when Packstring could tell
+	Error       string                        `json:"error"`     // config couldn't be read or parsed
+	GPUSettings []GPUPlacementSetting         `json:"gpuSettings"`
+}
+
+// GPUPlacementSetting is saved by stable adapter identity, never by index.
+type GPUPlacementSetting struct {
+	GPU             gpu.GPU      `json:"gpu"`
+	Identity        gpu.Identity `json:"identity"`
+	HeadroomMiB     int          `json:"headroomMiB"`
+	AllowIntegrated bool         `json:"allowIntegrated"`
 }
 
 func (s *LanesService) gpuInfo() []gpu.GPU {
-	if s == nil { // ModelsService without lanes (tests, a failed start)
+	if s == nil || s.gpus == nil { // ModelsService without lanes (tests, a failed start)
 		return nil
 	}
 	s.mu.Lock()
@@ -152,12 +163,20 @@ func (s *LanesService) Get() LanesView {
 	}
 	global := configstore.GlobalMacros(d.Text)
 	gpus := s.gpuInfo()
+	out.GPUSettings = s.gpuPlacementSettings(gpus)
+	headroom := map[int]int{}
+	allowIntegrated := map[int]bool{}
+	for _, g := range gpus {
+		p := s.gpuPreference(g)
+		headroom[g.Index] = p.HeadroomMiB
+		allowIntegrated[g.Index] = p.AllowIntegrated
+	}
 
 	in := lanes.Input{
 		Models: models, GlobalMacros: global, GPUs: gpus,
 		Devices: map[string][]devices.Mapped{}, DeviceErrors: map[string]string{},
 		FileMiB: lanes.FileMiB,
-		Pools:   configstore.CapacityPools(d.Text),
+		Pools:   configstore.CapacityPools(d.Text), Headroom: headroom, AllowIntegrated: allowIntegrated,
 	}
 	if s.settings != nil {
 		in.Remembered = s.settings.get().DeviceIdentities
@@ -228,6 +247,49 @@ func (s *LanesService) Get() LanesView {
 	}
 	return out
 }
+
+func (s *LanesService) gpuPreference(g gpu.GPU) GPUPreference {
+	if s.settings == nil {
+		return defaultGPUPreference(g)
+	}
+	return s.settings.gpuPreference(g)
+}
+
+func (s *LanesService) gpuPlacementSettings(gpus []gpu.GPU) []GPUPlacementSetting {
+	out := make([]GPUPlacementSetting, 0, len(gpus))
+	for _, g := range gpus {
+		p := s.gpuPreference(g)
+		out = append(out, GPUPlacementSetting{GPU: g, Identity: gpu.IdentityOf(g), HeadroomMiB: p.HeadroomMiB, AllowIntegrated: p.AllowIntegrated})
+	}
+	return out
+}
+
+// SaveGPUPreference persists a reserve and, for an integrated adapter, the
+// explicit opt-in needed before it can become a lane or split target.
+func (s *LanesService) SaveGPUPreference(identity gpu.Identity, headroomMiB int, allowIntegrated bool) error {
+	if strings.TrimSpace(identity.Name) == "" {
+		return fmt.Errorf("GPU identity is required")
+	}
+	if headroomMiB < 256 || headroomMiB > 64*1024 {
+		return fmt.Errorf("headroom must be between 256 and 65536 MiB")
+	}
+	if s.settings == nil {
+		return fmt.Errorf("settings are unavailable")
+	}
+	_, err := s.settings.update(func(set *Settings) {
+		if set.GPUPreferences == nil {
+			set.GPUPreferences = map[string]GPUPreference{}
+		}
+		set.GPUPreferences[gpu.IdentityKey(identity)] = GPUPreference{HeadroomMiB: headroomMiB, AllowIntegrated: allowIntegrated}
+	})
+	return err
+}
+
+func (s *LanesService) placementAllowed(g gpu.GPU) bool {
+	return !g.Integrated || s.gpuPreference(g).AllowIntegrated
+}
+
+func (s *LanesService) headroom(g gpu.GPU) int { return s.gpuPreference(g).HeadroomMiB }
 
 // rememberSeen fills identities for models from before this feature. Existing
 // entries are never replaced here: a changed mapping must remain a warning.
@@ -736,6 +798,18 @@ func (s *LanesService) baseURL() (string, error) {
 // through /upstream/{model}/, which starts it (and whatever llama-swap
 // unloads to make room, per its groups/capacity rules).
 func (s *LanesService) Load(id string) error {
+	if s.models != nil {
+		result, err := s.models.fitModel(id)
+		if err != nil {
+			return err
+		}
+		if result.Overall == fitcheck.WontFit {
+			return fmt.Errorf("%s", fitFailureMessage(result))
+		}
+		if result.Overall == fitcheck.Tight {
+			logEvent(id, logstore.Warn, "Fit is tight: %s", fitFailureMessage(result))
+		}
+	}
 	base, err := s.baseURL()
 	if err != nil {
 		return err
