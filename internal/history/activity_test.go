@@ -37,3 +37,26 @@ func TestActivityKeyIncludesRun(t *testing.T) {
 		t.Fatalf("key = %q", ActivityKey("run-one", 1))
 	}
 }
+
+func TestParseModelStatusesAcceptsSupportedShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want int
+	}{
+		{"array", `[{"id":"a","state":"ready"}]`, 1},
+		{"wrapped", `{"models":[{"id":"a","state":"starting"}]}`, 1},
+		{"map fills id", `{"a":{"name":"A","state":"ready"}}`, 1},
+		{"single", `{"id":"a","state":"stopped"}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseModelStatuses(json.RawMessage(tc.raw))
+			if err != nil || len(got) != tc.want || got[0].ID != "a" {
+				t.Fatalf("statuses = %+v, err = %v", got, err)
+			}
+		})
+	}
+	if _, err := ParseEvent([]byte(`{"data":{}}`)); err == nil {
+		t.Fatal("event without type was accepted")
+	}
+}

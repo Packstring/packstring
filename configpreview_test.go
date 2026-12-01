@@ -29,6 +29,23 @@ func TestPreviewAddTextDoesNotWrite(t *testing.T) {
 	}
 }
 
+func TestNormalizeConfigTextKeepsLineEnding(t *testing.T) {
+	for _, tc := range []struct {
+		name, in, want string
+	}{
+		{name: "empty", in: "", want: ""},
+		{name: "lf", in: "models: {}", want: "models: {}\n"},
+		{name: "crlf", in: "models: {}\r\nhealthCheckTimeout: 300", want: "models: {}\r\nhealthCheckTimeout: 300\r\n"},
+		{name: "already terminated", in: "models: {}\n", want: "models: {}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeConfigText(tc.in); got != tc.want {
+				t.Fatalf("normalizeConfigText(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPreviewRemoveDoesNotWrite(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

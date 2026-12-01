@@ -82,3 +82,15 @@ func TestAddModelExistingRoutingSection(t *testing.T) {
 		t.Errorf("pools = %v\n%s", got, out)
 	}
 }
+
+func TestEnsurePoolsDoesNotOverwriteExistingCapacity(t *testing.T) {
+	src := "routing:\n  router:\n    use: capacity\n    settings:\n      capacity:\n        pools:\n          gpu0: 100\n"
+	out, err := EnsurePools(src, map[string]int{"gpu0": 999, "gpu1": 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pools := CapacityPools(out)
+	if pools["gpu0"] != 100 || pools["gpu1"] != 200 {
+		t.Fatalf("pools = %v; existing pool was changed or new pool missing", pools)
+	}
+}

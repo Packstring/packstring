@@ -85,6 +85,18 @@ func TestValidateRejects(t *testing.T) {
 	}
 }
 
+func TestBackendAndTensorKVValidation(t *testing.T) {
+	for _, kv := range []string{"q8_0", "q4_0"} {
+		issues := (Placement{Binary: "b", Model: "m", Devices: []string{"Vulkan0", "Vulkan1"}, SplitMode: SplitTensor, KVCacheK: kv}).Validate()
+		if len(issues) != 1 || issues[0].Level != "error" {
+			t.Errorf("quantized KV %q issues = %+v", kv, issues)
+		}
+	}
+	if issues := (Placement{Binary: "b", Model: "m", Devices: []string{"Vulkan0", "Vulkan1"}, SplitMode: SplitTensor, KVCacheK: "f16"}).Validate(); len(issues) != 0 {
+		t.Errorf("f16 KV unexpectedly rejected: %+v", issues)
+	}
+}
+
 func TestBackend(t *testing.T) {
 	for in, want := range map[string]string{"Vulkan1": "Vulkan", "CUDA0": "CUDA", "ROCm12": "ROCm"} {
 		if got := Backend(in); got != want {

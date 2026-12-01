@@ -31,6 +31,13 @@ func TestInferenceStatus(t *testing.T) {
 	}
 }
 
+func TestInferenceStatusSkipsHostCheckWhenNoCheckerIsProvided(t *testing.T) {
+	url, note := InferenceStatus("http://192.168.50.40:8080", nil)
+	if url != "http://192.168.50.40:8080/v1" || note != "" {
+		t.Fatalf("without host checker = %q, %q", url, note)
+	}
+}
+
 func TestHostHolds(t *testing.T) {
 	// Loopback is always held; TEST-NET-3 never is.
 	if err := hostHolds(netip.MustParseAddr("127.0.0.1")); err != nil {
