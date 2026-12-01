@@ -11,7 +11,7 @@ Open work is tracked in the [public issues](https://github.com/Packstring/packst
 
 ## Where things stand (2026-12-01)
 
-Stages 1 to 4 are done. The only item still open is Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)). The latest release is **v0.1.31** (2026-12-01).
+Stages 1 to 5 are done. The only Stage 4 item still open is Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)). The latest release is **v0.1.32** (2026-12-01), the first one also built and published by the public repo.
 
 **Built and tested on the dev machine:**
 - **GPU lanes.**
@@ -51,8 +51,7 @@ Stages 1 to 4 are done. The only item still open is Intel GPU support ([#10](htt
 **Not done yet:**
 - Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)).
 - An "Update service" button when the Windows service runs an older version than the app ([#9](https://github.com/Packstring/packstring/issues/9)).
-- Public release: see [Public release](#public-release).
-- [Stage 5](#stage-5-tuner-and-companion) (Quick auto-tuner, headroom fitter, llama-swap companion) is done.
+- Public release: code signing, the security pass and the shared workflow set; see [Public release](#public-release).
 - Deep tuning, power profiles, backend A/B, templates and quotas in [Stage 6](#stage-6-deep-tuning-and-power-later).
 
 ## Stage 1: Stabilise (done)
@@ -127,7 +126,7 @@ Decisions based on measurements, not assumptions.
 - **VRAM estimate:** the vision projector fix (#130)
 - **Multi-host phases 1 and 2:** #141, #143
 
-## Stage 5: Tuner and companion
+## Stage 5: Tuner and companion (done)
 
 These are the "Now" items from the must-have research (2026-12-01). The aim is to make Packstring the tuner and placement brain for llama-swap, not a second copy of what llama-swap now does itself.
 
@@ -169,14 +168,14 @@ The maintainer's private repo stays the working repo. `main` and the `v*` tags m
 | #157 | Claim the org and create the public repo | Done 2026-12-01 |
 | #158 | Scan and scrub the full git history | Done 2026-12-01 |
 | #159 | Automatic mirror of main and tags | Live 2026-12-01; community-PR procedure still open |
-| #160 | One workflow set for both repos via a `RUNNER` variable | In progress |
-| #161 | Ship LICENSE, NOTICE and third-party licence texts in both archives | Open |
-| #162 | Build attestations and verification instructions | Open |
+| #160 | One workflow set for both repos via a `RUNNER` variable | In progress; the public repo builds releases since v0.1.32 |
+| #161 | Ship LICENSE, NOTICE and third-party licence texts in both archives | Done 2026-12-01 |
+| #162 | Build attestations and verification instructions | Done 2026-12-01 |
 | #163 | Unsigned first release: SmartScreen guidance and a one-command build | Done 2026-12-01 |
 | #164 | SignPath Foundation code signing | Open |
 | #165 | Security pass before going public | Open |
 | #166 | Public README, disclaimers and positioning | Done 2026-12-01 |
-| #167 | PR review without Gemini on the public repo | Open |
+| #167 | PR review without Gemini on the public repo | Done 2026-12-01 |
 
 ## Principles
 
