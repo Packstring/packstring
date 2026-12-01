@@ -52,6 +52,21 @@ func TestGatewayMessageRoundTrip(t *testing.T) {
 	}
 }
 
+func TestGamingMessageRoundTripIsAdditive(t *testing.T) {
+	in := Request{Version: ProtocolVersion, ID: "gaming-1", Action: ActionGaming, Gaming: &GamingConfig{Enabled: true}}
+	b, err := EncodeMessage(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out Request
+	if err := DecodeMessage(bytes.TrimSuffix(b, []byte{'\n'}), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Action != ActionGaming || out.Gaming == nil || !out.Gaming.Enabled {
+		t.Fatalf("gaming request mismatch: %#v", out)
+	}
+}
+
 func TestAdminMessagesAreAdditive(t *testing.T) {
 	in := Request{Version: ProtocolVersion, ID: "admin-1", Action: ActionAdminEnroll, AdminLabel: "laptop", AdminPublicKey: []byte{1, 2, 3}}
 	b, err := EncodeMessage(in)

@@ -130,6 +130,7 @@ type Config struct {
 	MaxBodyBytes  int64
 	Log           func(RequestLog)
 	Scheduling    *SchedulerConfig
+	Gaming        bool // reject inference while the GPUs are reserved for a game
 }
 
 // Gateway is an HTTP server that forwards the permitted API routes.
@@ -147,6 +148,7 @@ type Gateway struct {
 
 	mu       sync.Mutex
 	listener net.Listener
+	gaming   bool
 }
 
 // New validates the upstream and creates a gateway. Start is required before
@@ -195,7 +197,7 @@ func New(cfg Config) (*Gateway, error) {
 	for key, value := range cfg.KeySettings {
 		settings[key] = normalizeKeySettings(value)
 	}
-	g := &Gateway{proxy: p, log: cfg.Log, address: cfg.ListenAddress, keyLabels: labels, keyHashes: hashes, keySettings: settings}
+	g := &Gateway{proxy: p, log: cfg.Log, address: cfg.ListenAddress, keyLabels: labels, keyHashes: hashes, keySettings: settings, gaming: cfg.Gaming}
 	if cfg.Scheduling != nil {
 		g.scheduler = NewScheduler(*cfg.Scheduling)
 	}
@@ -280,6 +282,19 @@ func (g *Gateway) Queue() []QueueEntry {
 	return g.scheduler.Queue()
 }
 
+// SetGaming changes the inference hold without replacing the listener.
+func (g *Gateway) SetGaming(enabled bool) {
+	g.mu.Lock()
+	g.gaming = enabled
+	g.mu.Unlock()
+}
+
+func (g *Gateway) Gaming() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.gaming
+}
+
 var allowedRoutes = map[string]struct{}{
 	http.MethodPost + " /v1/chat/completions":  {},
 	http.MethodPost + " /v1/chat/completions/": {},
@@ -311,6 +326,14 @@ func (g *Gateway) handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(rec, "authorization required", http.StatusUnauthorized)
 		return
 	}
+	label = matched.Label
+	if g.Gaming() {
+		rec.Header().Set("Retry-After", "5")
+		rec.Header().Set("Content-Type", "application/json")
+		rec.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = rec.Write([]byte(`{"error":{"message":"Packstring is in Gaming mode","type":"server_error"}}`))
+		return
+	}
 	if r.ContentLength > g.maxBodyBytes {
 		http.Error(rec, "request body too large", http.StatusRequestEntityTooLarge)
 		return
@@ -320,7 +343,6 @@ func (g *Gateway) handler(w http.ResponseWriter, r *http.Request) {
 	// deadline: a server-wide ReadTimeout would stay on the connection and
 	// cancel chat streams that run longer than it.
 	r.Body = withBodyDeadline(w, r.Body, bodyReadTimeout)
-	label = matched.Label
 	r.Header.Del("Authorization")
 	// Forward exactly the path that was checked: an escaped form such as
 	// "/v1/chat%2Fcompletions" must not reach llama-swap as something else.

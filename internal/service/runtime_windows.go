@@ -63,6 +63,11 @@ type runtime struct {
 	adminAgent         *hostagent.Agent
 	adminServer        *adminapi.Server
 	adminError         error
+	gaming             bool
+	gamingModels       []string
+	gamingChanging     bool
+	gamingRestoring    bool
+	gamingMessage      string
 }
 
 func newRuntime(cfg Config) (*runtime, error) {
@@ -102,6 +107,13 @@ func newRuntime(cfg Config) (*runtime, error) {
 			r.restore = RestoreState{State: RestoreFailed, Message: loadErr.Error()}
 		} else {
 			r.remembered = saved
+		}
+	}
+	if path, err := gamingStatePath(); err == nil {
+		if saved, loadErr := loadGamingState(path); loadErr != nil {
+			r.gamingMessage = "couldn't read Gaming mode state: " + loadErr.Error()
+		} else {
+			r.gaming, r.gamingModels, r.gamingChanging = saved.Enabled, append([]string(nil), saved.Models...), saved.Enabled
 		}
 	}
 	r.sup = r.makeSupervisor(cfg)
@@ -173,7 +185,15 @@ func (r *runtime) startInitial(ctx context.Context) error {
 	if err := r.startSupervisor(ctx); err != nil {
 		return err
 	}
-	r.restoreModels(ctx, true, false)
+	if !r.isGaming() {
+		r.restoreModels(ctx, true, false)
+	} else {
+		r.restoreMu.Lock()
+		ids := append([]string(nil), r.gamingModels...)
+		r.gamingMessage = "Gaming mode is on. Direct llama-swap clients are not held; use Packstring's LAN gateway."
+		r.restoreMu.Unlock()
+		go r.unloadGaming(ids)
+	}
 	r.startPolling(ctx)
 	return nil
 }
@@ -340,6 +360,12 @@ func (r *runtime) handle(req Request) Response {
 	case ActionGateway:
 		if req.Gateway != nil {
 			err = r.applyGateway(*req.Gateway)
+		}
+		st := r.gatewayStatus()
+		resp.Gateway = &st
+	case ActionGaming:
+		if req.Gaming != nil {
+			err = r.setGaming(req.Gaming.Enabled)
 		}
 		st := r.gatewayStatus()
 		resp.Gateway = &st
@@ -972,6 +998,7 @@ func (r *runtime) newGateway(cfg GatewayConfig) (*langateway.Gateway, error) {
 		ListenAddress: cfg.Listen,
 		Upstream:      upstream,
 		KeyHashes:     cfg.KeyHashes,
+		Gaming:        r.isGaming(),
 		Scheduling: &langateway.SchedulerConfig{
 			Source:       &langateway.HTTPConfigSource{Upstream: upstream, ConfigPath: r.cfg.Config},
 			BatchSwaps:   batch,
@@ -999,6 +1026,180 @@ func (r *runtime) newGateway(cfg GatewayConfig) (*langateway.Gateway, error) {
 		return nil, err
 	}
 	return g, nil
+}
+
+func (r *runtime) isGaming() bool {
+	r.restoreMu.Lock()
+	defer r.restoreMu.Unlock()
+	return r.gaming
+}
+
+func (r *runtime) setGaming(enabled bool) error {
+	r.op.Lock()
+	defer r.op.Unlock()
+	if enabled {
+		if r.isGaming() {
+			return nil
+		}
+		r.mu.Lock()
+		running := r.sup.Status().State == supervisor.Running
+		r.mu.Unlock()
+		if running {
+			if err := r.syncRunning(context.Background()); err != nil {
+				return err
+			}
+		}
+		r.restoreMu.Lock()
+		ids := make([]string, 0, len(r.active))
+		seen := map[string]bool{}
+		for _, id := range r.remembered {
+			if _, ok := r.active[id]; ok && !seen[id] {
+				ids = append(ids, id)
+				seen[id] = true
+			}
+		}
+		for id := range r.active {
+			if !seen[id] {
+				ids = append(ids, id)
+			}
+		}
+		ids = NormalizeGamingModels(ids)
+		r.gaming, r.gamingModels, r.gamingChanging, r.gamingRestoring = true, ids, true, false
+		r.gamingMessage = "Freeing GPUs for Gaming mode. Direct llama-swap clients are not held; use Packstring's LAN gateway."
+		r.restoreMu.Unlock()
+		if err := r.persistGamingState(); err != nil {
+			r.restoreMu.Lock()
+			r.gaming, r.gamingChanging = false, false
+			r.gamingModels = nil
+			r.restoreMu.Unlock()
+			return err
+		}
+		r.setGatewayGaming(true)
+		go r.unloadGaming(ids)
+		return nil
+	}
+	r.restoreMu.Lock()
+	if !r.gaming || r.gamingRestoring || r.gamingChanging {
+		r.restoreMu.Unlock()
+		return nil
+	}
+	ids := append([]string(nil), r.gamingModels...)
+	r.gamingRestoring = true
+	r.gamingMessage = "Restoring models"
+	r.restoreMu.Unlock()
+	go r.restoreGaming(ids)
+	return nil
+}
+
+func (r *runtime) setGatewayGaming(enabled bool) {
+	r.mu.Lock()
+	g := r.gateway
+	r.mu.Unlock()
+	if g != nil {
+		g.SetGaming(enabled)
+	}
+}
+
+func (r *runtime) unloadGaming(ids []string) {
+	var failed string
+	for _, id := range ids {
+		if err := r.unloadModel(context.Background(), id); err != nil && failed == "" {
+			failed = id + ": " + err.Error()
+		}
+	}
+	r.restoreMu.Lock()
+	if failed == "" {
+		r.gamingMessage = "Gaming mode is on. Direct llama-swap clients are not held; use Packstring's LAN gateway."
+		r.gamingChanging = false
+	} else {
+		r.gamingMessage = "Gaming mode is on; unload failed: " + failed
+		r.gamingChanging = false
+	}
+	r.restoreMu.Unlock()
+}
+
+func (r *runtime) restoreGaming(ids []string) {
+	var failed string
+	for _, id := range ids {
+		if err := r.loadModel(context.Background(), id); err != nil && failed == "" {
+			failed = id + ": " + err.Error()
+		}
+	}
+	if failed != "" {
+		r.restoreMu.Lock()
+		r.gamingRestoring = false
+		r.gamingMessage = "Could not restore models: " + failed
+		r.restoreMu.Unlock()
+		return
+	}
+	r.restoreMu.Lock()
+	r.gaming, r.gamingChanging, r.gamingRestoring, r.gamingModels = false, false, false, nil
+	r.gamingMessage = "Models restored"
+	r.restoreMu.Unlock()
+	if err := r.persistGamingState(); err != nil {
+		r.restoreMu.Lock()
+		r.gaming = true
+		r.gamingMessage = "Models restored, but Gaming mode state could not be saved: " + err.Error()
+		r.restoreMu.Unlock()
+		return
+	}
+	r.setGatewayGaming(false)
+}
+
+func (r *runtime) unloadModel(parent context.Context, id string) error {
+	r.mu.Lock()
+	base := r.sup.Status().URL
+	r.mu.Unlock()
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/models/unload/"+url.PathEscape(id), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("llama-swap: %s: %s", resp.Status, string(body))
+	}
+	return nil
+}
+
+func (r *runtime) persistGamingState() error {
+	path, err := gamingStatePath()
+	if err != nil {
+		return err
+	}
+	r.restoreMu.Lock()
+	state := GamingState{Enabled: r.gaming, Models: append([]string(nil), r.gamingModels...)}
+	r.restoreMu.Unlock()
+	b, err := EncodeGamingState(state)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	if err := replaceFile(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func loadGamingState(path string) (GamingState, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return GamingState{}, nil
+	}
+	if err != nil {
+		return GamingState{}, err
+	}
+	return DecodeGamingState(b)
 }
 
 func (r *runtime) startGateway(cfg GatewayConfig) error {
@@ -1030,6 +1231,11 @@ func (r *runtime) gatewayStatus() GatewayStatus {
 		status.Queue = r.gateway.Queue()
 	}
 	status.Hits = append([]GatewayHit(nil), r.gatewayHits...)
+	r.restoreMu.Lock()
+	status.Gaming, status.ChangingGaming, status.RestoringGaming = r.gaming, r.gamingChanging, r.gamingRestoring
+	status.GamingModels = append([]string(nil), r.gamingModels...)
+	status.GamingMessage = r.gamingMessage
+	r.restoreMu.Unlock()
 	return status
 }
 

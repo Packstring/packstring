@@ -575,6 +575,19 @@ func (s *SupervisorService) serviceClient() *service.Client {
 	return s.remote
 }
 
+func (s *SupervisorService) gamingActive() bool {
+	if client := s.serviceClient(); client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		status, err := client.GamingStatus(ctx)
+		cancel()
+		return err == nil && (status.Gaming || status.RestoringGaming)
+	}
+	return s.settings != nil && func() bool {
+		set := s.settings.get()
+		return set.GamingMode || set.GamingRestoring
+	}()
+}
+
 func (s *SupervisorService) startRemotePoll(parent context.Context) {
 	s.mu.Lock()
 	if s.remoteCancel != nil || s.remote == nil {

@@ -159,6 +159,78 @@ func Retarget(raw, dev, newBinary string) (string, error) {
 	return out, nil
 }
 
+// RewriteChatTemplate replaces optional template flags while preserving the
+// rest of the command. A template file also needs --jinja for llama-server.
+func RewriteChatTemplate(raw, template, templateFile string) (string, error) {
+	if template != "" && templateFile != "" {
+		return "", errors.New("chat template name and template file cannot both be set")
+	}
+	sp := spans(raw)
+	if len(sp) == 0 {
+		return "", errors.New("empty cmd")
+	}
+	type edit struct {
+		start, end int
+		text       string
+	}
+	var edits []edit
+	found := false
+	jinja := false
+	value := template
+	flagName := "--chat-template"
+	if templateFile != "" {
+		value = templateFile
+		flagName = "--chat-template-file"
+	}
+	valueToken := func(i int) bool { return i < len(sp) }
+	for i := 1; i < len(sp); i++ {
+		tok := raw[sp[i].start:sp[i].end]
+		flag, oldValue, eq := strings.Cut(tok, "=")
+		switch flag {
+		case "--jinja":
+			jinja = true
+		case "--chat-template", "--chat-template-file":
+			if found || value == "" {
+				start, end := sp[i].start, sp[i].end
+				if !eq && valueToken(i+1) {
+					end = sp[i+1].end
+					i++
+				}
+				for start > 0 && (raw[start-1] == ' ' || raw[start-1] == '\t') {
+					start--
+				}
+				edits = append(edits, edit{start: start, end: end})
+				continue
+			}
+			found = true
+			if eq {
+				edits = append(edits, edit{start: sp[i].start, end: sp[i].end, text: flagName + "=" + quoteLikeValue(value, oldValue)})
+				continue
+			}
+			if valueToken(i + 1) {
+				edits = append(edits, edit{start: sp[i].start, end: sp[i+1].end, text: flagName + " " + quoteLikeValue(value, raw[sp[i+1].start:sp[i+1].end])})
+				i++
+			} else {
+				edits = append(edits, edit{start: sp[i].end, end: sp[i].end, text: " " + quoteIfNeeded(value)})
+			}
+		}
+	}
+	if templateFile != "" && !jinja {
+		insert := sp[len(sp)-1].end
+		edits = append(edits, edit{start: insert, end: insert, text: " --jinja"})
+	}
+	if value != "" && !found {
+		insert := sp[len(sp)-1].end
+		edits = append(edits, edit{start: insert, end: insert, text: " " + flagName + " " + quoteIfNeeded(value)})
+	}
+	sort.SliceStable(edits, func(i, j int) bool { return edits[i].start > edits[j].start })
+	out := raw
+	for _, e := range edits {
+		out = out[:e.start] + e.text + out[e.end:]
+	}
+	return out, nil
+}
+
 // RewriteDevices changes only the explicit --device value. Unlike Retarget it
 // preserves split flags, because a reorder fix must not change placement size.
 func RewriteDevices(raw string, devices []string) (string, error) {
@@ -304,5 +376,5 @@ func Rewrite(raw string, s Tuning) (string, error) {
 	for _, e := range edits {
 		out = out[:e.start] + e.text + out[e.end:]
 	}
-	return out, nil
+	return RewriteChatTemplate(out, s.ChatTemplate, s.ChatTemplateFile)
 }

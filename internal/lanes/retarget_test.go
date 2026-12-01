@@ -119,3 +119,23 @@ func TestRewriteDevicesPreservesSplitFlags(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestRewriteChatTemplate(t *testing.T) {
+	raw := `llama-server --model m.gguf --chat-template chatml --jinja`
+	got, err := RewriteChatTemplate(raw, "qwen3", "")
+	if err != nil || got != `llama-server --model m.gguf --chat-template qwen3 --jinja` {
+		t.Fatalf("replace = %q (%v)", got, err)
+	}
+	got, err = RewriteChatTemplate(got, "", `C:\Models\Qwen3-Coder.jinja`)
+	if err != nil || got != `llama-server --model m.gguf --chat-template-file C:\Models\Qwen3-Coder.jinja --jinja` {
+		t.Fatalf("file = %q (%v)", got, err)
+	}
+	got, err = RewriteChatTemplate(got, "", "")
+	if err != nil || got != `llama-server --model m.gguf --jinja` {
+		t.Fatalf("remove = %q (%v)", got, err)
+	}
+	got, err = RewriteChatTemplate(`llama-server --model m.gguf`, "", `C:\Program Files\Qwen3-Coder.jinja`)
+	if err != nil || got != `llama-server --model m.gguf --chat-template-file "C:\Program Files\Qwen3-Coder.jinja" --jinja` {
+		t.Fatalf("spaces = %q (%v)", got, err)
+	}
+}

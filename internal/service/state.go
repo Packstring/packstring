@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -11,6 +12,37 @@ import (
 	"github.com/packstring/packstring/internal/adminapi"
 	"github.com/packstring/packstring/internal/supervisor"
 )
+
+type GamingState struct {
+	Enabled bool     `json:"enabled"`
+	Models  []string `json:"models,omitempty"`
+}
+
+func NormalizeGamingModels(ids []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func EncodeGamingState(state GamingState) ([]byte, error) {
+	state.Models = NormalizeGamingModels(state.Models)
+	return json.Marshal(state)
+}
+
+func DecodeGamingState(b []byte) (GamingState, error) {
+	var state GamingState
+	if err := json.Unmarshal(b, &state); err != nil {
+		return GamingState{}, err
+	}
+	state.Models = NormalizeGamingModels(state.Models)
+	return state, nil
+}
 
 // validateAdminListen also rejects port 0: a configured port must be fixed so
 // enrolled clients can find it again.

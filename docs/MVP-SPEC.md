@@ -238,6 +238,14 @@ placement:
 
 ### 6.5 Models list and logs (G5)
 
+### 6.6 Chat templates and Gaming mode
+
+- Each managed llama-server model may keep the model default chat template, pass a built-in name with `--chat-template`, or pass a selected `.jinja` file with `--chat-template-file`. A template file also emits `--jinja`; the preview notes explain this.
+- Template edits use the normal config preview and preserve quoted Windows paths, including paths with spaces.
+- **Test tool calling** loads the model when needed (after the same unload confirmation used by other measured actions), then sends one deterministic `/v1/chat/completions` request with `get_weather(city)`, `tool_choice: auto`, temperature `0`, and a short request timeout. It passes only for a matching `tool_calls` function and JSON arguments containing `city`; otherwise it shows a short reply and points to the template or `--jinja`.
+- **Gaming mode** remembers the currently running local models, gates Packstring's LAN inference routes with `503`, `Retry-After`, and "Packstring is in Gaming mode", unloads the models, and restores them when turned off. The state and model list survive an app or service restart. Direct clients that bypass Packstring and call llama-swap's loopback listener are not held; the UI says so.
+- The mode is available from the GPU lanes page and tray. An installed Windows service handles it through an additive named-pipe action; an older service disables the control with an update message.
+
 - **Model list:** shows each model's state (from `/running` and `/api/events`: stopped, starting, ready, stopping or failed), its GPUs, ttl, and Load and Unload buttons. Load sends a minimal request through `/upstream/{model}` (llama-swap has no explicit load endpoint).
 - **Logs:** a live stream from `/logs/stream` (proxy) and the per-model upstream logs, with filtering and a pause button.
 - **Failure card:** when a model goes to failed, show the last 50 lines of its log, with simple pattern matches for `out of memory`, `unknown argument`, `failed to load model` and `No such file`, each with a short suggested fix.

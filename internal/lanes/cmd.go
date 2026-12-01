@@ -15,49 +15,55 @@ import (
 // Cmd is what Packstring reads from a model's cmd. Only llama-server flags
 // are understood; for other servers just Binary and Args are set.
 type Cmd struct {
-	Binary         string   `json:"binary"`
-	Args           []string `json:"args"`
-	Model          string   `json:"model"`          // -m / --model
-	Devices        []string `json:"devices"`        // --device / -dev, comma-separated
-	SplitMode      string   `json:"splitMode"`      // -sm / --split-mode
-	TensorSplit    string   `json:"tensorSplit"`    // -ts / --tensor-split, as written
-	MainGPU        int      `json:"mainGPU"`        // -mg / --main-gpu; index into Devices
-	OverrideTensor []string `json:"overrideTensor"` // -ot / --override-tensor rules
-	Ctx            int      `json:"ctx"`            // -c / --ctx-size; 0 = llama.cpp's default
-	Batch          int      `json:"batch"`          // -b / --batch-size
-	UBatch         int      `json:"ubatch"`         // -ub / --ubatch-size
-	KV             string   `json:"kv"`             // -ctk / --cache-type-k
-	KVV            string   `json:"kvV"`            // -ctv / --cache-type-v
-	FlashAttn      string   `json:"flashAttn"`      // -fa / --flash-attn
-	GPULayers      int      `json:"gpuLayers"`      // -ngl / --n-gpu-layers
-	CPUMoE         int      `json:"cpuMoe"`         // -ncmoe / --n-cpu-moe
-	Threads        int      `json:"threads"`        // -t / --threads
-	Parallel       int      `json:"parallel"`       // -np / --parallel
-	Temp           float64  `json:"temp"`           // --temp / --temperature
-	TopP           float64  `json:"topP"`           // --top-p
-	RepeatPenalty  float64  `json:"repeatPenalty"`  // --repeat-penalty
-	MMProj         string   `json:"mmproj"`         // --mmproj / -mm
-	LlamaServer    bool     `json:"llamaServer"`    // binary looks like llama-server
-	present        map[string]bool
+	Binary           string   `json:"binary"`
+	Args             []string `json:"args"`
+	Model            string   `json:"model"`            // -m / --model
+	Devices          []string `json:"devices"`          // --device / -dev, comma-separated
+	SplitMode        string   `json:"splitMode"`        // -sm / --split-mode
+	TensorSplit      string   `json:"tensorSplit"`      // -ts / --tensor-split, as written
+	MainGPU          int      `json:"mainGPU"`          // -mg / --main-gpu; index into Devices
+	OverrideTensor   []string `json:"overrideTensor"`   // -ot / --override-tensor rules
+	Ctx              int      `json:"ctx"`              // -c / --ctx-size; 0 = llama.cpp's default
+	Batch            int      `json:"batch"`            // -b / --batch-size
+	UBatch           int      `json:"ubatch"`           // -ub / --ubatch-size
+	KV               string   `json:"kv"`               // -ctk / --cache-type-k
+	KVV              string   `json:"kvV"`              // -ctv / --cache-type-v
+	FlashAttn        string   `json:"flashAttn"`        // -fa / --flash-attn
+	GPULayers        int      `json:"gpuLayers"`        // -ngl / --n-gpu-layers
+	CPUMoE           int      `json:"cpuMoe"`           // -ncmoe / --n-cpu-moe
+	Threads          int      `json:"threads"`          // -t / --threads
+	Parallel         int      `json:"parallel"`         // -np / --parallel
+	Temp             float64  `json:"temp"`             // --temp / --temperature
+	TopP             float64  `json:"topP"`             // --top-p
+	RepeatPenalty    float64  `json:"repeatPenalty"`    // --repeat-penalty
+	MMProj           string   `json:"mmproj"`           // --mmproj / -mm
+	ChatTemplate     string   `json:"chatTemplate"`     // --chat-template
+	ChatTemplateFile string   `json:"chatTemplateFile"` // --chat-template-file
+	Jinja            bool     `json:"jinja"`            // --jinja
+	LlamaServer      bool     `json:"llamaServer"`      // binary looks like llama-server
+	present          map[string]bool
 }
 
 // Tuning is the subset of llama-server settings that can be changed from the
 // tune dialog. Strings preserve an omitted value, as well as values such as
 // -1 that llama.cpp uses for automatic defaults.
 type Tuning struct {
-	Ctx           string `json:"ctx"`
-	Batch         string `json:"batch"`
-	UBatch        string `json:"ubatch"`
-	KV            string `json:"kv"`
-	KVV           string `json:"kvV"`
-	FlashAttn     string `json:"flashAttn"`
-	GPULayers     string `json:"gpuLayers"`
-	CPUMoE        string `json:"cpuMoe"`
-	Threads       string `json:"threads"`
-	Parallel      string `json:"parallel"`
-	Temp          string `json:"temp"`
-	TopP          string `json:"topP"`
-	RepeatPenalty string `json:"repeatPenalty"`
+	Ctx              string `json:"ctx"`
+	Batch            string `json:"batch"`
+	UBatch           string `json:"ubatch"`
+	KV               string `json:"kv"`
+	KVV              string `json:"kvV"`
+	FlashAttn        string `json:"flashAttn"`
+	GPULayers        string `json:"gpuLayers"`
+	CPUMoE           string `json:"cpuMoe"`
+	Threads          string `json:"threads"`
+	Parallel         string `json:"parallel"`
+	Temp             string `json:"temp"`
+	TopP             string `json:"topP"`
+	RepeatPenalty    string `json:"repeatPenalty"`
+	ChatTemplate     string `json:"chatTemplate"`
+	ChatTemplateFile string `json:"chatTemplateFile"`
+	Jinja            bool   `json:"jinja"`
 }
 
 // TuningFromCmd turns only explicitly supplied flags into dialog values.
@@ -74,6 +80,7 @@ func TuningFromCmd(c Cmd) Tuning {
 		GPULayers: set("gpuLayers", c.GPULayers), CPUMoE: set("cpuMoe", c.CPUMoE),
 		Threads: set("threads", c.Threads), Parallel: set("parallel", c.Parallel),
 		Temp: set("temp", c.Temp), TopP: set("topP", c.TopP), RepeatPenalty: set("repeat", c.RepeatPenalty),
+		ChatTemplate: set("chatTemplate", c.ChatTemplate), ChatTemplateFile: set("chatTemplateFile", c.ChatTemplateFile), Jinja: c.present["jinja"],
 	}
 }
 
@@ -246,6 +253,15 @@ func Parse(cmd string) Cmd {
 			c.present["repeat"] = true
 		case "--mmproj", "-mm":
 			c.MMProj = next()
+		case "--chat-template":
+			c.ChatTemplate = next()
+			c.present["chatTemplate"] = true
+		case "--chat-template-file":
+			c.ChatTemplateFile = next()
+			c.present["chatTemplateFile"] = true
+		case "--jinja":
+			c.Jinja = true
+			c.present["jinja"] = true
 		}
 	}
 	return c

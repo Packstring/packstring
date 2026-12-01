@@ -84,6 +84,14 @@ func gatewayConfigPath() (string, error) {
 	return filepath.Join(dir, "lan-gateway.json"), nil
 }
 
+func gamingStatePath() (string, error) {
+	dir, err := dataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "gaming.json"), nil
+}
+
 // programDir is where install copies Packstring.exe for the SCM to start.
 func programDir() (string, error) {
 	dir := os.Getenv("ProgramFiles")

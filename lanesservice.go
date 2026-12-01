@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -804,6 +805,19 @@ func (s *LanesService) baseURL() (string, error) {
 // through /upstream/{model}/, which starts it (and whatever llama-swap
 // unloads to make room, per its groups/capacity rules).
 func (s *LanesService) Load(id string) error {
+	return s.load(id, false)
+}
+
+// loadForGamingRestore keeps the normal UI load gate in place while allowing
+// Gaming mode's own restore operation to bring its remembered models back.
+func (s *LanesService) loadForGamingRestore(id string) error {
+	return s.load(id, true)
+}
+
+func (s *LanesService) load(id string, bypassGaming bool) error {
+	if !bypassGaming && s.sup != nil && s.sup.gamingActive() {
+		return errors.New("Packstring is in Gaming mode")
+	}
 	if s.models != nil {
 		result, err := s.models.fitModel(id)
 		if err != nil {

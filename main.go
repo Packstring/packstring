@@ -111,6 +111,7 @@ func main() {
 	gpus := &GPUService{}
 	lanesSvc := NewLanesService(sup, gpus)
 	lanesSvc.settings = settings
+	gamingSvc := NewGamingService(settings, sup, lanesSvc, lanSvc)
 	perfSvc := NewPerfService(sup)
 	historySvc := NewHistoryService(settings, sup)
 	historySvc.keyLabel = lanSvc.keyLabelFor
@@ -150,6 +151,7 @@ func main() {
 			application.NewService(modelsSvc),
 			application.NewService(profilesSvc),
 			application.NewService(benchSvc),
+			application.NewService(gamingSvc),
 			application.NewService(presetsSvc),
 			application.NewService(NewExploreService(modelsSvc, settings)),
 			application.NewService(uiSvc),
@@ -209,6 +211,10 @@ func main() {
 	stop := menu.Add("Stop llama-swap").OnClick(func(*application.Context) { go sup.Stop() })
 	restart := menu.Add("Restart llama-swap").OnClick(func(*application.Context) { go sup.Restart() })
 	openUI := menu.Add("Open llama-swap UI").OnClick(func(*application.Context) { _ = sup.OpenLlamaSwapUI() })
+	menu.Add("Gaming mode on/off").OnClick(func(*application.Context) {
+		// Status may ask the service over the pipe; keep it off the menu thread.
+		go func() { _ = gamingSvc.Set(!gamingSvc.Status().Enabled) }()
+	})
 	menu.AddSeparator()
 	menu.Add("Quit").OnClick(func(*application.Context) {
 		setQuitReason("Quit in the tray menu")
