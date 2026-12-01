@@ -2,9 +2,7 @@
 
 Run a different model on each GPU, including mixed NVIDIA and AMD cards, from one Windows app on top of llama-swap.
 
-<!-- Screenshots are added after the UI polish; uncomment when docs/media/*.png exist.
 ![Two GPU lanes running different models](docs/media/lanes.png)
--->
 
 Packstring is for people running llama-swap or llama.cpp on a Windows PC with more than one GPU. It also helps when a few machines need one view of their models and inference endpoints. It manages GPU lanes, official llama.cpp builds, service mode, and a keyed LAN API without becoming the chat client.
 
@@ -29,22 +27,20 @@ Packstring does not replace llama-swap. It is not a chat app. Use a client such 
 - Pairs with Linux hosts running `packstring-agent`: see their GPUs and models, browse one model catalogue across hosts, and load, unload or swap models remotely.
 - Includes an Explore page for Hugging Face GGUF models, with fit estimates and the model-card licence when Hugging Face provides one.
 
-<!-- Screenshots section: uncomment when docs/media/*.png exist.
 ## Screenshots
 
 <table>
   <tr>
     <td><img src="docs/media/lanes.png" width="280" alt="GPU lanes"></td>
-    <td><img src="docs/media/performance.png" width="280" alt="Benchmark and tuning"></td>
+    <td><img src="docs/media/performance.png" width="280" alt="Live speed of each loaded model"></td>
     <td><img src="docs/media/catalog.png" width="280" alt="Model catalogue across hosts"></td>
   </tr>
   <tr>
     <td align="center">GPU lanes</td>
-    <td align="center">Benchmark and tuning</td>
+    <td align="center">Live model speed</td>
     <td align="center">Model catalogue across hosts</td>
   </tr>
 </table>
--->
 
 ## How it compares
 
