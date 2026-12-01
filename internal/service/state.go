@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -19,6 +20,23 @@ func validateAdminListen(address string) error {
 	}
 	if _, port, _ := net.SplitHostPort(address); port == "0" {
 		return errors.New("admin API listen port is invalid")
+	}
+	return nil
+}
+
+// validateLlamaSwapListen keeps the management API off the LAN. LAN sharing
+// has its own keyed gateway; the service must never turn the proxy itself into
+// that gateway through a pipe reload.
+func validateLlamaSwapListen(address string) error {
+	// Settings accepts "localhost" (see listenOrDefault), so the service must too.
+	if host, port, err := net.SplitHostPort(address); err == nil && strings.EqualFold(host, "localhost") {
+		address = net.JoinHostPort("127.0.0.1", port)
+	}
+	if err := adminapi.ValidateLoopbackAddress(address); err != nil {
+		return fmt.Errorf("llama-swap listen address must be loopback: %w", err)
+	}
+	if _, port, _ := net.SplitHostPort(address); port == "0" {
+		return errors.New("llama-swap listen port is invalid")
 	}
 	return nil
 }

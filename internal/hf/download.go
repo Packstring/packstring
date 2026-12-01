@@ -9,12 +9,18 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
 
 // ErrChecksum means a finished download didn't match Hugging Face's SHA-256.
 var ErrChecksum = errors.New("checksum mismatch")
+
+// MaxDownloadBytes bounds a single model file. The UI still requires an
+// explicit download, but a hostile repository must not turn a bad size field
+// into an accidental multi-terabyte write.
+const MaxDownloadBytes int64 = 512 << 30
 
 // Fetch downloads url to dest, resuming from dest+".part" if an earlier
 // attempt was interrupted, and verifies size and SHA-256 before renaming the
@@ -23,6 +29,9 @@ var ErrChecksum = errors.New("checksum mismatch")
 // only; use Client.AuthHeader so it goes nowhere but Hugging Face (Go drops
 // it when a redirect leads to another domain, e.g. the CDN).
 func Fetch(ctx context.Context, client *http.Client, rawURL, dest string, size int64, sha, auth string, onProgress func(int64)) error {
+	if size < 0 || size > MaxDownloadBytes {
+		return fmt.Errorf("%s has an invalid or excessive size", filepath.Base(dest))
+	}
 	if sha == "" {
 		return errors.New(filepath.Base(dest) + " has no published checksum; not downloading it")
 	}
@@ -143,7 +152,16 @@ func LocalPath(root, id string, f File) (string, error) {
 	if !idRE.MatchString(id) {
 		return "", fmt.Errorf("invalid Hugging Face model id: %q", id)
 	}
-	base := filepath.Base(filepath.FromSlash(f.Path))
+	repoPath := strings.ReplaceAll(f.Path, `\`, "/")
+	if repoPath == "" || strings.HasPrefix(repoPath, "/") || (len(repoPath) > 1 && repoPath[1] == ':') {
+		return "", fmt.Errorf("invalid Hugging Face file path: %q", f.Path)
+	}
+	for _, part := range strings.Split(repoPath, "/") {
+		if part == "" || part == "." || part == ".." {
+			return "", fmt.Errorf("invalid Hugging Face file path: %q", f.Path)
+		}
+	}
+	base := path.Base(repoPath)
 	if base == "" || base == "." || base == ".." {
 		return "", fmt.Errorf("invalid Hugging Face file path: %q", f.Path)
 	}

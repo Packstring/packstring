@@ -24,7 +24,12 @@ import (
 	"time"
 )
 
-const DefaultMaxBodyBytes int64 = 32 << 20
+const (
+	DefaultMaxBodyBytes int64 = 32 << 20
+	maxHeaderBytes            = 64 << 10
+	bodyReadTimeout           = 2 * time.Minute
+	idleTimeout               = 60 * time.Second
+)
 
 // KeyHash is the service-safe representation of one LAN key. It contains no
 // secret material: the salt and derived value are enough to verify a key.
@@ -194,7 +199,12 @@ func New(cfg Config) (*Gateway, error) {
 	if cfg.Scheduling != nil {
 		g.scheduler = NewScheduler(*cfg.Scheduling)
 	}
-	g.server = &http.Server{Handler: http.HandlerFunc(g.handler), ReadHeaderTimeout: 10 * time.Second}
+	g.server = &http.Server{
+		Handler:           http.HandlerFunc(g.handler),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+	}
 	// The limit is attached to each request by handler; retaining it here
 	// avoids putting it in a mutable handler closure.
 	g.maxBodyBytes = cfg.MaxBodyBytes
@@ -306,6 +316,10 @@ func (g *Gateway) handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(rec, r.Body, g.maxBodyBytes)
+	// Bound how long a client may take to send the body, then lift the
+	// deadline: a server-wide ReadTimeout would stay on the connection and
+	// cancel chat streams that run longer than it.
+	r.Body = withBodyDeadline(w, r.Body, bodyReadTimeout)
 	label = matched.Label
 	r.Header.Del("Authorization")
 	// Forward exactly the path that was checked: an escaped form such as
@@ -462,3 +476,32 @@ func (w *statusRecorder) Flush() {
 }
 
 func (w *statusRecorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// withBodyDeadline sets a read deadline for the request body and clears it
+// once the body ends or is closed, so it never limits the response stream.
+func withBodyDeadline(w http.ResponseWriter, body io.ReadCloser, d time.Duration) io.ReadCloser {
+	rc := http.NewResponseController(w)
+	if err := rc.SetReadDeadline(time.Now().Add(d)); err != nil {
+		return body // not a real connection (tests); nothing to bound
+	}
+	return &deadlineBody{ReadCloser: body, clear: func() { _ = rc.SetReadDeadline(time.Time{}) }}
+}
+
+type deadlineBody struct {
+	io.ReadCloser
+	clear func()
+	once  sync.Once
+}
+
+func (b *deadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.once.Do(b.clear)
+	}
+	return n, err
+}
+
+func (b *deadlineBody) Close() error {
+	b.once.Do(b.clear)
+	return b.ReadCloser.Close()
+}
