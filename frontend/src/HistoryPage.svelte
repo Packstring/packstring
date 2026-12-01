@@ -113,15 +113,15 @@
   }
 </script>
 
-<section class="panel history">
-  <div class="heading">
-    <div>
-      <h2>Request history</h2>
-      <p class="muted small">Completed requests kept by Packstring. Bodies are never stored here.</p>
-    </div>
-    <label class="check"><input type="checkbox" bind:checked={bodies} onchange={toggleBodies} /> Allow viewing captures</label>
+<header class="page-head">
+  <div>
+    <h1>History</h1>
+    <p>Completed requests kept by Packstring for 30 days. Request and reply bodies are never stored here.</p>
   </div>
+  <label class="check" title="Lets you open a request's captured body, fetched live from llama-swap"><input type="checkbox" bind:checked={bodies} onchange={toggleBodies} /> Allow viewing captures</label>
+</header>
 
+<section class="card history">
   <div class="filters">
     <select bind:value={model} aria-label="Filter by model">
       <option value="">All models</option>
@@ -151,7 +151,7 @@
     <p class="muted empty">Nothing matches these filters.</p>
   {:else}
     <div class="table-wrap">
-      <table>
+      <table class="table">
         <thead><tr><th>Time</th><th>Model</th><th>Client</th><th>Status</th><th>Duration</th><th>Tokens</th><th>Prompt</th><th>Generation</th><th>Load</th><th></th></tr></thead>
         <tbody>
           {#each view?.records ?? [] as record (record.key)}
@@ -159,7 +159,7 @@
               <td class="time">{when(record.timestamp)}</td>
               <td class="model" title={record.model}>{record.model || '–'}</td>
               <td title={record.src}>{record.client || record.src || '–'}</td>
-              <td class:bad={record.status >= 400} class:good={record.status >= 200 && record.status < 400}>{record.status || '–'}</td>
+              <td>{#if record.status}<span class="badge" class:ok={record.status >= 200 && record.status < 400} class:err={record.status >= 400}>{record.status}</span>{:else}–{/if}</td>
               <td class="num">{duration(record.durationMs)}</td>
               <td class="num">{record.tokens.inputTokens} in · {record.tokens.outputTokens} out</td>
               <td class="num">{number(record.tokens.promptTokensPerSecond)} tok/s</td>
@@ -182,7 +182,7 @@
 {#if capture}
   <div class="backdrop" role="presentation" onclick={(event) => event.target === event.currentTarget && (capture = null)}>
     <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="capture-title">
-      <div class="row between"><h2 id="capture-title">Capture</h2><span class="row"><button onclick={saveCapture}>Save a copy</button><button onclick={() => (capture = null)}>Close</button></span></div>
+      <div class="row between"><h2 id="capture-title">Capture</h2><span class="row"><button class="sm" onclick={saveCapture}>Save a copy</button><button class="sm" onclick={() => (capture = null)}>Close</button></span></div>
       <p class="muted small">{capture.title}. This was fetched from llama-swap and is not stored by Packstring.</p>
       {#if saved}<p class="muted small">{saved}</p>{/if}
       <pre>{capture.body}</pre>
@@ -191,33 +191,25 @@
 {/if}
 
 <style>
-  .history { display: grid; gap: 12px; }
-  .heading, .filters, .row, .foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .heading { justify-content: space-between; }
-  h2 { font-size: 16px; }
+  .history { display: grid; gap: var(--sp-3); }
+  .filters, .row, .foot { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
   p { margin: 2px 0 0; }
   .filters select { min-width: 130px; }
-  select, button { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
-  .check { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 12px; }
-  .table-wrap { overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
-  table { width: 100%; border-collapse: collapse; min-width: 1050px; font-size: 12px; }
-  th, td { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
-  th { color: var(--muted); font-weight: 500; background: var(--code-bg); position: sticky; top: 0; }
+  .check { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: var(--fs-sm); white-space: nowrap; }
+  .table-wrap { overflow: auto; border: 1px solid var(--border); border-radius: var(--r-md); }
+  table { min-width: 900px; }
+  th, td { padding: 7px var(--sp-2); }
+  th, td { white-space: nowrap; }
+  th { background: var(--surface-2); position: sticky; top: 0; }
   tbody tr:last-child td { border-bottom: 0; }
   .time, .num { font-variant-numeric: tabular-nums; }
   .time { color: var(--muted); }
   .model { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
-  .good { color: var(--ok); }
-  .bad { color: var(--err); }
   .load { color: var(--warn); }
-  .link { border: 0; background: none; color: var(--accent); cursor: pointer; }
   .foot { justify-content: flex-end; }
   .empty { padding: 10px 0; }
-  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / .35); display: grid; place-items: center; z-index: 70; padding: 16px; }
-  .dialog { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; max-width: min(900px, 100%); width: 100%; display: grid; gap: 10px; }
+  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / .35); display: grid; place-items: center; z-index: 70; padding: var(--sp-4); }
+  .dialog { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-4); max-width: min(900px, 100%); width: 100%; display: grid; gap: 10px; box-shadow: var(--shadow-lg); }
   .dialog h2 { margin: 0; }
-  pre { max-height: 65vh; overflow: auto; padding: 10px; margin: 0; background: var(--code-bg); border-radius: 6px; white-space: pre-wrap; word-break: break-word; font: 12px/1.4 ui-monospace, Consolas, monospace; }
-  .muted { color: var(--muted); }
-  .small { font-size: 12px; }
-  .err { color: var(--err); }
+  pre { max-height: 65vh; overflow: auto; padding: 10px; margin: 0; background: var(--code-bg); border-radius: var(--r-md); white-space: pre-wrap; word-break: break-word; font: var(--fs-sm)/1.4 var(--mono); }
 </style>
