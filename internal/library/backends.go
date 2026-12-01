@@ -260,16 +260,25 @@ func OneAPIBins() []string {
 		for _, dir := range []string{root, filepath.Join(root, "bin"), filepath.Join(root, "bin", "intel64")} {
 			add(dir)
 		}
+		// ReadDir, not Glob: a user-set ONEAPI_ROOT may contain [ or ], which
+		// Glob would treat as a pattern.
 		for _, component := range []string{"compiler", "mkl", "tbb", "umf"} {
-			for _, pattern := range []string{
-				filepath.Join(root, component, "*", "bin"),
-				filepath.Join(root, component, "*", "bin", "intel64"),
-				filepath.Join(root, component, "*", "redist", "intel64"),
-				filepath.Join(root, component, "*", "redist", "intel64", "vc_mt"),
-			} {
-				dirs, _ := filepath.Glob(pattern)
-				for _, dir := range dirs {
-					add(dir)
+			versions, err := os.ReadDir(filepath.Join(root, component))
+			if err != nil {
+				continue
+			}
+			for _, v := range versions {
+				if !v.IsDir() {
+					continue
+				}
+				dir := filepath.Join(root, component, v.Name())
+				for _, sub := range []string{
+					"bin",
+					filepath.Join("bin", "intel64"),
+					filepath.Join("redist", "intel64"),
+					filepath.Join("redist", "intel64", "vc_mt"),
+				} {
+					add(filepath.Join(dir, sub))
 				}
 			}
 		}
