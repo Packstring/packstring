@@ -15,7 +15,8 @@ norms as upstream, so moving between the two repos feels the same.
    labelled `wontfix` — not because they're bad ideas, but to keep the project
    maintainable.
 5. **Sign off your commits** (Developer Certificate of Origin):
-   `git commit -s`. We do not use a CLA.
+   `git commit -s`. We do not use a CLA. Contributions are accepted under the
+   project licence, Apache-2.0 (see `LICENSE`).
 
 ## Dev setup
 
