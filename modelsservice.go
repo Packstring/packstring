@@ -28,6 +28,7 @@ import (
 	"github.com/packstring/packstring/internal/library"
 	"github.com/packstring/packstring/internal/logstore"
 	"github.com/packstring/packstring/internal/placement"
+	"github.com/packstring/packstring/internal/tune"
 )
 
 // headroomMiB is kept free on every GPU when sizing its capacity pool, for
@@ -68,6 +69,9 @@ type ModelsService struct {
 	latest         *builds.Release
 	latestAt       time.Time
 	downloads      map[string]*Download
+	tuneMu         sync.Mutex
+	tuneRun        *quickTuneRun
+	tuneHistory    *tune.History
 }
 
 type infoEntry struct {

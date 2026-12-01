@@ -20,18 +20,19 @@ import (
 
 // GPU is a static description of one device.
 type GPU struct {
-	Index      int    `json:"index"`
-	Name       string `json:"name"`
-	Vendor     string `json:"vendor"` // nvidia | amd | intel | other
-	VendorID   uint32 `json:"vendorId,omitempty"`
-	DeviceID   uint32 `json:"deviceId,omitempty"`
-	LUID       string `json:"luid"`                // Windows adapter LUID; joins DXGI and perf counters
-	UUID       string `json:"uuid"`                // vendor UUID when available
-	PCI        string `json:"pci"`                 // PCI bus identity when a provider can supply it
-	PCIBus     int    `json:"pciBus"`              // PCI bus number when a vendor API reports it
-	TotalMiB   int    `json:"totalMiB"`            // dedicated VRAM
-	SharedMiB  int    `json:"sharedMiB,omitempty"` // shared system-memory budget, when known
-	Integrated bool   `json:"integrated"`          // iGPU: excluded from placement by default
+	Index         int    `json:"index"`
+	Name          string `json:"name"`
+	Vendor        string `json:"vendor"` // nvidia | amd | intel | other
+	VendorID      uint32 `json:"vendorId,omitempty"`
+	DeviceID      uint32 `json:"deviceId,omitempty"`
+	LUID          string `json:"luid"`   // Windows adapter LUID; joins DXGI and perf counters
+	UUID          string `json:"uuid"`   // vendor UUID when available
+	PCI           string `json:"pci"`    // PCI bus identity when a provider can supply it
+	PCIBus        int    `json:"pciBus"` // PCI bus number when a vendor API reports it
+	DriverVersion string `json:"driverVersion,omitempty"`
+	TotalMiB      int    `json:"totalMiB"`            // dedicated VRAM
+	SharedMiB     int    `json:"sharedMiB,omitempty"` // shared system-memory budget, when known
+	Integrated    bool   `json:"integrated"`          // iGPU: excluded from placement by default
 }
 
 // Identity is the part of an adapter description that survives device-order

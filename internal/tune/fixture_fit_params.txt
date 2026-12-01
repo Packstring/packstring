@@ -1,0 +1,2 @@
+# Guess fixture: llama-fit-params output is not yet a stable llama.cpp API.
+recommended llama-server flags: -ts 60,40 -mg 0 -ot blk\.0\.ffn_.*=CUDA0;blk\.1\.ffn_.*=Vulkan0
