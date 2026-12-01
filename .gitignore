@@ -30,3 +30,6 @@ Thumbs.db
 .task/
 .wails/
 *.syso
+
+# UI screenshots from scripts/ui-screenshots.ps1
+ui-screenshots/

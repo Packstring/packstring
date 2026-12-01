@@ -4,35 +4,97 @@
   font-weight: 500;
 }
 
+/* ---- Design tokens ---------------------------------------------------------
+   One set for the whole app; docs/design/ui.md explains how to use them.
+   Colours follow the Packstring icon (blue body, gold string). Pages should
+   use these names, not raw values, so light and dark stay in step. */
 :root {
-  --bg: #f6f7f9;
-  --panel: #ffffff;
-  --text: #16181d;
-  --muted: #5d6470;
-  --border: #dde1e7;
+  /* Surfaces, from back to front */
+  --bg: #f4f6f8;
+  --surface: #ffffff;
+  --surface-2: #f1f4f8;      /* hover rows, insets, secondary buttons */
+  --sidebar: #eceff4;
+  /* Text */
+  --text: #111827;
+  --muted: #5b6472;
+  --subtle: #8a93a1;
+  /* Lines */
+  --border: #e0e4ea;
+  --border-strong: #c9d0da;
+  /* Brand and status */
   --accent: #2f6fde;
-  --ok: #1f9d55;
-  --warn: #c98a04;
-  --err: #d23f3f;
+  --accent-hover: #285fc2;
+  --accent-soft: #e7effc;
+  --on-accent: #ffffff;
+  --brand-string: #e3a72f;
+  --ok: #1a8f4c;
+  --ok-soft: #e3f5ea;
+  --warn: #b37a00;
+  --warn-soft: #fbf1d9;
+  --err: #cf3b3b;
+  --err-soft: #fbe6e6;
   --amd: #d8432f;
   --nvidia: #5f9e1a;
   --intel: #1f7ad1;
   --code-bg: #eef1f5;
+  --focus: 0 0 0 2px var(--surface), 0 0 0 4px color-mix(in srgb, var(--accent) 55%, transparent);
+  --shadow-sm: 0 1px 2px rgb(16 24 40 / 0.05);
+  --shadow-lg: 0 12px 32px rgb(16 24 40 / 0.18);
+
+  /* Spacing: a 4px scale */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+
+  /* Type: compact scale */
+  --fs-xs: 11px;   /* badges, table headers, captions */
+  --fs-sm: 12px;   /* secondary text, help */
+  --fs-md: 13px;   /* body, buttons, inputs */
+  --fs-lg: 15px;   /* card titles */
+  --fs-xl: 18px;   /* page titles */
+  --font: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+
+  /* Radius */
+  --r-sm: 4px;     /* badges inside tables, small chips */
+  --r-md: 6px;     /* buttons, inputs, inner boxes */
+  --r-lg: 10px;    /* cards, dialogs */
+  --r-pill: 999px;
+
+  /* Older names, kept so every page keeps working while it moves over. */
+  --panel: var(--surface);
+
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #101116;
-    --panel: #181a21;
-    --text: #e7e9ee;
+    --bg: #0f1115;
+    --surface: #171a21;
+    --surface-2: #1e222b;
+    --sidebar: #13161c;
+    --text: #e6e8ee;
     --muted: #9aa1ad;
-    --border: #2a2e38;
+    --subtle: #6d7482;
+    --border: #2a2f3a;
+    --border-strong: #3a4150;
     --accent: #5b93f5;
+    --accent-hover: #75a5f7;
+    --accent-soft: #1c2a44;
+    --on-accent: #0b1220;
+    --brand-string: #f0be55;
     --ok: #3ccf7e;
+    --ok-soft: #133022;
     --warn: #f0b429;
+    --warn-soft: #362a0e;
     --err: #f06b6b;
+    --err-soft: #3a1a1c;
     --code-bg: #0c0d11;
+    --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.3);
+    --shadow-lg: 0 12px 32px rgb(0 0 0 / 0.5);
     color-scheme: dark;
   }
 }
@@ -43,9 +105,92 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 500 14px/1.45 'Inter', system-ui, sans-serif;
+  font: 500 var(--fs-md)/1.45 var(--font);
+  -webkit-font-smoothing: antialiased;
 }
 
-h1, h2, h3 { margin: 0; font-weight: 600; }
-code, pre { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; }
-input, select, button { font: inherit; color: inherit; }
+h1, h2, h3, h4 { margin: 0; font-weight: 600; line-height: 1.25; }
+h1 { font-size: var(--fs-xl); }
+h2 { font-size: var(--fs-lg); }
+h3 { font-size: var(--fs-md); }
+h4 { font-size: var(--fs-sm); }
+code, pre, kbd { font-family: var(--mono); }
+input, select, button, textarea { font: inherit; color: inherit; }
+a { color: var(--accent); }
+
+/* ---- Shared components ------------------------------------------------------
+   Wrapped in :where() so they add no specificity: a page's own scoped styles
+   still win, and each page drops its local copies as it moves to these. */
+
+:where(button) {
+  padding: 5px var(--sp-3);
+  border: 1px solid var(--border-strong); border-radius: var(--r-md);
+  background: var(--surface); color: var(--text);
+  font-size: var(--fs-md); cursor: pointer;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s;
+}
+:where(button:hover:not(:disabled)) { background: var(--surface-2); }
+:where(button:disabled) { opacity: 0.45; cursor: default; }
+:where(button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible) { outline: none; box-shadow: var(--focus); }
+:where(button.primary) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+:where(button.primary:hover:not(:disabled)) { background: var(--accent-hover); border-color: var(--accent-hover); }
+:where(button.danger) { color: var(--err); }
+:where(button.danger:hover:not(:disabled)) { background: var(--err-soft); border-color: var(--err); }
+:where(button.ghost) { border-color: transparent; background: transparent; color: var(--muted); }
+:where(button.ghost:hover:not(:disabled)) { background: var(--surface-2); color: var(--text); }
+:where(button.link) { padding: 0; border: none; background: none; color: var(--accent); }
+:where(button.link:hover:not(:disabled)) { background: none; text-decoration: underline; }
+:where(button.sm) { padding: 2px var(--sp-2); font-size: var(--fs-sm); }
+
+:where(input:not([type='checkbox'], [type='radio'], [type='range']), select, textarea) {
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--border-strong); border-radius: var(--r-md);
+  background: var(--surface); color: var(--text); font-size: var(--fs-md);
+}
+:where(input::placeholder, textarea::placeholder) { color: var(--subtle); }
+:where(input[type='checkbox'], input[type='radio']) { accent-color: var(--accent); }
+
+/* Card: the one container style. .panel is the older name for the same thing. */
+:where(.card, .panel) {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg);
+  padding: var(--sp-4); box-shadow: var(--shadow-sm);
+}
+:where(.card-head) { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); margin-bottom: var(--sp-3); }
+:where(.card-head p) { margin: 2px 0 0; color: var(--muted); font-size: var(--fs-sm); }
+
+/* Page header: title, one line of help, actions on the right. */
+:where(.page-head) { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-4); flex-wrap: wrap; }
+:where(.page-head p) { margin: var(--sp-1) 0 0; color: var(--muted); font-size: var(--fs-sm); max-width: 75ch; }
+:where(.page-head .actions) { display: flex; gap: var(--sp-2); flex-wrap: wrap; align-items: center; }
+
+/* Badge: a small rounded status label. */
+:where(.badge) {
+  display: inline-flex; align-items: center; gap: var(--sp-1); padding: 1px var(--sp-2);
+  border-radius: var(--r-pill); font-size: var(--fs-xs); line-height: 16px; white-space: nowrap;
+  background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
+}
+:where(.badge.ok) { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+:where(.badge.warn) { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+:where(.badge.err) { background: var(--err-soft); color: var(--err); border-color: transparent; }
+:where(.badge.accent) { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+
+/* Table: header row, hairline rows, hover. */
+:where(table.table) { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
+:where(table.table th) { text-align: left; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; padding: var(--sp-2); border-bottom: 1px solid var(--border); }
+:where(table.table td) { padding: var(--sp-2); border-bottom: 1px solid var(--border); vertical-align: middle; }
+:where(table.table tbody tr:hover) { background: var(--surface-2); }
+
+/* Small helpers used everywhere. */
+:where(.muted) { color: var(--muted); }
+:where(.subtle) { color: var(--subtle); }
+:where(.small) { font-size: var(--fs-sm); }
+:where(.err) { color: var(--err); }
+:where(.warn) { color: var(--warn); }
+:where(.ok) { color: var(--ok); }
+:where(.row) { display: flex; align-items: center; gap: var(--sp-2); }
+:where(.between) { justify-content: space-between; }
+:where(.stack) { display: grid; gap: var(--sp-3); }
+:where(.sr-only) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Quieter scrollbars that follow the theme. */
+* { scrollbar-color: var(--border-strong) transparent; }
