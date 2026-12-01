@@ -39,7 +39,11 @@
   let hostID = $state(hashTab.startsWith('host:') ? hashTab.slice(5) : '');
   const remoteHost = $derived(hosts.find((h) => h.id === hostID) ?? null);
   const remote = $derived(remoteHost !== null);
+  // One refresh at a time: a slow List() must not overlap the next tick.
+  let refreshingHosts = false;
   async function refreshHosts() {
+    if (refreshingHosts) return;
+    refreshingHosts = true;
     try {
       const next = (await RemoteHostsService.List()) ?? [];
       // Replace the list only when it changed, so the sidebar doesn't redraw.
@@ -47,6 +51,8 @@
       if (!same) hosts = next;
     } catch {
       /* keep the last list */
+    } finally {
+      refreshingHosts = false;
     }
   }
   // "+ Add model" on a lane opens Library (the Models page) with that GPU chosen.
