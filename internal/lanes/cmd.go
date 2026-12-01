@@ -15,28 +15,30 @@ import (
 // Cmd is what Packstring reads from a model's cmd. Only llama-server flags
 // are understood; for other servers just Binary and Args are set.
 type Cmd struct {
-	Binary        string   `json:"binary"`
-	Args          []string `json:"args"`
-	Model         string   `json:"model"`         // -m / --model
-	Devices       []string `json:"devices"`       // --device / -dev, comma-separated
-	SplitMode     string   `json:"splitMode"`     // -sm / --split-mode
-	TensorSplit   string   `json:"tensorSplit"`   // -ts / --tensor-split, as written
-	Ctx           int      `json:"ctx"`           // -c / --ctx-size; 0 = llama.cpp's default
-	Batch         int      `json:"batch"`         // -b / --batch-size
-	UBatch        int      `json:"ubatch"`        // -ub / --ubatch-size
-	KV            string   `json:"kv"`            // -ctk / --cache-type-k
-	KVV           string   `json:"kvV"`           // -ctv / --cache-type-v
-	FlashAttn     string   `json:"flashAttn"`     // -fa / --flash-attn
-	GPULayers     int      `json:"gpuLayers"`     // -ngl / --n-gpu-layers
-	CPUMoE        int      `json:"cpuMoe"`        // -ncmoe / --n-cpu-moe
-	Threads       int      `json:"threads"`       // -t / --threads
-	Parallel      int      `json:"parallel"`      // -np / --parallel
-	Temp          float64  `json:"temp"`          // --temp / --temperature
-	TopP          float64  `json:"topP"`          // --top-p
-	RepeatPenalty float64  `json:"repeatPenalty"` // --repeat-penalty
-	MMProj        string   `json:"mmproj"`        // --mmproj / -mm
-	LlamaServer   bool     `json:"llamaServer"`   // binary looks like llama-server
-	present       map[string]bool
+	Binary         string   `json:"binary"`
+	Args           []string `json:"args"`
+	Model          string   `json:"model"`          // -m / --model
+	Devices        []string `json:"devices"`        // --device / -dev, comma-separated
+	SplitMode      string   `json:"splitMode"`      // -sm / --split-mode
+	TensorSplit    string   `json:"tensorSplit"`    // -ts / --tensor-split, as written
+	MainGPU        int      `json:"mainGPU"`        // -mg / --main-gpu; index into Devices
+	OverrideTensor []string `json:"overrideTensor"` // -ot / --override-tensor rules
+	Ctx            int      `json:"ctx"`            // -c / --ctx-size; 0 = llama.cpp's default
+	Batch          int      `json:"batch"`          // -b / --batch-size
+	UBatch         int      `json:"ubatch"`         // -ub / --ubatch-size
+	KV             string   `json:"kv"`             // -ctk / --cache-type-k
+	KVV            string   `json:"kvV"`            // -ctv / --cache-type-v
+	FlashAttn      string   `json:"flashAttn"`      // -fa / --flash-attn
+	GPULayers      int      `json:"gpuLayers"`      // -ngl / --n-gpu-layers
+	CPUMoE         int      `json:"cpuMoe"`         // -ncmoe / --n-cpu-moe
+	Threads        int      `json:"threads"`        // -t / --threads
+	Parallel       int      `json:"parallel"`       // -np / --parallel
+	Temp           float64  `json:"temp"`           // --temp / --temperature
+	TopP           float64  `json:"topP"`           // --top-p
+	RepeatPenalty  float64  `json:"repeatPenalty"`  // --repeat-penalty
+	MMProj         string   `json:"mmproj"`         // --mmproj / -mm
+	LlamaServer    bool     `json:"llamaServer"`    // binary looks like llama-server
+	present        map[string]bool
 }
 
 // Tuning is the subset of llama-server settings that can be changed from the
@@ -188,6 +190,11 @@ func Parse(cmd string) Cmd {
 			c.SplitMode = next()
 		case "-ts", "--tensor-split":
 			c.TensorSplit = next()
+		case "-mg", "--main-gpu":
+			c.MainGPU, _ = strconv.Atoi(next())
+			c.present["mainGPU"] = true
+		case "-ot", "--override-tensor":
+			c.OverrideTensor = strings.Split(next(), ";")
 		case "-c", "--ctx-size":
 			c.Ctx, _ = strconv.Atoi(next())
 			c.present["ctx"] = true

@@ -136,6 +136,7 @@ func (m *ModelsService) CancelBuildDownload(flavorID string) {
 
 // ServiceShutdown cancels build downloads when the app quits.
 func (m *ModelsService) ServiceShutdown() error {
+	m.CancelQuickTune()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, d := range m.downloads {

@@ -4,7 +4,8 @@
   import { ModelsService, PresetsService } from '../bindings/github.com/packstring/packstring';
   import ConfigDiff from './ConfigDiff.svelte';
   import { guardSave } from './saveGuardState.svelte';
-  import type { ConfigPreview, TuneView } from '../bindings/github.com/packstring/packstring/models';
+  import type { ConfigPreview, QuickTuneStatus, TuneView } from '../bindings/github.com/packstring/packstring/models';
+  import type { Version } from '../bindings/github.com/packstring/packstring/internal/tune/models';
   import type { Tuning } from '../bindings/github.com/packstring/packstring/internal/lanes/models';
   import type { Preset, Option } from '../bindings/github.com/packstring/packstring/internal/presets/models';
 
@@ -19,9 +20,18 @@
   let showSave = $state(false);
   let saveName = $state('');
   let saveDescription = $state('');
+  let quick = $state<QuickTuneStatus>({ state: 'idle', error: '', progress: { modelID: '', state: 'idle', config: 0, configs: 0, run: 0, repeats: 3, message: '', error: '' } });
+  let quickBusy = $state(false);
+  let quickError = $state('');
+  let quickPreview = $state<ConfigPreview | null>(null);
+  let quickRollback = $state(false);
+  let quickHistory = $state<Version[]>([]);
+  let quickTimer: ReturnType<typeof setInterval> | undefined;
 
   onMount(() => {
     load();
+    loadQuickHistory();
+    return () => { if (quickTimer) clearInterval(quickTimer); };
   });
 
   async function load() {
@@ -36,6 +46,63 @@
     } finally {
       loading = false;
     }
+  }
+
+  async function loadQuickHistory() {
+    try { quickHistory = (await ModelsService.QuickTuneHistory(modelID)) ?? []; } catch { quickHistory = []; }
+  }
+
+  async function pollQuick() {
+    try {
+      quick = await ModelsService.QuickTuneStatus();
+      if (quick.state !== 'running' && quickTimer) { clearInterval(quickTimer); quickTimer = undefined; }
+      if (quick.state === 'finished' && quick.result) await loadQuickHistory();
+    } catch (e) { quickError = errText(e); }
+  }
+
+  async function startQuickTune() {
+    quickBusy = true; quickError = '';
+    try {
+      try {
+        await ModelsService.StartQuickTune(modelID, false);
+      } catch (e) {
+        const message = errText(e);
+        if (!message.toLowerCase().includes('confirm unloading') || !window.confirm(`${message}\n\nUnload those models and continue?`)) throw e;
+        await ModelsService.StartQuickTune(modelID, true);
+      }
+      await pollQuick();
+      if (quickTimer) clearInterval(quickTimer);
+      quickTimer = setInterval(pollQuick, 1000);
+    } catch (e) { quickError = errText(e); }
+    finally { quickBusy = false; }
+  }
+
+  async function cancelQuickTune() { await ModelsService.CancelQuickTune(); await pollQuick(); }
+
+  async function previewQuickTune() {
+    quickBusy = true; quickError = '';
+    try { quickRollback = false; quickPreview = await ModelsService.QuickTunePreview(modelID); }
+    catch (e) { quickError = errText(e); }
+    finally { quickBusy = false; }
+  }
+
+  async function previewRollback(index: number) {
+    quickBusy = true; quickError = '';
+    try { quickRollback = true; quickPreview = await ModelsService.QuickTuneRollbackPreview(modelID, index); }
+    catch (e) { quickError = errText(e); }
+    finally { quickBusy = false; }
+  }
+
+  async function saveQuickPreview() {
+    const p = quickPreview; if (!p) return;
+    if (!(await guardSave(quickRollback ? 'Roll back the Quick tune' : `Apply Quick tune to ${view?.name || modelID}`))) return;
+    quickBusy = true; quickError = '';
+    try {
+      const r = quickRollback ? await ModelsService.SaveTune(modelID, p) : await ModelsService.SaveQuickTune(modelID, p);
+      if (!r.tuned) { quickError = r.error || 'The config was not saved.'; return; }
+      quickPreview = null; quickRollback = false; await loadQuickHistory(); onSaved?.();
+    } catch (e) { quickError = errText(e); }
+    finally { quickBusy = false; }
   }
 
   function setSetting(key: keyof Tuning, value: string) {
@@ -156,6 +223,32 @@
         </label>
         <button onclick={() => { showSave = !showSave; saveName = `${view?.name || view?.id} settings`; saveDescription = ''; }}>Save current as preset…</button>
       </div>
+      <section class="quick-box">
+        <div class="row between wrap">
+          <div><h3>Quick tune</h3><p class="muted small">A short measured sweep for this model and its current GPU placement.</p></div>
+          <div class="row">
+            {#if quick.state === 'running'}<button class="danger" disabled={quickBusy} onclick={cancelQuickTune}>Cancel</button>{:else}<button class="primary" disabled={quickBusy} onclick={startQuickTune}>Run Quick tune</button>{/if}
+          </div>
+        </div>
+        {#if quick.state === 'running'}
+          <p class="muted small">{quick.progress.message || 'Measuring…'} · config {quick.progress.config || 1} of {quick.progress.configs || '?'} · run {quick.progress.run || 1} of {quick.progress.repeats || 3}</p>
+        {:else if quick.state === 'failed'}<p class="err small">{quick.error || 'Quick tune failed.'}</p>
+        {:else if quick.state === 'cancelled'}<p class="muted small">Quick tune cancelled.</p>{/if}
+        {#if quick.result && quick.result.modelID === modelID}
+          <div class="quick-result">
+            <div><strong>{quick.result.improved ? 'Improvement found' : 'No improvement found'}</strong> <span class="chip">{quick.result.regime}</span></div>
+            <p class="small">Generation {quick.result.best.generationTokS.toFixed(1)} tok/s vs {quick.result.default.generationTokS.toFixed(1)} default · noise {quick.result.best.generationNoise.toFixed(1)} / {quick.result.default.generationNoise.toFixed(1)}</p>
+            <p class="small">Prompt {quick.result.best.promptTokS.toFixed(1)} tok/s · quality: {quick.result.quality} · {quick.result.reason}</p>
+            {#if quick.result.headroom?.length}<p class="muted small">{quick.result.headroom.map((g) => `${g.name}: ${Math.max(0, g.marginMiB)} MiB headroom left`).join(' · ')}</p>{/if}
+            {#if quick.result.warnings?.length}<p class="warn small">{quick.result.warnings.join(' ')}</p>{/if}
+            {#if quick.result.improved}<button disabled={quickBusy} onclick={previewQuickTune}>Review and apply flags</button>{/if}
+          </div>
+        {/if}
+        {#if quickHistory.length}
+          <div class="quick-history"><span class="lbl">Applied versions</span>{#each quickHistory.slice().reverse() as version, i}<button class="link small" disabled={quickBusy} onclick={() => previewRollback(quickHistory.length - 1 - i)}>Roll back {new Date(version.appliedAt).toLocaleString()} · {version.score.generationTokS.toFixed(1)} tok/s</button>{/each}</div>
+        {/if}
+        {#if quickError}<p class="err small">{quickError}</p>{/if}
+      </section>
       {#if showSave}
         <div class="save-box">
           <label class="field"><span class="lbl">Name</span><input bind:value={saveName} /></label>
@@ -190,6 +283,9 @@
 {#if preview}
   <ConfigDiff original={preview.current} modified={preview.text} title="Review tuned model" notes={preview.notes ?? []} warnings={preview.warnings ?? []} busy={busy} onDecision={(save) => (save ? saveTune() : (preview = null))} />
 {/if}
+{#if quickPreview}
+  <ConfigDiff original={quickPreview.current} modified={quickPreview.text} title={quickRollback ? 'Review Quick tune rollback' : 'Review Quick tune'} notes={quickPreview.notes ?? []} warnings={quickPreview.warnings ?? []} busy={quickBusy} onDecision={(save) => (save ? saveQuickPreview() : (quickPreview = null))} />
+{/if}
 
 <style>
   .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 55; padding: var(--sp-4); }
@@ -205,4 +301,9 @@
   @media (max-width: 650px) { .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 430px) { .settings-grid { grid-template-columns: 1fr; } }
   .buttons { display: flex; justify-content: flex-end; gap: var(--sp-2); flex-wrap: wrap; }
+  .quick-box { border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px; display: grid; gap: var(--sp-2); background: var(--surface-2); }
+  .quick-box h3 { margin: 0; font-size: var(--fs-md, 14px); }
+  .quick-result { display: grid; gap: var(--sp-1); background: var(--surface); border-radius: var(--r-md); padding: 9px; }
+  .chip { border: 1px solid var(--border); border-radius: 999px; padding: 2px 6px; color: var(--muted); font-size: var(--fs-xs); }
+  .quick-history { display: grid; gap: 3px; }
 </style>
