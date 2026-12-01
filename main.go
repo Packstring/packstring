@@ -122,6 +122,7 @@ func main() {
 	cfgSvc.lanes = lanesSvc
 	presetsSvc := NewPresetsService(settings)
 	modelsSvc := NewModelsService(settings, sup, cfgSvc, lanesSvc, presetsSvc)
+	lanesSvc.models = modelsSvc
 	profilesSvc := NewProfilesService(settings, sup, lanesSvc, modelsSvc)
 	benchSvc := NewBenchService(modelsSvc, lanesSvc)
 	logSvc.settings = settings
