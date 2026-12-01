@@ -127,9 +127,13 @@ func archiveName(name string) string {
 }
 
 var windowsSlash = regexp.MustCompile(`[\\/]`)
+var sensitiveAssignment = regexp.MustCompile(`(?i)(^|[{},\s])(["']?(?:api[-_]?key|hf[-_]?token|access[-_]?token|auth(?:orization)?|password|secret|token|hfuser)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^,\r\n}]+)`)
 
 func redact(text, home string) string {
 	text = logstore.Redact(text)
+	// Config and settings can contain secret-shaped fields that do not pass
+	// through the log formatter. Redact their values before writing the zip.
+	text = sensitiveAssignment.ReplaceAllString(text, `${1}${2}<redacted>`)
 	if home == "" {
 		return text
 	}

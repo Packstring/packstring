@@ -363,6 +363,14 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 	if withVision && len(d.MMProj) > 0 {
 		files = append(files, d.MMProj[0])
 	}
+	var total int64
+	for _, f := range files {
+		// Per-file bound only: large models come as many parts.
+		if f.Size < 0 || f.Size > hf.MaxDownloadBytes {
+			return errors.New("model download is too large")
+		}
+		total += f.Size
+	}
 	dests := make([]string, len(files))
 	for i, f := range files {
 		var err error
@@ -373,9 +381,7 @@ func (e *ExploreService) Download(id, quantID string, withVision bool, folder st
 	key := id + "|" + q.ID
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &ModelDownload{Key: key, Repo: id, Quant: q.ID, Label: q.Label, Folder: folder, State: "running", cancel: cancel, ctx: ctx, files: files, dests: dests}
-	for _, f := range files {
-		job.Total += f.Size
-	}
+	job.Total = total
 	e.mu.Lock()
 	if j, ok := e.jobs[key]; ok && j.State == "running" {
 		e.mu.Unlock()

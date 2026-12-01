@@ -272,6 +272,13 @@ func TestFetchChecksum(t *testing.T) {
 	}
 }
 
+func TestFetchRejectsExcessiveAdvertisedSize(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "m.gguf")
+	if err := Fetch(context.Background(), nil, "", dest, MaxDownloadBytes+1, strings.Repeat("0", 64), "", nil); err == nil {
+		t.Fatal("accepted an excessive advertised model size")
+	}
+}
+
 func TestLocalPath(t *testing.T) {
 	root := t.TempDir()
 	got, err := LocalPath(root, "unsloth/Qwen3.8-27B-GGUF", File{Path: "BF16/x-00001-of-00002.gguf"})
@@ -291,7 +298,7 @@ func TestLocalPath(t *testing.T) {
 			t.Errorf("LocalPath accepted bad id %q", id)
 		}
 	}
-	for _, name := range []string{"", ".", ".."} {
+	for _, name := range []string{"", ".", "..", "../x.gguf", `..\x.gguf`, "a/../x.gguf", "/absolute.gguf", "C:/absolute.gguf"} {
 		if _, err := LocalPath(root, "a/b", File{Path: name}); err == nil {
 			t.Errorf("LocalPath accepted bad file name %q", name)
 		}

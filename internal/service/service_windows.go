@@ -353,6 +353,9 @@ func validateLaunchConfig(cfg Config) error {
 	if cfg.Binary == "" || cfg.Config == "" || cfg.Listen == "" {
 		return errors.New("service configuration is incomplete")
 	}
+	if err := validateLlamaSwapListen(cfg.Listen); err != nil {
+		return err
+	}
 	if cfg.AdminListen != "" {
 		if err := validateAdminListen(cfg.AdminListen); err != nil {
 			return err

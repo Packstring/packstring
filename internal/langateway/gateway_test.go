@@ -90,6 +90,9 @@ func TestRoutesAndAuthorization(t *testing.T) {
 		if got := r.Header.Get("X-Forwarded-For"); got == "" || strings.Contains(got, "10.9.9.9") || strings.Contains(got, ",") {
 			t.Errorf("X-Forwarded-For = %q, want only the connected peer", got)
 		}
+		if r.Header.Get("X-Evil") != "" || r.Header.Get("Proxy-Connection") != "" {
+			t.Errorf("hop-by-hop headers reached upstream: %#v", r.Header)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}), 1024)
 	client := &http.Client{}
@@ -114,6 +117,9 @@ func TestRoutesAndAuthorization(t *testing.T) {
 				req.Header.Set("Authorization", "Bearer "+tc.key)
 			}
 			req.Header.Set("X-Forwarded-For", "10.9.9.9") // spoof attempt
+			req.Header.Set("Connection", "X-Evil")
+			req.Header.Set("X-Evil", "should-not-forward")
+			req.Header.Set("Proxy-Connection", "should-not-forward")
 			res, err := client.Do(req)
 			if err != nil {
 				t.Fatal(err)
@@ -123,6 +129,18 @@ func TestRoutesAndAuthorization(t *testing.T) {
 				t.Fatalf("status %d, want %d", res.StatusCode, tc.want)
 			}
 		})
+	}
+}
+
+func TestServerHasSlowClientBounds(t *testing.T) {
+	g, err := New(Config{ListenAddress: "127.0.0.1:0", Upstream: "http://127.0.0.1:1", Keys: []string{"ps-right"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No ReadTimeout: it would cancel long chat streams. The body has its own
+	// deadline (withBodyDeadline).
+	if g.server.ReadHeaderTimeout <= 0 || g.server.ReadTimeout != 0 || g.server.IdleTimeout <= 0 || g.server.MaxHeaderBytes <= 0 {
+		t.Fatalf("server lacks connection bounds: %#v", g.server)
 	}
 }
 
@@ -263,5 +281,17 @@ func TestHashedKeyVerification(t *testing.T) {
 	ok, label := authorizedKey("Bearer ps-secret", nil, nil, []KeyHash{hash})
 	if !ok || label != "laptopname" {
 		t.Fatalf("gateway authorization = %v, %q", ok, label)
+	}
+}
+
+func TestBodyDeadlineClearsOnceBodyEnds(t *testing.T) {
+	cleared := 0
+	b := &deadlineBody{ReadCloser: io.NopCloser(strings.NewReader("abc")), clear: func() { cleared++ }}
+	if _, err := io.ReadAll(b); err != nil {
+		t.Fatal(err)
+	}
+	_ = b.Close()
+	if cleared != 1 {
+		t.Fatalf("deadline cleared %d times, want once at end of body", cleared)
 	}
 }

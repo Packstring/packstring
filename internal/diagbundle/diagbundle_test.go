@@ -13,8 +13,8 @@ func TestWriteRedactsSensitiveData(t *testing.T) {
 	in := Input{
 		UserHome: home,
 		Logs:     []LogFile{{Name: `packstring-2026-11-24.jsonl`, Data: []byte(`cmd --api-key secret Authorization: Bearer abcdefghijklmnop hf_AbCdEfGhIjKlMnOpQrStUvWx C:\Users\alice\models\a.gguf`)}},
-		Config:   []byte("model: C:\\Users\\alice\\model.gguf\nkey: --api-key secret\n"),
-		Settings: []byte(`{"modelDir":"C:\\Users\\alice\\models","token":"hf_AbCdEfGhIjKlMnOpQrStUvWx"}`),
+		Config:   []byte("model: C:\\Users\\alice\\model.gguf\nkey: --api-key secret\napiKey: config-secret\nhfUser: private-user\n"),
+		Settings: []byte(`{"modelDir":"C:\\Users\\alice\\models","token":"hf_AbCdEfGhIjKlMnOpQrStUvWx","password":"settings-secret","API_KEY":"json-secret"}`),
 		System: SystemInfo{
 			OS:       `windows C:\Users\alice`,
 			Backends: []Backend{{Path: `C:\Users\alice\llama-server.exe`}},
@@ -44,7 +44,7 @@ func TestWriteRedactsSensitiveData(t *testing.T) {
 		all.Write(data)
 	}
 	got := all.String()
-	for _, secret := range []string{"hf_AbCdEfGhIjKlMnOpQrStUvWx", "--api-key secret", "Bearer abcdefghijklmnop", home, `C:/Users/alice`} {
+	for _, secret := range []string{"hf_AbCdEfGhIjKlMnOpQrStUvWx", "--api-key secret", "Bearer abcdefghijklmnop", "config-secret", "private-user", "settings-secret", "json-secret", home, `C:/Users/alice`} {
 		if strings.Contains(got, secret) {
 			t.Errorf("bundle contains %q", secret)
 		}

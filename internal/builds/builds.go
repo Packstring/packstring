@@ -30,6 +30,13 @@ import (
 // DefaultAPI is GitHub's API for the official repository.
 const DefaultAPI = "https://api.github.com/repos/ggml-org/llama.cpp"
 
+const (
+	// A verified release should be well below this. The cap prevents a small
+	// compressed archive from expanding into an unbounded disk fill.
+	maxArchiveBytes      uint64 = 8 << 30
+	maxArchiveEntryBytes uint64 = 4 << 30
+)
+
 // Asset is one downloadable file.
 type Asset struct {
 	Name   string `json:"name"`
@@ -351,6 +358,9 @@ func removeIncomplete(root, final string) error {
 }
 
 func download(ctx context.Context, client *http.Client, a Asset, to string, onProgress func(int64)) (int64, error) {
+	if a.Size < 0 || uint64(a.Size) > maxArchiveBytes {
+		return 0, fmt.Errorf("%s has an invalid or excessive size", a.Name)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
 	if err != nil {
 		return 0, err
@@ -410,7 +420,11 @@ func unzip(zipPath, dir string) error {
 	if err != nil {
 		return err
 	}
+	if err := validateZipEntries(r.File); err != nil {
+		return err
+	}
 	base, _ := filepath.Abs(dir)
+	var extracted uint64
 	for _, f := range r.File {
 		name, err := safeZipPath(f.Name)
 		if err != nil {
@@ -439,9 +453,33 @@ func unzip(zipPath, dir string) error {
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
-		if err := extractFile(f, target); err != nil {
+		n, err := extractFile(f, target, maxArchiveBytes-extracted)
+		if err != nil {
 			return err
 		}
+		extracted += n
+	}
+	return nil
+}
+
+func validateZipEntries(files []*zip.File) error {
+	var total uint64
+	for _, f := range files {
+		info := f.FileInfo()
+		mode := info.Mode()
+		if mode&os.ModeSymlink != 0 || mode&os.ModeType != 0 && !info.IsDir() {
+			return fmt.Errorf("unsupported special file in zip: %s", f.Name)
+		}
+		if info.IsDir() {
+			continue
+		}
+		if f.UncompressedSize64 > maxArchiveEntryBytes {
+			return fmt.Errorf("zip entry is too large: %s", f.Name)
+		}
+		if total > maxArchiveBytes-f.UncompressedSize64 {
+			return errors.New("zip expands beyond the archive size limit")
+		}
+		total += f.UncompressedSize64
 	}
 	return nil
 }
@@ -483,21 +521,37 @@ func safeZipPath(name string) (string, error) {
 	return clean, nil
 }
 
-func extractFile(f *zip.File, target string) error {
+func extractFile(f *zip.File, target string, remaining uint64) (uint64, error) {
 	rc, err := f.Open()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer rc.Close()
 	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if _, err := io.Copy(out, io.LimitReader(rc, 4<<30)); err != nil {
+	limit := maxArchiveEntryBytes
+	if remaining < limit {
+		limit = remaining
+	}
+	n, err := io.Copy(out, io.LimitReader(rc, int64(limit+1)))
+	if err != nil {
 		out.Close()
-		return err
+		return 0, err
 	}
-	return out.Close()
+	if uint64(n) > limit {
+		_ = out.Close()
+		_ = os.Remove(target)
+		if limit < maxArchiveEntryBytes {
+			return 0, errors.New("zip expands beyond the archive size limit")
+		}
+		return 0, errors.New("zip entry is too large")
+	}
+	if err := out.Close(); err != nil {
+		return 0, err
+	}
+	return uint64(n), nil
 }
 
 func findExe(dir string) string {

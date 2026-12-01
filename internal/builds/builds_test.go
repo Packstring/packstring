@@ -361,6 +361,27 @@ func TestUnzipRefusesEscape(t *testing.T) {
 	}
 }
 
+func TestZipExpansionLimitsAndSpecialFiles(t *testing.T) {
+	tooLarge := &zip.File{FileHeader: zip.FileHeader{Name: "large.bin", UncompressedSize64: maxArchiveEntryBytes + 1}}
+	if err := validateZipEntries([]*zip.File{tooLarge}); err == nil {
+		t.Fatal("accepted an oversized zip entry")
+	}
+	symlink := &zip.File{FileHeader: zip.FileHeader{Name: "link", UncompressedSize64: 1}}
+	symlink.SetMode(os.ModeSymlink | 0o777)
+	if err := validateZipEntries([]*zip.File{symlink}); err == nil {
+		t.Fatal("accepted a symlink zip entry")
+	}
+}
+
+func TestDownloadRejectsInvalidAdvertisedSize(t *testing.T) {
+	if _, err := download(context.Background(), nil, Asset{Name: "build.zip", Size: -1}, filepath.Join(t.TempDir(), "build.zip"), nil); err == nil {
+		t.Fatal("accepted a negative advertised asset size")
+	}
+	if _, err := download(context.Background(), nil, Asset{Name: "build.zip", Size: int64(maxArchiveBytes) + 1}, filepath.Join(t.TempDir(), "build.zip"), nil); err == nil {
+		t.Fatal("accepted an excessive advertised asset size")
+	}
+}
+
 func TestAllowedHost(t *testing.T) {
 	for u, want := range map[string]bool{
 		"https://github.com/ggml-org/llama.cpp/releases/download/b1/x.zip": true,
