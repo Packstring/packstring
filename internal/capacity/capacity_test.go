@@ -5,8 +5,8 @@ import "testing"
 // The case from the #4 hardware test: LM Studio held ~15 GB of the 24 GB card.
 func TestForModelsAndBlocked(t *testing.T) {
 	const total, other = 24560, 14830
-	if got := ForModels(total, other); got != 8706 {
-		t.Errorf("ForModels = %d, want 8706", got)
+	if got := ForModels(total, other); got != 8194 {
+		t.Errorf("ForModels = %d, want 8194", got)
 	}
 	if ForModels(4000, 9000) != 0 {
 		t.Error("ForModels should not go negative")

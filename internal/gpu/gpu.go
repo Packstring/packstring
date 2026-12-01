@@ -25,12 +25,13 @@ type GPU struct {
 	Vendor     string `json:"vendor"` // nvidia | amd | intel | other
 	VendorID   uint32 `json:"vendorId,omitempty"`
 	DeviceID   uint32 `json:"deviceId,omitempty"`
-	LUID       string `json:"luid"`       // Windows adapter LUID; joins DXGI and perf counters
-	UUID       string `json:"uuid"`       // vendor UUID when available
-	PCI        string `json:"pci"`        // PCI bus identity when a provider can supply it
-	PCIBus     int    `json:"pciBus"`     // PCI bus number when a vendor API reports it
-	TotalMiB   int    `json:"totalMiB"`   // dedicated VRAM
-	Integrated bool   `json:"integrated"` // iGPU: excluded from placement by default
+	LUID       string `json:"luid"`                // Windows adapter LUID; joins DXGI and perf counters
+	UUID       string `json:"uuid"`                // vendor UUID when available
+	PCI        string `json:"pci"`                 // PCI bus identity when a provider can supply it
+	PCIBus     int    `json:"pciBus"`              // PCI bus number when a vendor API reports it
+	TotalMiB   int    `json:"totalMiB"`            // dedicated VRAM
+	SharedMiB  int    `json:"sharedMiB,omitempty"` // shared system-memory budget, when known
+	Integrated bool   `json:"integrated"`          // iGPU: excluded from placement by default
 }
 
 // Identity is the part of an adapter description that survives device-order
@@ -49,6 +50,34 @@ type Identity struct {
 
 func IdentityOf(g GPU) Identity {
 	return Identity{Name: g.Name, UUID: g.UUID, PCI: g.PCI}
+}
+
+// IdentityKey is safe to use as a settings key. It never includes the
+// volatile adapter index or Windows LUID.
+func IdentityKey(i Identity) string {
+	if strings.TrimSpace(i.UUID) != "" {
+		return "uuid:" + strings.ToLower(strings.TrimSpace(i.UUID))
+	}
+	if strings.TrimSpace(i.PCI) != "" {
+		return "pci:" + strings.ToLower(strings.TrimSpace(i.PCI))
+	}
+	return "name:" + normalizeName(i.Name)
+}
+
+// LikelyIntegrated applies the conservative rule used when a provider does
+// not expose an explicit adapter class: tiny or absent dedicated VRAM plus a
+// large shared-memory budget is an integrated adapter.
+func LikelyIntegrated(vendor string, dedicatedMiB, sharedMiB int) bool {
+	if dedicatedMiB <= 0 {
+		return true
+	}
+	if dedicatedMiB > 2048 {
+		return false
+	}
+	if strings.EqualFold(vendor, "amd") && dedicatedMiB <= 2048 {
+		return true
+	}
+	return sharedMiB > max(dedicatedMiB*2, 4096)
 }
 
 // SameIdentity compares a saved adapter with a current one without using its

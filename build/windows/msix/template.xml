@@ -18,7 +18,7 @@
         PublisherName="CN=Packstring"
         PublisherDisplayName="Packstring"
         Version="0.1.0.0"
-        PackageDescription="Windows desktop GUI for llama-swap">
+        PackageDescription="Run a different model on each GPU, including mixed NVIDIA and AMD cards, from one Windows app on top of llama-swap.">
         <Capabilities>
             <Capability Name="runFullTrust" />
             
@@ -26,7 +26,7 @@
         <Applications>
             <Application
                 Id="io.github.packstring"
-                Description="Windows desktop GUI for llama-swap"
+                Description="Run a different model on each GPU, including mixed NVIDIA and AMD cards, from one Windows app on top of llama-swap."
                 DisplayName="Packstring"
                 ExecutableName="packstring.exe"
                 EntryPoint="Windows.FullTrustApplication">
@@ -43,7 +43,7 @@
             <Framework>false</Framework>
             <DisplayName>Packstring</DisplayName>
             <PublisherDisplayName>Packstring</PublisherDisplayName>
-            <Description>Windows desktop GUI for llama-swap</Description>
+            <Description>Run a different model on each GPU, including mixed NVIDIA and AMD cards, from one Windows app on top of llama-swap.</Description>
             <Logo>Assets\AppIcon.png</Logo>
         </Properties>
     </PackageInformation>

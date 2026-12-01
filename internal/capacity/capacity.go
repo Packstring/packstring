@@ -5,13 +5,17 @@ package capacity
 
 // HeadroomMiB is kept outside llama-swap's pools for the desktop, driver and
 // estimator error.
-const HeadroomMiB = 1024
+const HeadroomMiB = 1536
 
 // ForModels is the VRAM llama-swap's models can have on a card while other
 // apps keep theirs: llama-swap can unload its own models to make room, but it
 // can't free another app's memory.
 func ForModels(totalMiB, otherMiB int) int {
-	return max(totalMiB-otherMiB-HeadroomMiB, 0)
+	return ForModelsWithHeadroom(totalMiB, otherMiB, HeadroomMiB)
+}
+
+func ForModelsWithHeadroom(totalMiB, otherMiB, headroomMiB int) int {
+	return max(totalMiB-otherMiB-max(headroomMiB, 0), 0)
 }
 
 // BlockedByOthers reports whether a model that fits the card (and so its
@@ -26,7 +30,11 @@ func BlockedByOthers(needMiB, totalMiB, otherMiB int) bool {
 // once, so the plan is capped at it. Small use (the desktop) doesn't count,
 // so lanes aren't always amber.
 func PoolOverstated(totalMiB, poolMiB, otherMiB, plannedMiB int) bool {
-	return Significant(totalMiB, otherMiB) && min(plannedMiB, poolMiB) > ForModels(totalMiB, otherMiB)
+	return PoolOverstatedWithHeadroom(totalMiB, poolMiB, otherMiB, plannedMiB, HeadroomMiB)
+}
+
+func PoolOverstatedWithHeadroom(totalMiB, poolMiB, otherMiB, plannedMiB, headroomMiB int) bool {
+	return Significant(totalMiB, otherMiB) && min(plannedMiB, poolMiB) > ForModelsWithHeadroom(totalMiB, otherMiB, headroomMiB)
 }
 
 // Significant is other apps' use worth warning about: over a tenth of the

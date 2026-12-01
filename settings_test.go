@@ -165,3 +165,23 @@ func TestSettingsUpdateCopiesDeviceIdentities(t *testing.T) {
 		t.Fatalf("update lost: %v", got)
 	}
 }
+
+func TestGPUPreferencesPersistByStableIdentity(t *testing.T) {
+	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json"), s: defaultSettings()}
+	g := gpu.GPU{Index: 0, LUID: "volatile", Name: "AMD Radeon RX 7900 XTX", PCI: "0000:03:00.0", TotalMiB: 24560}
+	if _, err := st.update(func(s *Settings) {
+		s.GPUPreferences = map[string]GPUPreference{gpu.IdentityKey(gpu.IdentityOf(g)): {HeadroomMiB: 2048}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	again := &settingsStore{path: st.path}
+	if err := again.load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := again.gpuPreference(gpu.GPU{Index: 4, LUID: "new", Name: g.Name, PCI: g.PCI}); got.HeadroomMiB != 2048 {
+		t.Fatalf("preference = %+v, want 2048 MiB", got)
+	}
+	if got := again.gpuPreference(gpu.GPU{Name: "AMD Radeon RX 7900 XTX"}); got.HeadroomMiB != 1536 {
+		t.Fatalf("a missing PCI identity should use defaults, got %+v", got)
+	}
+}
