@@ -1,0 +1,71 @@
+name: Mirror to public
+
+# Pushes main and v* tags to the public repo, Packstring/packstring.
+# The push never forces: if public main has diverged, this job fails rather
+# than overwrite it. Other branches are never pushed, and PRs never run this.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  # Run by hand from the Actions tab; choose GitHub's runner if Desk-PC is off.
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Where to run
+        type: choice
+        options: [self-hosted, github]
+        default: self-hosted
+
+# One mirror at a time, in order: a later push must not cancel an earlier one.
+concurrency:
+  group: mirror
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    # Only the private working repo mirrors; the public copy never runs this.
+    if: github.repository == 'fredheathcote007/packstring'
+    runs-on: ${{ inputs.runner == 'github' && 'windows-latest' || fromJSON('["self-hosted","Windows"]') }}
+    defaults:
+      run:
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; & '{0}'; exit $LASTEXITCODE"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Push main and tags to Packstring/packstring
+        env:
+          # Write-access deploy key for Packstring/packstring only.
+          MIRROR_KEY: ${{ secrets.PUBLIC_MIRROR_KEY }}
+        run: |
+          if (-not $env:MIRROR_KEY) { throw 'PUBLIC_MIRROR_KEY secret is not set' }
+          $dir = Join-Path $env:RUNNER_TEMP ('mirror-' + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          try {
+            $key = Join-Path $dir 'key'
+            $hosts = Join-Path $dir 'known_hosts'
+            # ssh wants LF line endings and a key only its owner can read.
+            [IO.File]::WriteAllText($key, ($env:MIRROR_KEY -replace "`r", '').Trim() + "`n")
+            $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            icacls $key /inheritance:r /grant:r "*${me}:R" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'could not lock down the key file' }
+            # GitHub's published host key (gh api meta), pinned so ssh never prompts.
+            [IO.File]::WriteAllText($hosts, "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl`n")
+            $k = $key -replace '\\', '/'
+            $h = $hosts -replace '\\', '/'
+            $env:GIT_SSH_COMMAND = "ssh -i '$k' -o IdentitiesOnly=yes -o UserKnownHostsFile='$h' -o StrictHostKeyChecking=yes"
+            $public = 'git@github.com:Packstring/packstring.git'
+
+            # No --force anywhere: a diverged main or a moved tag fails the job.
+            git push $public 'refs/remotes/origin/main:refs/heads/main'
+            if ($LASTEXITCODE -ne 0) { throw 'pushing main failed (has public main diverged?)' }
+            git push $public 'refs/tags/v*:refs/tags/v*'
+            if ($LASTEXITCODE -ne 0) { throw 'pushing tags failed (was a public tag moved?)' }
+          } finally {
+            Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+          }
