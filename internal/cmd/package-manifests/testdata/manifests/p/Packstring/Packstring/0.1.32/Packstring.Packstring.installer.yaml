@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+PackageIdentifier: Packstring.Packstring
+PackageVersion: 0.1.32
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/Packstring/packstring/releases/download/v0.1.32/packstring-0.1.32-windows-amd64.zip
+  InstallerSha256: A9DD0144A5EB7CE4A7B13C42831DA0CA615245D36CBD1B28A1D2C922E361D6A0
+  InstallerType: zip
+  NestedInstallerType: portable
+  NestedInstallerFiles:
+  - RelativeFilePath: packstring.exe
+    PortableCommandAlias: packstring
+  Dependencies:
+    PackageDependencies:
+    - PackageIdentifier: Microsoft.EdgeWebView2Runtime
+ManifestType: installer
+ManifestVersion: 1.9.0

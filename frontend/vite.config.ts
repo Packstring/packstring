@@ -19,9 +19,9 @@ function demoMethods(): Plugin {
       if (src !== "\0" + id) return null;
       const map: Record<number, string> = {};
       const index = readFileSync(join(BINDINGS, "index.ts"), "utf8");
-      for (const [, svc, file] of index.matchAll(/import \* as (\w+) from "\.\/(\w+)\.js"/g)) {
+      for (const [, svc, file] of index.matchAll(/import \* as (\w+) from ['"]\.\/(\w+)\.js['"]/g)) {
         const text = readFileSync(join(BINDINGS, file + ".ts"), "utf8");
-        for (const m of text.matchAll(/export function (\w+)\([\s\S]*?\$Call\.ByID\((\d+)/g)) map[Number(m[2])] = `${svc}.${m[1]}`;
+        for (const m of text.matchAll(/export function (\w+)\((?:(?!export function)[\s\S])*?\$Call\.ByID\((\d+)/g)) map[Number(m[2])] = `${svc}.${m[1]}`;
       }
       return `export default ${JSON.stringify(map)};`;
     },
