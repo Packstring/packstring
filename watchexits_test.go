@@ -13,13 +13,20 @@ func TestWatchExitsUnloadThenReloadThenCrash(t *testing.T) {
 	s := &LanesService{loadErr: map[string]string{}, loading: map[string]bool{},
 		diag: map[string]diagnose.Diagnosis{}, ready: map[string]time.Time{}, stopping: map[string]time.Time{}}
 
-	s.watchExits(map[string]string{"m": "ready"})
+	// watchExits must be called with s.mu held; the calibration goroutine
+	// it starts reads s.ready under the same lock.
+	watch := func(state map[string]string) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.watchExits(state)
+	}
+	watch(map[string]string{"m": "ready"})
 	s.expectStop("m") // Unload
-	s.watchExits(map[string]string{"m": "stopped"})
+	watch(map[string]string{"m": "stopped"})
 	if _, ok := s.ready["m"]; ok {
 		t.Fatal("still tracked as ready after unload")
 	}
-	s.watchExits(map[string]string{"m": "ready"}) // loaded again
+	watch(map[string]string{"m": "ready"}) // loaded again
 	if _, ok := s.stopping["m"]; ok {
 		t.Error("the old unload mark survived the new run")
 	}
@@ -37,7 +44,9 @@ func TestWatchExitsUnloadThenReloadThenCrash(t *testing.T) {
 	}
 
 	// llama-swap down: tracking starts over instead of flagging everything.
-	s.watchExits(nil)
+	watch(nil)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if len(s.ready) != 0 {
 		t.Error("ready not cleared when llama-swap is down")
 	}
