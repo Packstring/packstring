@@ -64,8 +64,8 @@ func (c *Client) Peers(ctx context.Context) ([]Peer, error) {
 }
 
 // Models reads an OpenAI-compatible GET /v1/models response.
-func (c *Client) Models(ctx context.Context, base string) ([]Model, error) {
-	u := strings.TrimRight(base, "/")
+func (c *Client) Models(ctx context.Context) ([]Model, error) {
+	u := c.Base
 	if !strings.HasSuffix(u, "/v1") {
 		u += "/v1"
 	}

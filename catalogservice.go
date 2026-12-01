@@ -566,7 +566,7 @@ func (s *CatalogService) Get() (Catalog, error) {
 				client := swapclient.NewClient(info.URL, nil)
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				statuses, statusErr := client.Peers(ctx)
-				models, modelErr := client.Models(ctx, info.URL)
+				models, modelErr := client.Models(ctx)
 				cancel()
 				if statusErr != nil {
 					statuses = nil

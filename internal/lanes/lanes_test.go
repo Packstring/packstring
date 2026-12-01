@@ -80,8 +80,8 @@ func TestBuild(t *testing.T) {
 		configstore.ModelSummary{ID: "tiny", Cmd: "${vk} -m g.gguf --device Vulkan1"},
 	))
 
-	// Lanes: 4070, 7900 XTX, then the iGPU because a model is pinned there.
-	if len(v.Lanes) != 3 || v.Lanes[0].GPU.Index != 0 || v.Lanes[1].GPU.Index != 1 || v.Lanes[2].GPU.Index != 2 {
+	// Lanes contain discrete GPUs by default; an iGPU needs explicit opt-in.
+	if len(v.Lanes) != 2 || v.Lanes[0].GPU.Index != 0 || v.Lanes[1].GPU.Index != 1 {
 		t.Fatalf("lanes: %+v", v.Lanes)
 	}
 	if got := ids(v.Lanes[0].Models); !reflect.DeepEqual(got, []string{"code"}) {
@@ -93,20 +93,14 @@ func TestBuild(t *testing.T) {
 	if v.Lanes[1].Models[0].State != "ready" || v.Lanes[1].Models[0].Backend != "Vulkan" {
 		t.Errorf("chat = %+v", v.Lanes[1].Models[0])
 	}
-	if got := ids(v.Lanes[2].Models); !reflect.DeepEqual(got, []string{"tiny"}) {
-		t.Errorf("iGPU lane = %v", got)
+	if got := ids(v.Unpinned); !reflect.DeepEqual(got, []string{"loose", "typo", "kobold", "tiny"}) {
+		t.Errorf("unpinned = %v", got)
 	}
 	if len(v.Lanes[0].Devices) != 1 || v.Lanes[0].Devices[0].Name != "Vulkan2" {
 		t.Errorf("4070 lane devices = %+v", v.Lanes[0].Devices)
 	}
-	if len(v.Lanes[2].Devices) != 1 || v.Lanes[2].Devices[0].Name != "Vulkan1" {
-		t.Errorf("iGPU lane devices = %+v", v.Lanes[2].Devices)
-	}
 	if len(v.Split) != 1 || v.Split[0].ID != "big" || !reflect.DeepEqual(v.Split[0].GPUs, []int{1, 0}) {
 		t.Errorf("split = %+v", v.Split)
-	}
-	if got := ids(v.Unpinned); !reflect.DeepEqual(got, []string{"loose", "typo", "kobold"}) {
-		t.Errorf("unpinned = %v", got)
 	}
 	for _, m := range v.Unpinned {
 		if len(m.Notes) == 0 {
@@ -129,9 +123,10 @@ func TestBuildShowsPinnedIntelIntegratedGPU(t *testing.T) {
 	}
 	ds := devices.Parse("  SYCL0: Intel(R) Arc(TM) A770 Graphics (16368 MiB, 15000 MiB free)\n  SYCL1: Intel(R) Graphics (512 MiB, 500 MiB free)")
 	v := Build(Input{
-		Models:  []configstore.ModelSummary{{ID: "desktop", Cmd: "llama-server.exe -m desktop.gguf --device SYCL1"}},
-		GPUs:    gpus,
-		Devices: map[string][]devices.Mapped{"llama-server.exe": devices.Match(gpus, ds)},
+		Models:          []configstore.ModelSummary{{ID: "desktop", Cmd: "llama-server.exe -m desktop.gguf --device SYCL1"}},
+		GPUs:            gpus,
+		Devices:         map[string][]devices.Mapped{"llama-server.exe": devices.Match(gpus, ds)},
+		AllowIntegrated: map[int]bool{1: true},
 	})
 	if len(v.Lanes) != 2 || v.Lanes[1].GPU.Index != 1 || !v.Lanes[1].GPU.Integrated {
 		t.Fatalf("lanes = %+v, want the pinned Intel iGPU", v.Lanes)
@@ -153,7 +148,7 @@ func TestBuildWarnsWhenOtherAppsCrowdPlannedModels(t *testing.T) {
 		t.Fatalf("lanes = %+v", v.Lanes)
 	}
 	l := v.Lanes[1]
-	if !l.OtherWarn || l.PlannedMiB != 9000 || l.RealFreeMiB != 8706 || l.PoolMiB != 23500 {
+	if !l.OtherWarn || l.PlannedMiB != 9000 || l.RealFreeMiB != 8194 || l.PoolMiB != 23500 {
 		t.Errorf("lane capacity = %+v", l)
 	}
 }

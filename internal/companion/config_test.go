@@ -48,3 +48,13 @@ func TestSupportsVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectorsGroupFilesWrittenWithEitherSlash(t *testing.T) {
+	got := Selectors([]Placement{
+		{ModelID: "a", ModelFile: `C:\Models\Llama.gguf`},
+		{ModelID: "b", ModelFile: "c:/models/llama.gguf"},
+	})
+	if len(got) != 1 || got[0].Strategy != "fit" || len(got[0].Targets) != 2 {
+		t.Fatalf("selectors = %+v, want one fit selector over a and b", got)
+	}
+}

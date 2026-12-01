@@ -43,7 +43,7 @@ func TestClientModelsAndMetrics(t *testing.T) {
 	if peers, err := c.Peers(context.Background()); err != nil || len(peers) != 1 || peers[0].ID != "peer" {
 		t.Fatalf("peers = %+v, err = %v", peers, err)
 	}
-	models, err := c.Models(context.Background(), "http://swap")
+	models, err := c.Models(context.Background())
 	if err != nil || len(models) != 1 || models[0].ID != "model" {
 		t.Fatalf("models = %+v, err = %v", models, err)
 	}

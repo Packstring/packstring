@@ -61,6 +61,8 @@ func Selectors(placements []Placement) []Selector {
 		}
 		seenLocal[id] = true
 		file := strings.ToLower(strings.TrimSpace(p.ModelFile))
+		// Windows accepts either slash, so one file can be written two ways.
+		file = strings.ReplaceAll(file, "\\", "/")
 		if file == "" {
 			continue
 		}
