@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">Packstring</title>
+  <desc id="desc">Run a different model on each GPU, including mixed NVIDIA and AMD cards, from one Windows app on top of llama-swap.</desc>
+  <rect width="1280" height="640" fill="#111827"/>
+
+  <g font-family="Segoe UI, Inter, Arial, sans-serif" fill="#f9fafb">
+    <text x="80" y="142" font-size="64" font-weight="700">Packstring</text>
+    <text x="80" y="205" font-size="27" fill="#cbd5e1">Run a different model on each GPU, including mixed NVIDIA and AMD cards,</text>
+    <text x="80" y="243" font-size="27" fill="#cbd5e1">from one Windows app on top of llama-swap.</text>
+  </g>
+
+  <g transform="translate(80 330)" font-family="Segoe UI, Inter, Arial, sans-serif">
+    <g>
+      <rect width="330" height="220" rx="16" fill="#1f2937" stroke="#475569" stroke-width="2"/>
+      <rect width="330" height="50" rx="16" fill="#263449"/>
+      <rect y="34" width="330" height="16" fill="#263449"/>
+      <circle cx="28" cy="25" r="7" fill="#60a5fa"/>
+      <text x="50" y="33" font-size="20" font-weight="600" fill="#e2e8f0">GPU lane 1</text>
+      <rect x="24" y="78" width="282" height="106" rx="12" fill="#0f172a"/>
+      <rect x="42" y="98" width="12" height="66" rx="6" fill="#60a5fa"/>
+      <text x="75" y="125" font-size="23" fill="#f8fafc">chat-model</text>
+      <text x="75" y="153" font-size="17" fill="#94a3b8">ready · 18.4 GB VRAM</text>
+    </g>
+
+    <g transform="translate(355 0)">
+      <rect width="330" height="220" rx="16" fill="#1f2937" stroke="#475569" stroke-width="2"/>
+      <rect width="330" height="50" rx="16" fill="#263449"/>
+      <rect y="34" width="330" height="16" fill="#263449"/>
+      <circle cx="28" cy="25" r="7" fill="#a78bfa"/>
+      <text x="50" y="33" font-size="20" font-weight="600" fill="#e2e8f0">GPU lane 2</text>
+      <rect x="24" y="78" width="282" height="106" rx="12" fill="#0f172a"/>
+      <rect x="42" y="98" width="12" height="66" rx="6" fill="#a78bfa"/>
+      <text x="75" y="125" font-size="23" fill="#f8fafc">code-model</text>
+      <text x="75" y="153" font-size="17" fill="#94a3b8">ready · 14.1 GB VRAM</text>
+    </g>
+
+    <g transform="translate(710 0)">
+      <rect width="330" height="220" rx="16" fill="#1f2937" stroke="#475569" stroke-width="2"/>
+      <rect width="330" height="50" rx="16" fill="#263449"/>
+      <rect y="34" width="330" height="16" fill="#263449"/>
+      <circle cx="28" cy="25" r="7" fill="#34d399"/>
+      <text x="50" y="33" font-size="20" font-weight="600" fill="#e2e8f0">Split lane</text>
+      <rect x="24" y="78" width="282" height="106" rx="12" fill="#0f172a"/>
+      <rect x="42" y="98" width="12" height="66" rx="6" fill="#34d399"/>
+      <text x="75" y="125" font-size="23" fill="#f8fafc">large-model</text>
+      <text x="75" y="153" font-size="17" fill="#94a3b8">two GPUs · placement ready</text>
+    </g>
+  </g>
+</svg>
