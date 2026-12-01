@@ -183,10 +183,10 @@ type apiModel struct {
 	Downloads    int             `json:"downloads"`
 	Likes        int             `json:"likes"`
 	LastModified string          `json:"lastModified"`
-	Gated        json.RawMessage `json:"gated"` // false, or "auto"/"manual"
-	License      string          `json:"license"`
+	Gated        json.RawMessage `json:"gated"`   // false, or "auto"/"manual"
+	License      any             `json:"license"` // a string or a list of strings
 	CardData     *struct {
-		License string `json:"license"`
+		License any `json:"license"`
 	} `json:"cardData"`
 	Pipeline string   `json:"pipeline_tag"`
 	Tags     []string `json:"tags"`
@@ -407,9 +407,9 @@ func (c *Client) Detail(ctx context.Context, id string) (Detail, error) {
 	if err := c.getJSON(ctx, c.base()+"/api/models/"+id+"?blobs=true", &m); err != nil {
 		return Detail{}, err
 	}
-	license := strings.TrimSpace(m.License)
+	license := licenseText(m.License)
 	if license == "" && m.CardData != nil {
-		license = strings.TrimSpace(m.CardData.License)
+		license = licenseText(m.CardData.License)
 	}
 	d := Detail{Repo: m.repo(), License: license, WebURL: DefaultBase + "/" + id}
 	if m.GGUF != nil {
@@ -653,4 +653,22 @@ func (c *Client) FileURL(id string, f File) string {
 		parts[i] = url.PathEscape(p)
 	}
 	return c.base() + "/" + id + "/resolve/main/" + strings.Join(parts, "/")
+}
+
+// licenseText turns Hugging Face's licence metadata, which is either a string
+// or a list of strings, into display text such as "apache-2.0, mit".
+func licenseText(v any) string {
+	switch t := v.(type) {
+	case string:
+		return strings.TrimSpace(t)
+	case []any:
+		var parts []string
+		for _, item := range t {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				parts = append(parts, strings.TrimSpace(s))
+			}
+		}
+		return strings.Join(parts, ", ")
+	}
+	return ""
 }
