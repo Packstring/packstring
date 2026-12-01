@@ -153,7 +153,7 @@ These are the "Next" items from the same research. They build on Stage 5.
 |---|---|---|---|---|
 | [#4](https://github.com/Packstring/packstring/issues/4) | Deep tuner: screening, Bayesian search, speculative decoding and KV knobs, workload replay from request history, KLD/needle/tool-call gate, soak, router-mode INI export | L | P2 (high value) | Open |
 | [#5](https://github.com/Packstring/packstring/issues/5) | Power profiles: NVML caps (Windows and Linux agent), ADLX on AMD, energy-counter scoring, watchdog revert | M | P2 (high value: 16–45% more tok/W) | Open |
-| [#6](https://github.com/Packstring/packstring/issues/6) | Backend A/B per lane (Vulkan vs ROCm vs CUDA), build pinning per model, re-validation on build change | M | P2 (high value) | Open |
+| [#6](https://github.com/Packstring/packstring/issues/6) | Backend A/B per lane (Vulkan vs ROCm vs CUDA), build pinning per model, re-validation on build change | M | P2 (high value) | Done 2026-12-01 |
 | [#7](https://github.com/Packstring/packstring/issues/7) | Per-model chat-template override with a tool-call test; one-click "Gaming mode" | S | P2 (medium–high) | Done 2026-12-01 |
 | [#8](https://github.com/Packstring/packstring/issues/8) | Per-key usage accounting and quotas on the LAN API | M | P2 (medium) | Done 2026-12-01 |
 

@@ -258,6 +258,7 @@
             <div><strong>{quick.result.improved ? 'Improvement found' : 'No improvement found'}</strong> <span class="chip">{quick.result.regime}</span></div>
             <p class="small">Generation {quick.result.best.generationTokS.toFixed(1)} tok/s vs {quick.result.default.generationTokS.toFixed(1)} default · noise {quick.result.best.generationNoise.toFixed(1)} / {quick.result.default.generationNoise.toFixed(1)}</p>
             <p class="small">Prompt {quick.result.best.promptTokS.toFixed(1)} tok/s · quality: {quick.result.quality} · {quick.result.reason}</p>
+            {#if quick.result.stale}<p class="warn small">Stale: measured on {quick.result.fingerprint.buildTag}; now {quick.result.currentBuildTag || 'a newer build'}.</p><button disabled={quickBusy} onclick={startQuickTune}>Re-check</button>{/if}
             {#if quick.result.headroom?.length}<p class="muted small">{quick.result.headroom.map((g) => `${g.name}: ${Math.max(0, g.marginMiB)} MiB headroom left`).join(' · ')}</p>{/if}
             {#if quick.result.warnings?.length}<p class="warn small">{quick.result.warnings.join(' ')}</p>{/if}
             {#if quick.result.improved}<button disabled={quickBusy} onclick={previewQuickTune}>Review and apply flags</button>{/if}

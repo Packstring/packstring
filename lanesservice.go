@@ -835,6 +835,10 @@ func (s *LanesService) load(id string, bypassGaming bool) error {
 		return err
 	}
 	started := time.Now()
+	pin := ModelBuildPin{}
+	if s.models != nil {
+		pin = s.models.ModelBuildPin(id)
+	}
 	s.mu.Lock()
 	if s.loading[id] {
 		s.mu.Unlock()
@@ -863,6 +867,23 @@ func (s *LanesService) load(id string, bypassGaming bool) error {
 			logEvent(id, logstore.Error, "Loading %s failed after %s: %v", id, time.Since(start).Round(time.Second), err)
 			s.diagnoseFailure(id, start, err.Error(), false)
 		} else {
+			if pin.BuildPath != "" && s.models != nil {
+				qualityCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+				qualityErr := s.models.qualityCheckModel(qualityCtx, id)
+				cancel()
+				if qualityErr != nil {
+					message := "quality check failed: " + qualityErr.Error()
+					if pin.LastGoodPath != "" {
+						message += "; last good build is " + filepath.Base(filepath.Dir(pin.LastGoodPath))
+					}
+					s.mu.Lock()
+					s.loadErr[id] = message
+					s.mu.Unlock()
+					logEvent(id, logstore.Error, "%s", message)
+					return
+				}
+				s.models.recordGoodBuild(id, pin.BuildPath)
+			}
 			logEvent(id, logstore.Info, "%s is ready (took %s)", id, time.Since(start).Round(100*time.Millisecond))
 		}
 	}(started)

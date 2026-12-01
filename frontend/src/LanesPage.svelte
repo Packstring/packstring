@@ -2,12 +2,13 @@
   import GpuTelemetry from './GpuTelemetry.svelte';
   import VendorTag from './VendorTag.svelte';
   import { onMount } from 'svelte';
-  import { GPUService, GamingService, LanesService, ModelsService, ProfilesService } from '../bindings/github.com/packstring/packstring';
+  import { BenchService, GPUService, GamingService, LanesService, ModelsService, ProfilesService } from '../bindings/github.com/packstring/packstring';
   import type { GPUPlacementSetting, GamingStatus, LanesView, ToolCallTestResult } from '../bindings/github.com/packstring/packstring/models';
   import type { Profile, ProfilePreview, ProfileScheduleEntry, ProfileScheduleStatus, ProfileSwitchResult } from '../bindings/github.com/packstring/packstring/models';
   import type { Model } from '../bindings/github.com/packstring/packstring/internal/lanes/models';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import type { ConfigPreview } from '../bindings/github.com/packstring/packstring/models';
+  import type { BackendCompareResult, BackendCompareStatus } from '../bindings/github.com/packstring/packstring/models';
   import { guardSave } from './saveGuardState.svelte';
   import ConfigDiff from './ConfigDiff.svelte';
   import TuneSettings from './TuneSettings.svelte';
@@ -49,6 +50,7 @@
         if (!(k in drafts)) drafts[k] = { headroomMiB: setting.headroomMiB, allowIntegrated: setting.allowIntegrated };
       }
       samples = Object.fromEntries((s ?? []).map((x) => [x.index, x]));
+      if (comparingModelID) compareStatus = await BenchService.CompareStatus();
     } catch (e) {
       actionError = String(e);
     } finally {
@@ -127,6 +129,73 @@
     }
   }
 
+  async function compareBackends(m: Model) {
+    comparingModelID = m.id;
+    compareStatus = { modelID: m.id, state: 'running', results: [], skipped: [], current: 0, total: 0, error: '' };
+    compareError = '';
+    try {
+      await BenchService.CompareBackends(m.id);
+      compareStatus = await BenchService.CompareStatus();
+    } catch (e) {
+      compareError = String(e);
+    }
+  }
+
+  function compareWinner(status: BackendCompareStatus | null): BackendCompareResult | null {
+    return [...(status?.results ?? [])]
+      .filter((r) => r.qualityPass && r.generationTokS > 0)
+      .sort((a, b) => b.generationTokS - a.generationTokS || b.promptTokS - a.promptTokS)[0] ?? null;
+  }
+
+  async function useComparedBackend(row: BackendCompareResult) {
+    if (!comparingModelID) return;
+    compareError = '';
+    try {
+      comparePinPath = null;
+      comparePreview = await ModelsService.PreviewUseBackend(comparingModelID, row.buildPath);
+      comparePreviewID = comparingModelID;
+    } catch (e) {
+      compareError = String(e);
+    }
+  }
+
+  async function reviewLastGood(id: string) {
+    compareError = '';
+    try {
+      const pin = await ModelsService.ModelBuildPin(id);
+      if (!pin?.lastGoodPath) throw new Error('No last good build is recorded.');
+      comparePinPath = pin.lastGoodPath;
+      comparePreviewID = id;
+      comparePreview = await ModelsService.PreviewUseBackend(id, pin.lastGoodPath);
+    } catch (e) {
+      comparePinPath = null;
+      compareError = String(e);
+    }
+  }
+
+  async function saveComparedBackend() {
+    const preview = comparePreview;
+    if (!preview) return;
+    if (!(await guardSave(comparePinPath ? 'Restore the last good build' : `Use ${preview.notes?.[0] || 'the measured backend'}`))) return;
+    compareBusy = true;
+    try {
+      const result = await ModelsService.SaveSwitchBuild(comparePreviewID, preview);
+      if (!result.switched) {
+        compareError = result.error || 'The backend was not selected.';
+        return;
+      }
+      if (comparePinPath) await ModelsService.SetModelBuildPin(comparePreviewID, comparePinPath);
+      comparePreview = null;
+      comparePinPath = null;
+      comparingModelID = null;
+      await refresh();
+    } catch (e) {
+      compareError = String(e);
+    } finally {
+      compareBusy = false;
+    }
+  }
+
   // ---- moving models between lanes (drag and drop, or the Move menu) ------
   const DRAG_TYPE = 'application/x-packstring-model';
   let dragging = $state<{ id: string; from: number | null } | null>(null);
@@ -136,6 +205,13 @@
   let savingPreview = $state(false);
   let pendingPreview = $state<{ kind: 'move' | 'remove' | 'fix'; id: string; gpu: number | null; preview: ConfigPreview } | null>(null);
   let tuningModelID = $state<string | null>(null);
+  let comparingModelID = $state<string | null>(null);
+  let compareStatus = $state<BackendCompareStatus | null>(null);
+  let compareError = $state('');
+  let comparePreview = $state<ConfigPreview | null>(null);
+  let comparePreviewID = $state('');
+  let comparePinPath = $state<string | null>(null);
+  let compareBusy = $state(false);
 
   // ---- workload profiles --------------------------------------------------
   let profiles = $state<Profile[]>([]);
@@ -453,6 +529,7 @@
     return s && g.totalMiB ? Math.min(100, (s.usedMiB / g.totalMiB) * 100) : 0;
   };
   const loaded = (m: Model) => m.state === 'ready' || m.state === 'starting';
+  const comparable = (m: Model) => m.cmd.llamaServer && (m.cmd.devices?.length ?? 0) > 0;
   const stateLabel = (m: Model) => m.state || 'stopped';
   const stateTone = (m: Model) => (m.state === 'ready' ? 'ok' : m.state === 'starting' || m.state === 'stopping' ? 'warn' : '');
   const loadStages = ['starting', 'loading-weights', 'allocating-kv-cache', 'warming-up', 'ready'];
@@ -526,6 +603,38 @@
   </div>
 {/if}
 
+{#if comparingModelID && compareStatus}
+  {@const winner = compareWinner(compareStatus)}
+  <div class="backdrop" role="presentation">
+    <div class="dialog compare-dialog" role="dialog" aria-modal="true" aria-labelledby="compare-title">
+      <h2 id="compare-title">Compare backends</h2>
+      <p class="muted small">{compareStatus.state === 'running' ? `Measuring ${compareStatus.current || 0} of ${compareStatus.total || 'the installed builds'}…` : 'Comparison complete.'}</p>
+      {#if compareStatus.results?.length}
+        <table class="table small compare-table">
+          <thead><tr><th>Backend</th><th>Build</th><th>PP tok/s</th><th>TG tok/s</th><th>Quality</th><th></th></tr></thead>
+          <tbody>
+            {#each compareStatus.results as row (row.buildPath)}
+              <tr>
+                <td>{row.backend}</td><td>{row.build}</td><td>{row.promptTokS.toFixed(1)}</td><td>{row.generationTokS.toFixed(1)}</td>
+                <td class:ok={row.qualityPass} class:warn={!row.qualityPass}>{row.qualityPass ? 'Pass' : `Fail${row.qualityError ? ` · ${row.qualityError}` : ''}`}</td>
+                <td><button class="link" disabled={!row.qualityPass || compareStatus.state === 'running'} onclick={() => useComparedBackend(row)}>Use this backend</button></td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+      {#if winner}<p class="small">Fastest passing build: <strong>{winner.backend} {winner.build}</strong>.</p>{/if}
+      {#if compareStatus.skipped?.length}<p class="muted small">Skipped: {compareStatus.skipped.join(' · ')}</p>{/if}
+      {#if compareError}<p class="err small">{compareError}</p>{/if}
+      <div class="buttons"><button disabled={compareBusy} onclick={() => { comparingModelID = null; compareStatus = null; }}>Close</button></div>
+    </div>
+  </div>
+{/if}
+
+{#if comparePreview}
+  <ConfigDiff original={comparePreview.current} modified={comparePreview.text} title={comparePinPath ? 'Review last good build' : 'Review backend change'} notes={comparePreview.notes ?? []} warnings={comparePreview.warnings ?? []} busy={compareBusy} onDecision={(save) => (save ? saveComparedBackend() : (comparePreview = null))} />
+{/if}
+
 {#snippet card(m: Model, laneGPU: GPU | null)}
   <div
     class="model"
@@ -593,7 +702,10 @@
         <button class="link" onclick={() => onOpenLogs?.(m.id)}>Show in Logs</button>
       </div>
     {:else if view?.loadErrors?.[m.id]}
-      <p class="err small">Load failed: {view.loadErrors[m.id]} <span class="muted">(working out why…)</span></p>
+      {@const loadError = view.loadErrors[m.id]!}
+      <p class="err small">Load failed: {loadError} <span class="muted">(working out why…)</span>
+        {#if loadError.includes('last good build')} <button class="link" onclick={() => reviewLastGood(m.id)}>Review last good build</button>{/if}
+      </p>
     {/if}
     <div class="row">
       {#if view?.running}
@@ -606,6 +718,7 @@
       {#if movable(m)}
         <button class="sm" onclick={() => (tuningModelID = m.id)}>Tune settings</button>
         <button class="sm" disabled={busy[m.id] || gaming.enabled || gaming.restoring || gaming.changing} onclick={() => testToolCalling(m)}>Test tool calling</button>
+        {#if comparable(m)}<button class="sm" disabled={comparingModelID !== null} onclick={() => compareBackends(m)}>Compare backends</button>{/if}
         <select
           class="move"
           aria-label="Move {m.id} to another GPU"

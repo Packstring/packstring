@@ -139,12 +139,24 @@ func TestRewriteChatTemplate(t *testing.T) {
 		t.Fatalf("spaces = %q (%v)", got, err)
 	}
 	// A bare flag with no value is replaced whole, and the next flag is kept.
-	got, err = RewriteChatTemplate(`llama-server --chat-template --jinja`, "", `C:	.jinja`)
-	if err != nil || got != `llama-server --chat-template-file "C:	.jinja" --jinja` {
+	got, err = RewriteChatTemplate(`llama-server --chat-template --jinja`, "", `C:\x.jinja`)
+	if err != nil || got != `llama-server --chat-template-file C:\x.jinja --jinja` {
 		t.Fatalf("bare flag = %q (%v)", got, err)
 	}
-	got, err = RewriteChatTemplate(`llama-server --model m.gguf --chat-template`, "", `C:	.jinja`)
-	if err != nil || got != `llama-server --model m.gguf --chat-template-file "C:	.jinja" --jinja` {
+	got, err = RewriteChatTemplate(`llama-server --model m.gguf --chat-template`, "", `C:\x.jinja`)
+	if err != nil || got != `llama-server --model m.gguf --chat-template-file C:\x.jinja --jinja` {
 		t.Fatalf("bare last flag = %q (%v)", got, err)
+	}
+}
+
+func TestRetargetDevicesPreservesSplitFlagsAndChangesBinary(t *testing.T) {
+	raw := `"C:\old dir\llama-server.exe" --model m.gguf --device Vulkan2,Vulkan0 -sm layer -ts 60,40`
+	got, err := RetargetDevices(raw, []string{"CUDA0", "CUDA1"}, `C:\new dir\llama-server.exe`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `"C:\new dir\llama-server.exe" --model m.gguf --device CUDA0,CUDA1 -sm layer -ts 60,40`
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

@@ -71,6 +71,15 @@ func TestFingerprintStale(t *testing.T) {
 	}
 }
 
+func TestQualityCheck(t *testing.T) {
+	if ok, _ := QualityCheck("red red red red red red"); ok {
+		t.Fatal("repeated reply passed")
+	}
+	if ok, _ := QualityCheck("red, green, blue"); !ok {
+		t.Fatal("normal reply failed")
+	}
+}
+
 func TestRenderQuotesOverrideTensor(t *testing.T) {
 	got := Render(Candidate{TensorSplit: []int{60, 40}, MainGPU: 0, Ubatch: 512, OverrideTensor: []string{"blk.0=CUDA0", "blk.1=Vulkan0"}})
 	want := `-ts 60,40 -mg 0 -ub 512 -ot "blk.0=CUDA0;blk.1=Vulkan0"`

@@ -20,6 +20,7 @@ type Settings struct {
 	Generation  int    `json:"generation"`
 	Repetitions int    `json:"repetitions"`
 	Depth       int    `json:"depth,omitempty"`
+	Context     int    `json:"context,omitempty"`
 	FlashAttn   string `json:"flashAttn,omitempty"`
 	CacheTypeK  string `json:"cacheTypeK,omitempty"`
 	CacheTypeV  string `json:"cacheTypeV,omitempty"`
@@ -197,6 +198,9 @@ func ArgsFor(modelPath, device string, s Settings) ([]string, error) {
 	if s.Depth > 0 {
 		args = append(args, "-d", fmt.Sprint(s.Depth))
 	}
+	if s.Context > 0 {
+		args = append(args, "-c", fmt.Sprint(s.Context))
+	}
 	if s.FlashAttn != "" {
 		args = append(args, "-fa", s.FlashAttn)
 	}
@@ -253,6 +257,9 @@ func ArgsForSplit(modelPath string, devices, ratios []string, s Settings) ([]str
 	args := []string{"-m", modelPath, "-dev", strings.Join(devices, "/"), "-sm", "layer", "-ts", strings.Join(ratios, ","), "-p", fmt.Sprint(s.Prompt), "-n", fmt.Sprint(s.Generation), "-r", fmt.Sprint(s.Repetitions)}
 	if s.Depth > 0 {
 		args = append(args, "-d", fmt.Sprint(s.Depth))
+	}
+	if s.Context > 0 {
+		args = append(args, "-c", fmt.Sprint(s.Context))
 	}
 	if s.FlashAttn != "" {
 		args = append(args, "-fa", s.FlashAttn)

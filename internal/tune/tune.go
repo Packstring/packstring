@@ -46,7 +46,34 @@ type Fingerprint struct {
 	ModelMTime     time.Time      `json:"modelMTime"`
 }
 
+type FingerprintState string
+
+const (
+	FingerprintUnknown FingerprintState = "unknown"
+	FingerprintCurrent FingerprintState = "current"
+	FingerprintStale   FingerprintState = "stale"
+)
+
+// Known distinguishes old stored results, which predate fingerprints, from a
+// result that was measured and is now different.
+func (f Fingerprint) Known() bool {
+	return f.BuildTag != "" && f.Backend != "" && len(f.GPUIdentities) > 0
+}
+
+func CompareFingerprint(saved, now Fingerprint) FingerprintState {
+	if !saved.Known() || !now.Known() {
+		return FingerprintUnknown
+	}
+	if saved.Stale(now) {
+		return FingerprintStale
+	}
+	return FingerprintCurrent
+}
+
 func (f Fingerprint) Stale(now Fingerprint) bool {
+	if !f.Known() || !now.Known() {
+		return false
+	}
 	if f.BuildTag != now.BuildTag || !strings.EqualFold(f.Backend, now.Backend) || f.OS != now.OS ||
 		f.ModelPath != now.ModelPath || f.ModelSize != now.ModelSize || !f.ModelMTime.Equal(now.ModelMTime) {
 		return true
@@ -505,3 +532,34 @@ func containsCandidate(a, b Candidate) bool {
 }
 
 func validateFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+// QualityCheck is the tier-1 gate shared by tuning and backend comparisons.
+// A short deterministic response must contain useful text and must not be a
+// single repeated token or character.
+func QualityCheck(output string) (bool, string) {
+	text := strings.TrimSpace(output)
+	if text == "" {
+		return false, "empty reply"
+	}
+	if len([]rune(text)) < 3 {
+		return false, "reply was too short"
+	}
+	words := strings.Fields(text)
+	if len(words) >= 6 {
+		same := 1
+		for i := 1; i < len(words); i++ {
+			if strings.EqualFold(words[i], words[0]) {
+				same++
+			}
+		}
+		if same*2 >= len(words) {
+			return false, "reply repeated the same token"
+		}
+	}
+	for _, r := range []rune(text) {
+		if r != ' ' && strings.Count(text, string(r)) >= len([]rune(text))*3/4 {
+			return false, "reply repeated the same character"
+		}
+	}
+	return true, "passed"
+}

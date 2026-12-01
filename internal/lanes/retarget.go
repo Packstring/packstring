@@ -282,6 +282,24 @@ func RewriteDevices(raw string, devices []string) (string, error) {
 	return out, nil
 }
 
+// RetargetDevices changes the binary and the explicit device list while
+// preserving split and tuning flags. It is used when a measured backend is
+// selected for a model that spans more than one GPU.
+func RetargetDevices(raw string, devices []string, newBinary string) (string, error) {
+	if strings.TrimSpace(newBinary) == "" {
+		return "", errors.New("binary path is empty")
+	}
+	out, err := RewriteDevices(raw, devices)
+	if err != nil {
+		return "", err
+	}
+	sp := spans(out)
+	if len(sp) == 0 {
+		return "", errors.New("empty cmd")
+	}
+	return out[:sp[0].start] + quoteIfNeeded(newBinary) + out[sp[0].end:], nil
+}
+
 // Rewrite replaces tuneable llama-server options in a raw command. It edits
 // only the flag/value spans, so comments, line breaks and unrelated arguments
 // remain in place. Empty settings mean that the option was not supplied.

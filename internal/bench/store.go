@@ -8,32 +8,40 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/packstring/packstring/internal/tune"
 )
 
 const MaxRecords = 500
 
 // Record is one completed prompt/generation benchmark for one build.
 type Record struct {
-	ModelPath        string    `json:"modelPath"`
-	ModelSize        int64     `json:"modelSize"`
-	GPU              int       `json:"gpu"`
-	GPUName          string    `json:"gpuName"`
-	BuildPath        string    `json:"buildPath"`
-	BuildTag         string    `json:"buildTag"`
-	BuildFlavor      string    `json:"buildFlavor"`
-	BuildCommit      string    `json:"buildCommit"`
-	BuildNumber      int       `json:"buildNumber"`
-	Device           string    `json:"device"`
-	Devices          string    `json:"devices,omitempty"`
-	SplitRatio       string    `json:"splitRatio,omitempty"`
-	Preset           string    `json:"preset"`
-	Settings         Settings  `json:"settings"`
-	PromptTokS       float64   `json:"ppTokS"`
-	PromptStddev     float64   `json:"ppStddev"`
-	GenerationTokS   float64   `json:"tgTokS"`
-	GenerationStddev float64   `json:"tgStddev"`
-	PossiblySpilled  bool      `json:"possiblySpilled,omitempty"`
-	Date             time.Time `json:"date"`
+	ModelPath        string           `json:"modelPath"`
+	ModelSize        int64            `json:"modelSize"`
+	GPU              int              `json:"gpu"`
+	GPUName          string           `json:"gpuName"`
+	BuildPath        string           `json:"buildPath"`
+	BuildTag         string           `json:"buildTag"`
+	BuildFlavor      string           `json:"buildFlavor"`
+	BuildCommit      string           `json:"buildCommit"`
+	BuildNumber      int              `json:"buildNumber"`
+	Device           string           `json:"device"`
+	Devices          string           `json:"devices,omitempty"`
+	SplitRatio       string           `json:"splitRatio,omitempty"`
+	Preset           string           `json:"preset"`
+	Settings         Settings         `json:"settings"`
+	PromptTokS       float64          `json:"ppTokS"`
+	PromptStddev     float64          `json:"ppStddev"`
+	GenerationTokS   float64          `json:"tgTokS"`
+	GenerationStddev float64          `json:"tgStddev"`
+	PossiblySpilled  bool             `json:"possiblySpilled,omitempty"`
+	QualityPass      bool             `json:"qualityPass,omitempty"`
+	QualityError     string           `json:"qualityError,omitempty"`
+	Fingerprint      tune.Fingerprint `json:"fingerprint,omitempty"`
+	Stale            bool             `json:"stale,omitempty"`
+	FingerprintState string           `json:"fingerprintState,omitempty"`
+	CurrentBuildTag  string           `json:"currentBuildTag,omitempty"`
+	Date             time.Time        `json:"date"`
 }
 
 func prune(records []Record) []Record {
