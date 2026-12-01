@@ -122,6 +122,7 @@ func main() {
 	cfgSvc.lanes = lanesSvc
 	presetsSvc := NewPresetsService(settings)
 	modelsSvc := NewModelsService(settings, sup, cfgSvc, lanesSvc, presetsSvc)
+	lanesSvc.models = modelsSvc
 	profilesSvc := NewProfilesService(settings, sup, lanesSvc, modelsSvc)
 	benchSvc := NewBenchService(modelsSvc, lanesSvc)
 	logSvc.settings = settings
@@ -130,7 +131,8 @@ func main() {
 	uiSvc := &UIService{st: settings}
 	installSvc := NewInstallerService(settings)
 	remoteSvc := NewRemoteHostsService()
-	catalogSvc := NewCatalogService(lanesSvc, lanSvc, settings, remoteSvc)
+	catalogSvc := NewCatalogService(lanesSvc, lanSvc, settings, remoteSvc, sup)
+	companionSvc := NewCompanionService(sup, lanesSvc, cfgSvc, catalogSvc)
 
 	app := application.New(application.Options{
 		Name:        appName,
@@ -154,6 +156,7 @@ func main() {
 			application.NewService(logSvc),
 			application.NewService(remoteSvc),
 			application.NewService(catalogSvc),
+			application.NewService(companionSvc),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
