@@ -254,6 +254,8 @@ func (s *UsageStore) saveLocked() error {
 		return err
 	}
 	tmpName := tmp.Name()
+	// Safety net; the explicit Close below still reports write errors.
+	defer tmp.Close()
 	keep := false
 	defer func() {
 		if !keep {
@@ -261,15 +263,12 @@ func (s *UsageStore) saveLocked() error {
 		}
 	}()
 	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
 		return err
 	}
 	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {

@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/packstring/packstring/internal/gpu"
@@ -176,6 +177,9 @@ func (st *settingsStore) update(fn func(*Settings)) (Settings, error) {
 	s.DeviceIdentities = cloneDeviceIdentities(s.DeviceIdentities)
 	s.GPUPreferences = maps.Clone(s.GPUPreferences)
 	s.ModelBuildPins = maps.Clone(s.ModelBuildPins)
+	// Slices of structs share their array too: fn editing LANKeys[i] in place
+	// would race with readers holding an earlier copy.
+	s.LANKeys = slices.Clone(s.LANKeys)
 	fn(&s)
 	if err := st.writeLocked(s); err != nil {
 		return st.s, err
