@@ -531,13 +531,15 @@ func extractFile(f *zip.File, target string, remaining uint64) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Safety net for panics; the explicit Close calls below still report
+	// write errors and release the file before os.Remove on Windows.
+	defer out.Close()
 	limit := maxArchiveEntryBytes
 	if remaining < limit {
 		limit = remaining
 	}
 	n, err := io.Copy(out, io.LimitReader(rc, int64(limit+1)))
 	if err != nil {
-		out.Close()
 		return 0, err
 	}
 	if uint64(n) > limit {
