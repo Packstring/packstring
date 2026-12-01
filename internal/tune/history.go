@@ -45,7 +45,13 @@ func OpenHistory(path string) (*History, error) {
 	return h, nil
 }
 
+// errNoHistory is returned by a nil History, so callers need no nil checks.
+var errNoHistory = errors.New("tune history is unavailable")
+
 func (h *History) List(model string) []Version {
+	if h == nil {
+		return nil
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]Version(nil), h.Models[model]...)
@@ -54,6 +60,9 @@ func (h *History) List(model string) []Version {
 // RollbackCommand returns the command recorded before one applied version.
 // The caller still previews and saves it through the config service.
 func (h *History) RollbackCommand(model string, index int) (string, error) {
+	if h == nil {
+		return "", errNoHistory
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	versions := h.Models[model]
@@ -64,6 +73,9 @@ func (h *History) RollbackCommand(model string, index int) (string, error) {
 }
 
 func (h *History) Add(model string, v Version) error {
+	if h == nil {
+		return errNoHistory
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if v.AppliedAt.IsZero() {

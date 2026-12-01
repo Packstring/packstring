@@ -179,3 +179,16 @@ func TestEngineKeepsARealWin(t *testing.T) {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
 }
+
+func TestNilHistoryIsSafe(t *testing.T) {
+	var h *History
+	if h.List("m") != nil {
+		t.Fatal("nil history listed versions")
+	}
+	if err := h.Add("m", Version{}); err == nil {
+		t.Fatal("nil history accepted a version")
+	}
+	if _, err := h.RollbackCommand("m", 0); err == nil {
+		t.Fatal("nil history returned a rollback command")
+	}
+}

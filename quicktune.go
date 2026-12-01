@@ -264,6 +264,8 @@ func uniqueStrings(in []string) []string {
 }
 
 func (m *ModelsService) runQuickTune(ctx context.Context, id string, run *quickTuneRun) {
+	// Release the run's timeout as soon as the tune ends.
+	defer run.cancel()
 	result, err := m.buildAndRunTune(ctx, id)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		m.finishTune(QuickTuneStatus{State: "cancelled", Error: "quick tune cancelled", Progress: QuickTuneProgress{ModelID: id, State: "cancelled", Message: "Quick tune cancelled"}})
@@ -554,9 +556,6 @@ func (m *ModelsService) QuickTuneHistory(id string) []tune.Version {
 	m.tuneMu.Lock()
 	defer m.tuneMu.Unlock()
 	m.ensureTuneHistory()
-	if m.tuneHistory == nil {
-		return nil
-	}
 	return m.tuneHistory.List(id)
 }
 
@@ -846,12 +845,13 @@ func waitTuneHealth(ctx context.Context, base string) error {
 	defer cancel()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
+	client := &http.Client{Timeout: 10 * time.Second}
 	for {
 		req, err := http.NewRequestWithContext(healthCtx, http.MethodGet, base+"/health", nil)
 		if err != nil {
 			return err
 		}
-		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+		resp, err := client.Do(req)
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode/100 == 2 {
