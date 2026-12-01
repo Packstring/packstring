@@ -107,13 +107,13 @@ gh attestation verify <file> --repo Packstring/packstring
 
 ### Optional Windows service
 
-The **Install Windows service** button on the **llama-swap** tab asks for administrator permission. The service starts llama-swap at boot, keeps inference running after the GUI closes or the user logs out, captures logs, restores the last models after a restart, and runs the LAN gateway.
+The **Install Windows service** button on the **llama-swap** page asks for administrator permission. The service starts llama-swap at boot, keeps inference running after the GUI closes or the user logs out, captures logs, restores the last models after a restart, and runs the LAN gateway.
 
 The service runs as the low-rights virtual account `NT SERVICE\PackstringLlamaSwap`, not as LocalSystem. It can read only the llama-swap, build, model, and config paths that Packstring grants during setup.
 
 The service runs its own copy of Packstring from `%ProgramFiles%\Packstring\Service`, and updating the app doesn't update that copy yet. After an update, choose **Uninstall Windows service** and then **Install Windows service** again. Your settings, models and LAN keys are kept.
 
-To remove it, choose **Uninstall Windows service** on the same tab, then approve the administrator prompt. This removes the `PackstringLlamaSwap` service and its executable under `%ProgramFiles%\Packstring\Service`. Windows removes the virtual service account with the service. The service's settings, logs, remembered models and host identity under `%ProgramData%\Packstring` are left behind. Packstring's user data also remains:
+To remove it, choose **Uninstall Windows service** on the same page, then approve the administrator prompt. This removes the `PackstringLlamaSwap` service and its executable under `%ProgramFiles%\Packstring\Service`. Windows removes the virtual service account with the service. The service's settings, logs, remembered models and host identity under `%ProgramData%\Packstring` are left behind. Packstring's user data also remains:
 
 - `%APPDATA%\Packstring` — settings, config, encrypted Hugging Face token, LAN key metadata, presets, and host data.
 - `%LOCALAPPDATA%\Packstring` — downloaded builds, logs, history, benchmarks, and calibration data.

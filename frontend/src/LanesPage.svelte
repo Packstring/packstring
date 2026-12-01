@@ -424,6 +424,7 @@
   };
   const loaded = (m: Model) => m.state === 'ready' || m.state === 'starting';
   const stateLabel = (m: Model) => m.state || 'stopped';
+  const stateTone = (m: Model) => (m.state === 'ready' ? 'ok' : m.state === 'starting' || m.state === 'stopping' ? 'warn' : '');
   const loadStages = ['starting', 'loading-weights', 'allocating-kv-cache', 'warming-up', 'ready'];
   const loadStageIndex = (m: Model) => Math.max(0, loadStages.indexOf(m.loadStage || 'starting'));
   const loadStageLabel = (m: Model) => {
@@ -453,115 +454,6 @@
   );
 </script>
 
-<section class="panel gpu-settings">
-  <details>
-    <summary><strong>GPU headroom</strong> <span class="muted small">VRAM kept free on each card before a model loads</span></summary>
-    <p class="muted small">Vision models add 512 MiB for the projector. A load that clearly won't fit is refused; a tight fit loads with a warning.</p>
-    {#if preferenceError}<p class="err small">{preferenceError}</p>{/if}
-    {#if preferenceMessage}<p class="ok small">{preferenceMessage}</p>{/if}
-    <div class="gpu-preferences">
-      {#each view?.gpuSettings ?? [] as setting (settingKey(setting))}
-        {@const d = drafts[settingKey(setting)]}
-        {#if d}
-          <div class="gpu-preference">
-            <div class="row between"><strong>{setting.gpu.name}</strong>{#if setting.gpu.integrated}<span class="tag amd">iGPU</span>{/if}</div>
-            <label class="small">Headroom (MiB)
-              <input class="num" type="number" min="256" max="65536" step="256" bind:value={d.headroomMiB} />
-            </label>
-            {#if setting.gpu.integrated}
-              <label class="small"><input type="checkbox" bind:checked={d.allowIntegrated} /> allow this iGPU as a placement target</label>
-            {/if}
-            <button class="small" disabled={preferenceBusy} onclick={() => saveGPUPreference(setting)}>Save</button>
-          </div>
-        {/if}
-      {:else}
-        <span class="muted small">No GPUs detected yet.</span>
-      {/each}
-    </div>
-  </details>
-</section>
-
-<section class="panel profiles-panel">
-  <div class="row between">
-    <div>
-      <h2>Workload profiles</h2>
-      <p class="muted small">Save which models should be loaded together. Switching always shows a preview first.</p>
-    </div>
-  </div>
-  {#if profileError}<p class="err">{profileError}</p>{/if}
-  {#if profileMessage}<p class="ok small">{profileMessage}</p>{/if}
-  <div class="profile-create">
-    <input bind:value={profileName} placeholder="Profile name" aria-label="New profile name" />
-    <input bind:value={profileNote} placeholder="Optional note" aria-label="Profile note" />
-    <button class="primary" disabled={profileBusy} onclick={createProfile}>Create from loaded</button>
-  </div>
-  {#if profiles.length}
-    <div class="schedule-box">
-      <div class="row between">
-        <div>
-          <h3>Schedule</h3>
-          <p class="muted small">A profile stays active until the next scheduled time, including overnight.</p>
-        </div>
-        {#if scheduleStatus.nextChange}
-          <span class="muted small">Next: {scheduleStatus.nextProfile} at {scheduleTimeLabel(scheduleStatus.nextChange)}</span>
-        {/if}
-      </div>
-      {#if scheduleStatus.lastResult}<p class="ok small">{scheduleStatus.lastResult}</p>{/if}
-      <div class="schedule-editor">
-        <select bind:value={scheduleProfile} aria-label="Scheduled profile">
-          {#each profiles as p (p.name)}<option value={p.name}>{p.name}</option>{/each}
-        </select>
-        <input type="time" bind:value={scheduleTime} aria-label="Schedule start time" />
-        <div class="schedule-days" aria-label="Schedule weekdays">
-          {#each dayNames as day, i}
-            <label class="small"><input type="checkbox" checked={scheduleDays.includes(i)} onchange={(e) => toggleScheduleDay(i, e.currentTarget.checked)} /> {day}</label>
-          {/each}
-        </div>
-        <label class="small"><input type="checkbox" bind:checked={scheduleEnabled} /> Enabled</label>
-        <button class="primary" disabled={profileBusy} onclick={saveSchedule}>{editingSchedule < 0 ? 'Add schedule' : 'Save schedule'}</button>
-        {#if editingSchedule >= 0}<button disabled={profileBusy} onclick={cancelScheduleEdit}>Cancel edit</button>{/if}
-      </div>
-      {#if schedules.length}
-        <div class="schedules">
-          {#each schedules as entry, i (i)}
-            <div class="schedule-row">
-              <span class:muted={!entry.enabled}><strong>{entry.profileName}</strong> · {(entry.days ?? []).map((d) => dayNames[d]).join(', ')} · {entry.startTime}{entry.enabled ? '' : ' · disabled'}</span>
-              <div class="row"><button disabled={profileBusy} onclick={() => editSchedule(i)}>Edit</button><button class="remove" disabled={profileBusy} onclick={() => deleteSchedule(i)}>Remove</button></div>
-            </div>
-          {/each}
-        </div>
-      {:else}
-        <p class="muted small">No schedule entries yet.</p>
-      {/if}
-    </div>
-  {/if}
-  {#if profiles.length}
-    <div class="profiles">
-      {#each profiles as p (p.name)}
-        <div class="profile-card">
-          <div class="row between">
-            <strong>{p.name}</strong>
-            <div class="row">
-              <button disabled={profileBusy} onclick={() => previewProfile(p.name)}>Preview switch</button>
-              <button class="remove" disabled={profileBusy} onclick={() => deleteProfile(p)}>Delete</button>
-            </div>
-          </div>
-          {#if p.note}<p class="muted small">{p.note}</p>{/if}
-          <div class="profile-models">
-            {#each allModels as m (m.id)}
-              <label class="small"><input type="checkbox" checked={selectedProfile(p).includes(m.id)} onchange={(e) => toggleProfileModel(p, m.id, e.currentTarget.checked)} /> {m.name || m.id}</label>
-            {:else}
-              <span class="muted small">No models in config.yaml.</span>
-            {/each}
-          </div>
-          <button class="save-profile" disabled={profileBusy} onclick={() => saveEditedProfile(p)}>Save model list</button>
-        </div>
-      {/each}
-    </div>
-  {:else}
-    <p class="muted small">No profiles yet. Create one from the models that are loaded now.</p>
-  {/if}
-</section>
 
 {#if pendingProfile}
   {@const unload = pendingProfile.unload ?? []}
@@ -606,7 +498,7 @@
 
 {#snippet card(m: Model, laneGPU: GPU | null)}
   <div
-    class="card"
+    class="model"
     class:on={loaded(m)}
     class:draggable={movable(m)}
     class:dragging={dragging?.id === m.id}
@@ -619,7 +511,7 @@
   >
     <div class="row between">
       <strong title={m.id}>{#if movable(m)}<span class="grip" aria-hidden="true">⠿</span>{/if}{m.name || m.id}</strong>
-      <span class="state {m.state || 'stopped'}">{moving === m.id ? 'moving…' : stateLabel(m)}</span>
+      <span class="badge {stateTone(m)}">{moving === m.id ? 'moving…' : stateLabel(m)}</span>
     </div>
     <div class="muted small meta">
       {#if m.name}<span>{m.id}</span>{/if}
@@ -652,7 +544,7 @@
     {#each m.deviceWarnings ?? [] as warning}
       <div class="device-warning" role="alert">
         <p>{warning.message}</p>
-        <button class="primary" disabled={moving !== null} onclick={() => fixDevice(m)}>Fix</button>
+        <button class="primary sm" disabled={moving !== null} onclick={() => fixDevice(m)}>Fix</button>
       </div>
     {/each}
     {#if diagOf(m.id)}
@@ -676,13 +568,13 @@
     <div class="row">
       {#if view?.running}
         {#if loaded(m) || m.state === 'stopping'}
-          <button disabled={busy[m.id] || m.state === 'stopping'} onclick={() => act(m, LanesService.Unload)}>Unload</button>
+          <button class="sm" disabled={busy[m.id] || m.state === 'stopping'} onclick={() => act(m, LanesService.Unload)}>Unload</button>
         {:else}
-          <button disabled={busy[m.id]} onclick={() => act(m, LanesService.Load)}>Load</button>
+          <button class="sm" disabled={busy[m.id]} onclick={() => act(m, LanesService.Load)}>Load</button>
         {/if}
       {/if}
       {#if movable(m)}
-        <button onclick={() => (tuningModelID = m.id)}>Tune settings</button>
+        <button class="sm" onclick={() => (tuningModelID = m.id)}>Tune settings</button>
         <select
           class="move"
           aria-label="Move {m.id} to another GPU"
@@ -697,7 +589,7 @@
         </select>
       {/if}
       <button
-        class="remove"
+        class="remove ghost sm"
         class:pushed={!movable(m)}
         disabled={moving !== null || removing !== null}
         aria-label="Remove {m.id} from the config"
@@ -712,21 +604,25 @@
           The model file stays on disk, and Config → History can undo this.
         </p>
         <div class="row">
-          <button class="danger" onclick={() => remove(m)}>Remove</button>
-          <button onclick={() => (confirmRemove = null)}>Cancel</button>
+          <button class="danger sm" onclick={() => remove(m)}>Remove</button>
+          <button class="sm" onclick={() => (confirmRemove = null)}>Cancel</button>
         </div>
       </div>
     {/if}
   </div>
 {/snippet}
 
-<section class="panel">
-  <div class="row between">
-    <h2>GPU lanes</h2>
-    {#if view && !view.running}
-      <span class="muted small">llama-swap isn't running: states are unknown and Load is off</span>
-    {/if}
+<header class="page-head">
+  <div>
+    <h1>GPU lanes</h1>
+    <p>Which models run on which GPU. Drag a model onto another GPU to move it.</p>
   </div>
+  {#if view && !view.running}
+    <span class="badge warn">llama-swap isn't running: states are unknown and Load is off</span>
+  {/if}
+</header>
+
+<section class="lanes-section">
   {#if view?.error}<p class="err">{view.error}</p>{/if}
   {#if actionError}<p class="err">{actionError}</p>{/if}
   {#if moveNote}<p class="ok small">{moveNote}</p>{/if}
@@ -843,10 +739,120 @@
 
     {#if total === 0 && !view.error}
       <p class="muted">
-        No models in llama-swap yet. Use <strong>+ Add model</strong> on a GPU, the Models tab, or edit
+        No models in llama-swap yet. Use <strong>+ Add model</strong> on a GPU, the Library page, or edit
         <button class="link" onclick={() => onOpenConfig?.()}>config.yaml</button> by hand.
       </p>
     {/if}
+  {/if}
+</section>
+
+<section class="panel gpu-settings">
+  <details>
+    <summary><h2>GPU headroom</h2> <span class="muted small">VRAM kept free on each card before a model loads</span></summary>
+    <p class="muted small">Vision models add 512 MiB for the projector. A load that clearly won't fit is refused; a tight fit loads with a warning.</p>
+    {#if preferenceError}<p class="err small">{preferenceError}</p>{/if}
+    {#if preferenceMessage}<p class="ok small">{preferenceMessage}</p>{/if}
+    <div class="gpu-preferences">
+      {#each view?.gpuSettings ?? [] as setting (settingKey(setting))}
+        {@const d = drafts[settingKey(setting)]}
+        {#if d}
+          <div class="gpu-preference">
+            <div class="row between"><strong>{setting.gpu.name}</strong>{#if setting.gpu.integrated}<span class="badge">iGPU</span>{/if}</div>
+            <label class="small">Headroom (MiB)
+              <input class="num" type="number" min="256" max="65536" step="256" bind:value={d.headroomMiB} />
+            </label>
+            {#if setting.gpu.integrated}
+              <label class="small"><input type="checkbox" bind:checked={d.allowIntegrated} /> Allow this iGPU as a placement target</label>
+            {/if}
+            <button class="sm" disabled={preferenceBusy} onclick={() => saveGPUPreference(setting)}>Save</button>
+          </div>
+        {/if}
+      {:else}
+        <span class="muted small">No GPUs detected yet.</span>
+      {/each}
+    </div>
+  </details>
+</section>
+
+<section class="panel profiles-panel">
+  <div class="card-head">
+    <div>
+      <h2>Workload profiles</h2>
+      <p>Save which models should be loaded together. Switching always shows a preview first.</p>
+    </div>
+  </div>
+  {#if profileError}<p class="err">{profileError}</p>{/if}
+  {#if profileMessage}<p class="ok small">{profileMessage}</p>{/if}
+  <div class="profile-create">
+    <input bind:value={profileName} placeholder="Profile name" aria-label="New profile name" />
+    <input bind:value={profileNote} placeholder="Optional note" aria-label="Profile note" />
+    <button class="primary" disabled={profileBusy} onclick={createProfile}>Create from loaded</button>
+  </div>
+  {#if profiles.length}
+    <div class="schedule-box">
+      <div class="row between">
+        <div>
+          <h3>Schedule</h3>
+          <p class="muted small">A profile stays active until the next scheduled time, including overnight.</p>
+        </div>
+        {#if scheduleStatus.nextChange}
+          <span class="muted small">Next: {scheduleStatus.nextProfile} at {scheduleTimeLabel(scheduleStatus.nextChange)}</span>
+        {/if}
+      </div>
+      {#if scheduleStatus.lastResult}<p class="ok small">{scheduleStatus.lastResult}</p>{/if}
+      <div class="schedule-editor">
+        <select bind:value={scheduleProfile} aria-label="Scheduled profile">
+          {#each profiles as p (p.name)}<option value={p.name}>{p.name}</option>{/each}
+        </select>
+        <input type="time" bind:value={scheduleTime} aria-label="Schedule start time" />
+        <div class="schedule-days" aria-label="Schedule weekdays">
+          {#each dayNames as day, i}
+            <label class="small"><input type="checkbox" checked={scheduleDays.includes(i)} onchange={(e) => toggleScheduleDay(i, e.currentTarget.checked)} /> {day}</label>
+          {/each}
+        </div>
+        <label class="small"><input type="checkbox" bind:checked={scheduleEnabled} /> Enabled</label>
+        <button class="primary" disabled={profileBusy} onclick={saveSchedule}>{editingSchedule < 0 ? 'Add schedule' : 'Save schedule'}</button>
+        {#if editingSchedule >= 0}<button disabled={profileBusy} onclick={cancelScheduleEdit}>Cancel edit</button>{/if}
+      </div>
+      {#if schedules.length}
+        <div class="schedules">
+          {#each schedules as entry, i (i)}
+            <div class="schedule-row">
+              <span class:muted={!entry.enabled}><strong>{entry.profileName}</strong> · {(entry.days ?? []).map((d) => dayNames[d]).join(', ')} · {entry.startTime}{entry.enabled ? '' : ' · disabled'}</span>
+              <div class="row"><button class="sm" disabled={profileBusy} onclick={() => editSchedule(i)}>Edit</button><button class="ghost sm" disabled={profileBusy} onclick={() => deleteSchedule(i)}>Remove</button></div>
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <p class="muted small">No schedule entries yet.</p>
+      {/if}
+    </div>
+  {/if}
+  {#if profiles.length}
+    <div class="profiles">
+      {#each profiles as p (p.name)}
+        <div class="profile-card">
+          <div class="row between">
+            <strong>{p.name}</strong>
+            <div class="row">
+              <button class="sm" disabled={profileBusy} onclick={() => previewProfile(p.name)}>Preview switch</button>
+              <button class="ghost sm" disabled={profileBusy} onclick={() => deleteProfile(p)}>Delete</button>
+            </div>
+          </div>
+          {#if p.note}<p class="muted small">{p.note}</p>{/if}
+          <div class="profile-models">
+            {#each allModels as m (m.id)}
+              <label class="small"><input type="checkbox" checked={selectedProfile(p).includes(m.id)} onchange={(e) => toggleProfileModel(p, m.id, e.currentTarget.checked)} /> {m.name || m.id}</label>
+            {:else}
+              <span class="muted small">No models in config.yaml.</span>
+            {/each}
+          </div>
+          <button class="save-profile sm" disabled={profileBusy} onclick={() => saveEditedProfile(p)}>Save model list</button>
+        </div>
+      {/each}
+    </div>
+  {:else}
+    <p class="muted small">No profiles yet. Create one from the models that are loaded now.</p>
   {/if}
 </section>
 
@@ -855,119 +861,112 @@
 {/if}
 
 <style>
-  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: grid; gap: 12px; }
-  h2 { font-size: 16px; }
-  h3 { font-size: 14px; margin-top: 8px; }
-  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .row button { white-space: nowrap; }
-  .row select.move { flex: 1 1 120px; min-width: 0; }
-  .between { justify-content: space-between; }
-  .muted { color: var(--muted); }
-  .small { font-size: 12px; }
-  .err { color: var(--err); margin: 0; }
-  .diag { border: 1px solid color-mix(in srgb, var(--err) 45%, transparent); background: color-mix(in srgb, var(--err) 7%, transparent); border-radius: 8px; padding: 8px 10px; display: grid; gap: 4px; font-size: 12px; }
-  .diag-title { margin: 0; font-weight: 600; color: var(--err); font-size: 13px; }
-  .diag ul { margin: 0; padding-left: 18px; }
-  .diag details summary { cursor: pointer; color: var(--muted); }
-  .diag pre { margin: 4px 0 0; padding: 4px 6px; background: var(--code-bg); border-radius: 4px; white-space: pre-wrap; word-break: break-all; font-size: 11px; }
-  .diag .link { justify-self: start; }
-  .warn { color: var(--warn); }
-  code { font-size: 12px; }
+  h3 { font-size: var(--fs-md); margin-top: var(--sp-2); }
   p { margin: 0; }
+  code { font-size: var(--fs-sm); }
+  .row { flex-wrap: wrap; }
+  .row select.move { flex: 1 1 120px; min-width: 0; }
+  .err, .ok { margin: 0; }
+  .note { font-size: var(--fs-sm); color: var(--warn); }
 
-  .lanes { display: grid; grid-template-columns: repeat(var(--n), minmax(240px, 1fr)); gap: 12px; overflow-x: auto; }
+  .lanes-section { display: grid; gap: var(--sp-3); }
+  .lanes { display: grid; grid-template-columns: repeat(var(--n), minmax(260px, 1fr)); gap: var(--sp-3); overflow-x: auto; }
   /* minmax(0, 1fr): the column fits the lane instead of growing to the widest
      unbreakable content (a long model name), which pushed everything past the edge. */
-  .lane { min-width: 0; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 8px; align-content: start; background: var(--bg); }
-  .lane-head { display: grid; gap: 6px; padding-bottom: 4px; min-width: 0; }
+  .lane {
+    min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); align-content: start;
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-3); box-shadow: var(--shadow-sm);
+  }
+  .lane-head { display: grid; gap: 6px; padding-bottom: var(--sp-1); min-width: 0; }
   .capacity-warning { overflow-wrap: anywhere; }
-  .empty { padding: 12px 0; text-align: center; }
-  .others { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
-  .others li { display: flex; justify-content: space-between; gap: 8px; }
+  .empty { padding: var(--sp-3) 0; text-align: center; }
+  .others { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: var(--fs-sm); color: var(--muted); }
+  .others li { display: flex; justify-content: space-between; gap: var(--sp-2); }
   .others li.app { color: var(--warn); }
   .others .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
   .others .mib { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .lane.can-drop { outline: 2px dashed var(--border-strong); outline-offset: -2px; }
+  .lane.drop { outline: 2px dashed var(--accent); outline-offset: -2px; background: var(--accent-soft); }
 
-  .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; text-transform: uppercase; white-space: nowrap; }
-  .tag.amd { color: var(--amd); }
-  .tag.nvidia { color: var(--nvidia); }
-  .bar { height: 8px; border-radius: 4px; background: var(--code-bg); overflow: hidden; }
-  .fill { height: 100%; background: var(--accent); transition: width 0.4s; }
+  .bar { height: 6px; border-radius: var(--r-pill); background: var(--surface-2); overflow: hidden; }
+  .fill { height: 100%; background: var(--accent); border-radius: var(--r-pill); transition: width 0.4s; }
 
-  .card { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--panel); display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
-  .card.draggable { cursor: grab; }
-  .card.dragging { opacity: 0.4; }
-  .card.moving { opacity: 0.6; pointer-events: none; }
-  .grip { color: var(--muted); margin-right: 6px; font-weight: 400; }
-  .lane.can-drop { outline: 2px dashed var(--border); outline-offset: -2px; }
-  .lane.drop { outline: 2px dashed var(--accent); outline-offset: -2px; background: var(--panel); }
-  button.remove { color: var(--muted); }
+  /* One model in a lane. A loaded model gets a green edge. */
+  .model {
+    min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px;
+    border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3);
+    background: var(--surface);
+  }
+  .model.on { border-left: 3px solid var(--ok); padding-left: calc(var(--sp-3) - 2px); }
+  .model.draggable { cursor: grab; }
+  .model.draggable:hover { border-color: var(--border-strong); }
+  .model.on.draggable:hover { border-left-color: var(--ok); }
+  .model.dragging { opacity: 0.4; }
+  .model.moving { opacity: 0.6; pointer-events: none; }
+  .model strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .grip { color: var(--subtle); margin-right: 6px; font-weight: 400; }
+  .meta { display: flex; flex-wrap: wrap; gap: 2px var(--sp-3); }
   button.remove.pushed { margin-left: auto; }
-  button.danger { color: var(--err); border-color: var(--err); }
-  .confirm { border: 1px solid var(--err); border-radius: 6px; padding: 8px; display: grid; gap: 6px; }
+  select.move { min-width: 0; max-width: 60%; padding: 2px 6px; color: var(--muted); font-size: var(--fs-sm); margin-left: auto; }
+  .confirm { border: 1px solid var(--err); background: var(--err-soft); border-radius: var(--r-md); padding: var(--sp-2); display: grid; gap: 6px; }
   .confirm strong { white-space: normal; }
-  select.move { min-width: 0; max-width: 60%; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--muted); font-size: 12px; margin-left: auto; }
-  .ok { color: var(--ok); margin: 0; }
-  .card.on { border-color: var(--ok); }
-  .card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .meta { display: flex; flex-wrap: wrap; gap: 4px 10px; }
-  .note { font-size: 12px; color: var(--warn); }
-  .device-warning { border: 1px solid var(--warn); border-radius: 6px; padding: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--warn); font-size: 12px; }
-  .device-warning p { margin: 0; overflow-wrap: anywhere; }
-  .state { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
-  .state.ready { color: var(--ok); border-color: var(--ok); }
-  .state.starting, .state.stopping { color: var(--warn); border-color: var(--warn); }
-  .load-progress { display: grid; gap: 5px; color: var(--accent); font-size: 12px; }
+  .device-warning { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: var(--r-md); padding: var(--sp-2); display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); color: var(--warn); font-size: var(--fs-sm); }
+  .device-warning p { overflow-wrap: anywhere; }
+  .diag { border: 1px solid color-mix(in srgb, var(--err) 45%, transparent); background: var(--err-soft); border-radius: var(--r-md); padding: var(--sp-2) 10px; display: grid; gap: var(--sp-1); font-size: var(--fs-sm); }
+  .diag-title { font-weight: 600; color: var(--err); font-size: var(--fs-md); }
+  .diag ul { margin: 0; padding-left: 18px; }
+  .diag details summary { cursor: pointer; color: var(--muted); }
+  .diag pre { margin: var(--sp-1) 0 0; padding: var(--sp-1) 6px; background: var(--code-bg); border-radius: var(--r-sm); white-space: pre-wrap; word-break: break-all; font-size: var(--fs-xs); }
+  .diag .link { justify-self: start; }
+  .load-progress { display: grid; gap: 5px; color: var(--accent); font-size: var(--fs-sm); }
   .load-progress-text { font-variant-numeric: tabular-nums; }
-  .load-steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
-  .load-steps span { height: 4px; border-radius: 3px; background: var(--border); }
+  .load-steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--sp-1); }
+  .load-steps span { height: 4px; border-radius: var(--r-pill); background: var(--border); }
   .load-steps span.done { background: var(--muted); }
   .load-steps span.current { background: var(--accent); }
 
-  .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
-  .split { display: grid; gap: 4px; }
-  .split-lane { margin-top: 12px; }
+  .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--sp-3); }
+  .split { display: grid; gap: var(--sp-1); }
   /* One full-width card per split model: it spans the lanes above it. */
-  .split-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .split-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); }
   /* Keep "Move to…" the size it is in a lane instead of stretching across. */
   .split-list .row select.move { flex: 0 1 200px; }
-  button { padding: 4px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); cursor: pointer; }
-  button:disabled { opacity: 0.5; cursor: default; }
-  button.add { border-style: dashed; color: var(--muted); background: none; padding: 8px; }
-  button.add:hover { color: var(--accent); border-color: var(--accent); }
-  button.link { border: none; background: none; padding: 0; color: var(--accent); text-decoration: underline; }
+  button.add { border: 1px dashed var(--border-strong); color: var(--muted); background: none; padding: 6px; font-size: var(--fs-sm); }
+  button.add:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 
-  .profiles-panel { margin-bottom: 0; }
-  .gpu-settings { margin-bottom: 0; }
-  .gpu-preferences { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
-  .gpu-preference { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 7px; }
+  .profiles-panel { display: grid; gap: var(--sp-3); }
+  .profiles-panel .card-head { margin-bottom: 0; }
+  .profile-create { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+  .profile-create input { min-width: 180px; flex: 1 1 180px; }
+  .profiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--sp-3); }
+  .profile-card { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-3); display: grid; gap: var(--sp-2); }
+  .profile-models { display: grid; gap: var(--sp-1); max-height: 150px; overflow: auto; }
+  .gpu-settings summary { cursor: pointer; display: flex; align-items: baseline; gap: 10px; }
+  .gpu-settings summary h2 { display: inline; margin: 0; }
+  .gpu-settings details[open] summary { margin-bottom: var(--sp-2); }
+  .gpu-preferences { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--sp-3); margin-top: var(--sp-2); }
+  .gpu-preference { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-3); display: grid; gap: var(--sp-2); }
   .gpu-preference label { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
-  .gpu-preference input.num { width: 100px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); color: var(--text); }
-  .profile-create { display: flex; gap: 8px; flex-wrap: wrap; }
-  .profile-create input { min-width: 180px; flex: 1 1 180px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .profiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
-  .profile-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 8px; }
-  .profile-models { display: grid; gap: 4px; max-height: 150px; overflow: auto; }
+  .gpu-preference input.num { width: 100px; }
+  .gpu-preference button { justify-self: start; }
   .profile-models label { overflow-wrap: anywhere; }
   .save-profile { justify-self: start; }
-  .schedule-box { border-top: 1px solid var(--border); padding-top: 12px; display: grid; gap: 8px; }
-  .schedule-editor { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .schedule-editor select, .schedule-editor input[type="time"] { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+  .schedule-box { border-top: 1px solid var(--border); padding-top: var(--sp-3); display: grid; gap: var(--sp-2); }
+  .schedule-editor { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; }
   .schedule-days { display: flex; gap: 6px; flex-wrap: wrap; }
   .schedule-days label { white-space: nowrap; }
   .schedules { display: grid; gap: 5px; }
-  .schedule-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+  .schedule-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); border: 1px solid var(--border); border-radius: var(--r-md); padding: 6px var(--sp-2); }
   .schedule-row > span { min-width: 0; overflow-wrap: anywhere; }
-  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 70; padding: 16px; }
-  .dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; max-width: 680px; width: 100%; display: grid; gap: 12px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.25); }
-  .dialog h2 { margin: 0; font-size: 16px; }
-  .dialog p { margin: 0; }
+
+  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 70; padding: var(--sp-4); }
+  .dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-4) var(--sp-5); max-width: 680px; width: 100%; display: grid; gap: var(--sp-3); box-shadow: var(--shadow-lg); }
+  .dialog h2 { margin: 0; }
   .profile-columns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-  .profile-columns > div { min-width: 0; border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
-  .profile-columns ul, .profile-vram { margin: 5px 0 0; padding-left: 18px; font-size: 12px; overflow-wrap: anywhere; }
-  .warnings { margin: 0; padding-left: 18px; color: var(--warn); font-size: 12px; }
-  .busy-warning { border: 1px solid var(--warn); border-radius: 6px; padding: 8px; display: grid; gap: 5px; color: var(--warn); }
-  .buttons { display: flex; gap: 8px; justify-content: flex-end; }
+  .profile-columns > div { min-width: 0; border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-2); }
+  .profile-columns ul, .profile-vram { margin: 5px 0 0; padding-left: 18px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+  .warnings { margin: 0; padding-left: 18px; color: var(--warn); font-size: var(--fs-sm); }
+  .busy-warning { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: var(--r-md); padding: var(--sp-2); display: grid; gap: 5px; color: var(--warn); }
+  .buttons { display: flex; gap: var(--sp-2); justify-content: flex-end; }
   @media (max-width: 620px) { .profile-columns { grid-template-columns: 1fr; } }
 </style>

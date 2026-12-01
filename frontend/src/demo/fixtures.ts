@@ -121,10 +121,15 @@ export const supervisor = (): M.SupervisorInfo => ({
   binary: 'C:\\Packstring\\llama-swap\\llama-swap.exe', version: 'v171', versionWarning: '', config: 'C:\\Packstring\\config.yaml', serviceInstalled: false,
 });
 
-const fit = (gpu: number, free: number, need: number) => ({ gpu, name: gpus[gpu].name, freeMiB: free, totalMiB: gpus[gpu].totalMiB, needMiB: need, fits: need <= free, verdict: need <= free ? 'fits' : 'too-big' });
+// Free VRAM now and the card's total, so a model can fit now, fit once llama-swap
+// unloads others, or be too large for the card.
+const fit = (gpu: number, free: number, need: number): M.GPUFit => ({
+  gpu, needMiB: need, availableMiB: free, headroomMiB: 1024, marginMiB: free - 1024 - need, source: 'estimated',
+  status: need + 1024 <= free ? 'fits' : need <= free ? 'tight' : need <= (gpus[gpu]?.totalMiB ?? 0) - 600 ? 'fits-when-free' : 'wont-fit',
+});
 const lib = (file: string, name: string, arch: string, params: string, quant: string, fileMiB: number, need: number, inConfig: string[] | null, experts = 0): M.LibraryModel => ({
   path: `${MODELS}\\${file}`, name, folder: MODELS, root: MODELS, fileMiB, mmproj: '', arch, params, quant, maxCtx: 131072, needMiB: need,
-  fits: [fit(0, 24000, need), fit(1, 15800, need)] as unknown as M.GPUFit[], overall: need < 15800 ? 'fits' : need < 24000 ? 'some' : 'split', inConfig, layers: 48, experts,
+  fits: [fit(0, 9000, need), fit(1, 15800, need)], overall: need <= 15800 ? 'fits' : need <= 23900 ? 'fits-when-free' : 'split', inConfig, layers: 48, experts,
 });
 export const library = (): M.LibraryView => ({
   defaultCtx: 16384, gpus, hidden: [],
@@ -216,3 +221,86 @@ export const configView = (): M.ConfigView => ({
     { id: 'gemma-3-12b', name: 'Gemma 3 12B', description: '', cmd: '', env: null, ttl: 0, aliases: null, unlisted: false, capacities: null, macros: null, line: 9 },
   ],
 });
+
+const GB = 1e9;
+const quant = (label: string, gb: number, parts = 1): HF.Quant => ({
+  id: label, label, sizeMiB: Math.round((gb * GB) / 1048576), bytes: gb * GB,
+  files: Array.from({ length: parts }, (_, i) => ({ path: `${label}/Qwen3-30B-A3B-${label}-0000${i + 1}.gguf`, size: (gb * GB) / parts, sha256: '' })),
+});
+const qfit = (need: number, overall: string, statuses: string[]): M.QuantFit => ({
+  done: true, needMiB: need, expertCount: 128, overall, error: '', fits: statuses.map((status, gpu) => ({ gpu, needMiB: need, availableMiB: 0, headroomMiB: 1024, marginMiB: 0, source: 'estimated', status })),
+});
+export const exploreDetail = (id: string): M.ExploreDetail => ({
+  id, author: id.split('/')[0], name: id.split('/')[1] ?? id, downloads: 412000, likes: 310, updated: ago(86400 * 20),
+  gated: false, pipeline: 'text-generation', tags: ['gguf', 'moe'], vision: false, params: 30.5e9, arch: 'qwen3moe', maxCtx: 40960,
+  license: 'apache-2.0', tools: true, reasoning: true,
+  quants: [quant('Q3_K_M', 14.7), quant('Q4_K_M', 18.6), quant('Q5_K_M', 21.7), quant('Q6_K', 25.1), quant('Q8_0', 32.5, 2)],
+  helpers: [], mmproj: [], webURL: `https://huggingface.co/${id}`,
+  fits: {
+    Q3_K_M: qfit(15800, 'fits', ['fits', 'fits', 'wont-fit']),
+    Q4_K_M: qfit(19700, 'fits', ['fits', 'fits-when-free', 'wont-fit']),
+    Q5_K_M: qfit(22800, 'fits', ['fits', 'wont-fit', 'wont-fit']),
+    Q6_K: qfit(26200, 'split', ['wont-fit', 'wont-fit', 'wont-fit']),
+    Q8_0: qfit(33600, 'split', ['wont-fit', 'wont-fit', 'wont-fit']),
+  },
+  recommended: 'Q4_K_M', inLibrary: { Q4_K_M: `${MODELS}\\Qwen3-30B-A3B-Q4_K_M.gguf` },
+  folders: [{ path: MODELS, source: 'Packstring', exists: true }], gpus, defaultCtx: 32768,
+});
+export const exploreDownloads = (): M.ModelDownload[] => [
+  { key: 'dl-1', repo: 'unsloth/Qwen3-30B-A3B-GGUF', quant: 'Q5_K_M', label: 'Q5_K_M', folder: MODELS, done: 9.4 * GB, total: 21.7 * GB, file: 'Qwen3-30B-A3B-Q5_K_M.gguf', state: 'running', error: '', path: '' },
+];
+export const exploreReadme = `# Qwen3-30B-A3B GGUF
+
+Quantised GGUF files of **Qwen3-30B-A3B**, a mixture-of-experts model with 30.5B parameters, of which 3.3B are active per token.
+
+| Quant | Size | Notes |
+|---|---|---|
+| Q4_K_M | 18.6 GB | Good default |
+| Q5_K_M | 21.7 GB | Higher quality |
+| Q8_0 | 32.5 GB | Near lossless |
+`;
+
+// A made-up paired Linux host for the host page (#host:workstation).
+const rgpu = (id: string, name: string, vendor: string, totalMiB: number, usedMiB: number, util: number, temp: number, power: number) => ({
+  id, name, vendor, totalMiB, integrated: false, available: true,
+  sample: { memoryAvailable: true, usedMiB, freeMiB: totalMiB - usedMiB, utilAvailable: true, utilPct: util, tempAvailable: true, tempC: temp, powerAvailable: true, powerW: power },
+});
+const rmodel = (id: string, name: string, gpu: string, state: string, measured: number, estimated = 0) => ({
+  id, name, gpuIds: [gpu], backend: 'llama.cpp Vulkan', state, notes: [], loadStage: '', estimatedMiB: estimated, measuredMiB: measured,
+});
+export const remoteSnapshot = (hostId: string): M.RemoteSnapshot => {
+  const meta = { hostId, agentVersion: '0.6.0', observedAt: ago(2), snapshotGeneration: 42 };
+  const g0 = rgpu('gpu0', 'NVIDIA GeForce RTX 3090', 'nvidia', 24576, 18900, 37, 61, 212);
+  const g1 = rgpu('gpu1', 'NVIDIA GeForce RTX 3060', 'nvidia', 12288, 2100, 0, 38, 19);
+  return {
+    hostId, fetchedAt: ago(1),
+    info: { ...meta, displayName: 'Workstation', os: 'Ubuntu 24.04', apiMin: 1, apiMax: 1, capabilities: ['lanes', 'models', 'logs'] },
+    health: { ...meta, agent: 'healthy', llamaSwap: 'healthy', gateway: 'healthy' },
+    gpus: { ...meta, gpus: [g0, g1] },
+    lanes: {
+      ...meta,
+      lanes: [
+        { gpu: { id: 'gpu0', name: g0.name }, models: [rmodel('qwen3-32b', 'Qwen3 32B', 'gpu0', 'ready', 18400), rmodel('mistral-small-24b', 'Mistral Small 3.2 24B', 'gpu0', 'stopped', 0, 16200)], poolMiB: 24000, plannedMiB: 18400, realFreeMiB: 5676 },
+        { gpu: { id: 'gpu1', name: g1.name }, models: [rmodel('gemma-3-4b', 'Gemma 3 4B', 'gpu1', 'stopped', 0, 4100)], poolMiB: 12000, plannedMiB: 0, realFreeMiB: 10188 },
+      ],
+      split: [], unpinned: [],
+    },
+    models: {
+      ...meta,
+      models: [
+        { id: 'qwen3-32b', name: 'Qwen3 32B', aliases: ['chat'], status: 'ready', ready: true, inferenceBaseUrl: 'http://workstation.local:8080/v1' },
+        { id: 'mistral-small-24b', name: 'Mistral Small 3.2 24B', aliases: [], status: 'stopped', ready: false, inferenceBaseUrl: 'http://workstation.local:8080/v1' },
+        { id: 'gemma-3-4b', name: 'Gemma 3 4B', aliases: [], status: 'stopped', ready: false, inferenceBaseUrl: 'http://workstation.local:8080/v1' },
+      ],
+    },
+    logs: {
+      ...meta, truncated: false,
+      entries: [
+        { time: ago(900), source: 'llama-swap', level: 'info', text: 'Loaded config with 3 models' },
+        { time: ago(600), source: 'model', model: 'qwen3-32b', level: 'info', text: 'srv  init: server is listening on http://127.0.0.1:5800' },
+        { time: ago(30), source: 'model', model: 'qwen3-32b', level: 'info', text: 'prompt eval time = 812.40 ms / 1210 tokens' },
+      ],
+    },
+    session: { deviceId: 'demo-device', label: 'This PC', scope: 'control', actions: ['load', 'unload', 'swap'] },
+  } as unknown as M.RemoteSnapshot;
+};

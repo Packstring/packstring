@@ -18,6 +18,7 @@
   import { guardSave } from './saveGuardState.svelte';
 
   // "#config" / "#overview" / "#models" / "#catalog" / "#explore" / "#logs" / "#performance" / "#history" opens that tab directly; GPU lanes is home.
+  // "#host:<id>" opens that paired host's page.
   type Tab = 'lanes' | 'models' | 'catalog' | 'explore' | 'overview' | 'config' | 'logs' | 'performance' | 'history';
   const hashTab = location.hash.slice(1);
   const startTab: Tab = (['config', 'overview', 'models', 'catalog', 'explore', 'logs', 'performance', 'history'] as const).find((t) => t === hashTab) ?? 'lanes';
@@ -32,24 +33,33 @@
   let installBusy = $state(false);
   let installError = $state('');
   const openConfig = () => { tab = 'config'; configMounted = true; };
-  // Paired hosts (read-only). '' is this PC; the selector shows only when
-  // at least one host is paired.
+  // Paired hosts (read-only). '' is this PC; the sidebar's Hosts group shows
+  // only when at least one host is paired.
   let hosts = $state<SavedHost[]>([]);
-  let hostID = $state('');
+  let hostID = $state(hashTab.startsWith('host:') ? hashTab.slice(5) : '');
   const remoteHost = $derived(hosts.find((h) => h.id === hostID) ?? null);
-  const remote = $derived(remoteHost !== null);
+  // Until the first host list arrives, a "#host:<id>" start shows nothing
+  // rather than flashing (and polling) this PC's lanes first.
+  let hostsLoaded = $state(false);
+  const remote = $derived(remoteHost !== null || (hostID !== '' && !hostsLoaded));
+  // One refresh at a time: a slow List() must not overlap the next tick.
+  let refreshingHosts = false;
   async function refreshHosts() {
+    if (refreshingHosts) return;
+    refreshingHosts = true;
     try {
       const next = (await RemoteHostsService.List()) ?? [];
-      // Replace the list only when it changed: swapping the options of an
-      // open <select> (this runs on focus) can close or reset it.
+      // Replace the list only when it changed, so the sidebar doesn't redraw.
       const same = next.length === hosts.length && next.every((h, i) => h.id === hosts[i].id && h.label === hosts[i].label && h.sshHost === hosts[i].sshHost && h.problem === hosts[i].problem);
       if (!same) hosts = next;
     } catch {
       /* keep the last list */
+    } finally {
+      refreshingHosts = false;
+      hostsLoaded = true;
     }
   }
-  // "+ Add model" on a lane opens Models with that GPU chosen.
+  // "+ Add model" on a lane opens Library (the Models page) with that GPU chosen.
   let preselect = $state<number | null>(null);
   let modelsKey = $state(0);
   const openModels = (gpu: number | null) => { preselect = gpu; modelsKey++; tab = 'models'; };
@@ -57,6 +67,51 @@
   let logsModel = $state('');
   let logsKey = $state(0);
   const openLogs = (model: string) => { logsModel = model; logsKey++; tab = 'logs'; };
+
+  // ---- Navigation ---------------------------------------------------------
+  // Pages are grouped by task. Choosing a page always shows this PC.
+  type NavItem = { tab: Tab; label: string; title?: string };
+  const navGroups: { label: string; items: NavItem[] }[] = [
+    { label: 'Run', items: [
+      { tab: 'lanes', label: 'GPU lanes', title: 'Which models run on which GPU' },
+      { tab: 'overview', label: 'llama-swap', title: 'llama-swap status, GPUs and settings' },
+    ] },
+    { label: 'Models', items: [
+      { tab: 'models', label: 'Library', title: 'Models and llama.cpp builds on this PC' },
+      { tab: 'explore', label: 'Explore', title: 'Find and download models from Hugging Face' },
+      { tab: 'catalog', label: 'Catalog', title: 'Models on this PC and every paired host, with their LAN URLs' },
+    ] },
+    { label: 'Monitor', items: [
+      { tab: 'performance', label: 'Performance', title: 'Live speed of each loaded model' },
+      { tab: 'history', label: 'History', title: 'Completed requests' },
+      { tab: 'logs', label: 'Logs', title: 'Packstring, llama-swap and model logs' },
+    ] },
+    { label: 'Configure', items: [
+      { tab: 'config', label: 'Config', title: 'Edit config.yaml' },
+    ] },
+  ];
+  // 16px outline icons, drawn for Packstring.
+  const icons: Record<string, string> = {
+    lanes: 'M2.5 4h11M2.5 8h11M2.5 12h7',
+    overview: 'M8 2.5v5M4.6 4.4a5 5 0 1 0 6.8 0',
+    models: 'M3 2.5h3v11H3zM7 2.5h3v11H7zM11 3.2l2.6-.6 1 10.6-2.6.6z',
+    explore: 'M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM10.6 10.6l3.4 3.4',
+    catalog: 'M2.5 3h11v3.5h-11zM2.5 9.5h11V13h-11zM5 4.75h.01M5 11.25h.01',
+    performance: 'M1.5 8.5h3l2-5 3 9 2-4h3',
+    history: 'M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 5v3.2l2.2 1.4',
+    logs: 'M3.5 1.5h6l3 3v10h-9zM5.5 7.5h5M5.5 10h5M5.5 12.5h3',
+    config: 'M5.5 2.5c-1.5 0-2 .7-2 2v1.6c0 .9-.5 1.4-1.5 1.9 1 .5 1.5 1 1.5 1.9v1.6c0 1.3.5 2 2 2M10.5 2.5c1.5 0 2 .7 2 2v1.6c0 .9.5 1.4 1.5 1.9-1 .5-1.5 1-1.5 1.9v1.6c0 1.3-.5 2-2 2',
+    pc: 'M2 3h12v8H2zM6 14h4M8 11v3',
+    host: 'M2.5 2.5h11v4.5h-11zM2.5 9h11v4.5h-11zM5 4.75h.01M5 11.25h.01',
+  };
+  function go(t: Tab) {
+    hostID = '';
+    if (t === 'config') openConfig();
+    else if (t === 'models') openModels(null);
+    else if (t === 'logs') openLogs('');
+    else if (t === 'explore') { tab = 'explore'; exploreMounted = true; }
+    else tab = t;
+  }
 
   async function refreshInstallInfo() {
     try {
@@ -110,6 +165,7 @@
     UIService.Zoom().then((z) => (zoom = z)).catch(() => {});
     refreshInstallInfo();
     refreshHosts();
+    const hostTimer = setInterval(refreshHosts, 15000);
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       if (e.key === '=' || e.key === '+') { e.preventDefault(); zoomBy(1); }
@@ -125,6 +181,7 @@
     window.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       off();
+      clearInterval(hostTimer);
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('wheel', onWheel);
     };
@@ -187,42 +244,51 @@
   const gib = (mib: number) => (mib / 1024).toFixed(1);
 </script>
 
-<main class:wide={remote || tab === 'config' || tab === 'models' || tab === 'catalog' || tab === 'explore' || tab === 'logs' || tab === 'history'}>
-  <header class:with-hosts={hosts.length > 0}>
-    <h1>Packstring</h1>
+<div class="shell">
+<aside class="sidebar" aria-label="Main navigation">
+  <div class="brand">
+    <img src="/packstring.png" alt="" width="22" height="22" />
+    <span class="brand-name">Packstring</span>
+    <span class="badge preview" title="Packstring is an early preview">preview</span>
+  </div>
+  <nav>
+    {#each navGroups as group (group.label)}
+      <div class="nav-group">
+        <div class="nav-label">{group.label}</div>
+        {#each group.items as item (item.tab)}
+          <button class="nav-item" class:active={!remote && tab === item.tab} aria-current={!remote && tab === item.tab ? 'page' : undefined} title={item.title ?? item.label} onclick={() => go(item.tab)}>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d={icons[item.tab]} /></svg>
+            <span class="nav-text">{item.label}</span>
+          </button>
+        {/each}
+      </div>
+    {/each}
     {#if hosts.length}
-      <label class="host-pick" title="Which machine to show. Paired hosts are read-only.">
-        <span class="sr-only">Host</span>
-        <select bind:value={hostID} onfocus={refreshHosts}>
-          <option value="">This PC</option>
-          {#each hosts as h (h.id)}
-            <option value={h.id} disabled={!!h.problem} title={h.problem || h.sshHost}>{h.label}{h.label !== h.sshHost ? ` (${h.sshHost})` : ''}{h.problem ? ' – needs pairing' : ''}</option>
-          {/each}
-        </select>
-      </label>
+      <div class="nav-group hosts">
+        <div class="nav-label" title="Which machine to show. Paired hosts are read-only.">Hosts</div>
+        <button class="nav-item" class:active={!remote} title="This PC" onclick={() => (hostID = '')}>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d={icons.pc} /></svg>
+          <span class="nav-text">This PC</span>
+        </button>
+        {#each hosts as h (h.id)}
+          <button class="nav-item" class:active={hostID === h.id} disabled={!!h.problem} title={h.problem ? `${h.label}: needs pairing` : h.label !== h.sshHost ? `${h.label} (${h.sshHost})` : h.label} onclick={() => (hostID = h.id)}>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d={icons.host} /></svg>
+            <span class="nav-text">{h.label}{h.problem ? ' – needs pairing' : ''}</span>
+          </button>
+        {/each}
+      </div>
     {/if}
-    <nav hidden={remote}>
-      <button class:active={tab === 'lanes'} onclick={() => (tab = 'lanes')}>GPU lanes</button>
-      <button class:active={tab === 'performance'} onclick={() => (tab = 'performance')}>Performance</button>
-      <button class:active={tab === 'history'} onclick={() => (tab = 'history')}>History</button>
-      <button class:active={tab === 'models'} onclick={() => openModels(null)}>Models</button>
-      <button class:active={tab === 'catalog'} onclick={() => (tab = 'catalog')} title="Models on this PC and every paired host, with their LAN URLs">Catalog</button>
-      <button class:active={tab === 'explore'} onclick={() => { tab = 'explore'; exploreMounted = true; }}>Explore</button>
-      <button class:active={tab === 'overview'} onclick={() => (tab = 'overview')}>llama-swap</button>
-      <button class:active={tab === 'config'} onclick={openConfig}>Config</button>
-      <button class:active={tab === 'logs'} onclick={() => openLogs('')}>Logs</button>
-    </nav>
-    <!-- One group, pushed right: when the row is full it wraps with the tabs
-         as a unit instead of being clipped at the window edge. -->
-    <div class="header-end">
-    <span class="muted">early preview</span>
+  </nav>
+  <div class="sidebar-foot">
     <div class="zoom" role="group" aria-label="Text size">
       <button onclick={() => zoomBy(-1)} disabled={zoom <= 0.5} title="Smaller text (Ctrl+−)" aria-label="Smaller text">A−</button>
       <button class="pct" onclick={() => zoomBy(0)} title="Reset text size (Ctrl+0)">{Math.round(zoom * 100)}%</button>
       <button onclick={() => zoomBy(1)} disabled={zoom >= 2} title="Larger text (Ctrl++)" aria-label="Larger text">A+</button>
     </div>
-    </div>
-  </header>
+  </div>
+</aside>
+
+<main class:wide={remote || tab === 'config' || tab === 'models' || tab === 'catalog' || tab === 'explore' || tab === 'logs' || tab === 'history'}>
 
   {#if installInfo?.show}
     <section class="panel install-card" aria-labelledby="install-title">
@@ -312,6 +378,7 @@
   </section>
   </div>
 </main>
+</div>
 
 {#if rejection}
   <div class="backdrop">
@@ -331,65 +398,73 @@
 <SaveGuard />
 
 <style>
-  main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 40px; display: grid; gap: 16px; }
+  /* ---- Shell: sidebar + content ---------------------------------------- */
+  .shell { display: grid; grid-template-columns: 208px minmax(0, 1fr); min-height: 100vh; }
+  .sidebar {
+    position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column;
+    background: var(--sidebar); border-right: 1px solid var(--border); padding: var(--sp-3) var(--sp-2);
+  }
+  .brand { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-1) var(--sp-2) var(--sp-4); }
+  .brand img { border-radius: var(--r-md); }
+  .brand-name { font-size: var(--fs-lg); font-weight: 600; letter-spacing: -0.01em; }
+  .badge.preview { margin-left: auto; }
+  nav { flex: 1; overflow-y: auto; display: grid; align-content: start; gap: var(--sp-3); }
+  .nav-group { display: grid; gap: 1px; }
+  .nav-label { padding: 0 var(--sp-2) var(--sp-1); font-size: var(--fs-xs); font-weight: 600; color: var(--subtle); text-transform: uppercase; letter-spacing: 0.06em; }
+  .nav-item {
+    display: flex; align-items: center; gap: var(--sp-2); width: 100%; padding: 5px var(--sp-2);
+    border: none; border-radius: var(--r-md); background: none; color: var(--muted); text-align: left;
+  }
+  .nav-item:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
+  .nav-item.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--border); }
+  .nav-item.active svg { stroke: var(--accent); }
+  .nav-item svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  .nav-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hosts { padding-top: var(--sp-3); border-top: 1px solid var(--border); }
+  .sidebar-foot { padding-top: var(--sp-3); border-top: 1px solid var(--border); }
+  .zoom { display: flex; align-items: center; border: 1px solid var(--border); border-radius: var(--r-md); overflow: hidden; background: var(--surface); }
+  .zoom button { flex: 1; border: none; border-radius: 0; padding: 3px 6px; background: none; color: var(--muted); font-size: var(--fs-sm); }
+  .zoom button:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
+  .zoom .pct { font-variant-numeric: tabular-nums; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
+
+  /* Narrow windows: the sidebar becomes an icon rail; titles stay as tooltips. */
+  @media (max-width: 900px) {
+    .shell { grid-template-columns: 52px minmax(0, 1fr); }
+    .sidebar { padding: var(--sp-3) 6px; }
+    .brand { justify-content: center; padding: var(--sp-1) 0 var(--sp-4); }
+    .brand-name, .badge.preview, .nav-text { display: none; }
+    .nav-label { height: 1px; padding: 0; margin: 2px 6px 4px; overflow: hidden; color: transparent; background: var(--border); }
+    .nav-item { justify-content: center; padding: 7px 0; }
+    .zoom { flex-direction: column; }
+    .zoom .pct { border: none; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+  }
+
+  main { width: 100%; max-width: 1100px; margin: 0 auto; padding: var(--sp-5) var(--sp-5) var(--sp-6); display: grid; gap: var(--sp-4); align-content: start; }
   main.wide { max-width: 1500px; }
-  .tab { display: grid; gap: 16px; }
+  .tab { display: grid; gap: var(--sp-4); }
   .tab[hidden] { display: none; }
-  /* Wraps as whole groups (title, host, tabs, text size) rather than
-     squeezing them: tab labels never break mid-label and nothing is clipped. */
-  header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
-  h1 { white-space: nowrap; }
-  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  nav { display: flex; flex-wrap: wrap; gap: 4px; }
-  nav button { white-space: nowrap; }
-  /* With the host picker there's no room for everything on one row at the
-     app's content width, so the tabs get a row of their own under the title,
-     picker and text size. */
-  header.with-hosts nav { order: 1; flex-basis: 100%; }
-  .header-end { margin-left: auto; display: flex; align-items: center; gap: 16px; white-space: nowrap; }
-  nav[hidden] { display: none; }
-  .host-pick { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-  .host-pick select { max-width: 180px; text-overflow: ellipsis; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); }
-  nav button { border: 1px solid transparent; background: none; padding: 5px 12px; border-radius: 6px; cursor: pointer; color: var(--muted); }
-  nav button.active { border-color: var(--border); background: var(--panel); color: var(--text); }
-  .zoom { display: flex; align-items: center; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
-  .zoom button { border: none; border-radius: 0; padding: 4px 9px; background: var(--panel); color: var(--muted); }
-  .zoom button:hover:not(:disabled) { color: var(--text); }
-  .zoom button:disabled { opacity: 0.4; cursor: default; }
-  .zoom .pct { min-width: 52px; font-variant-numeric: tabular-nums; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
-  h1 { font-size: 20px; }
-  h2 { font-size: 16px; margin-bottom: 10px; }
-  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
-  .row { display: flex; align-items: center; gap: 8px; }
-  .between { justify-content: space-between; }
-  .muted { color: var(--muted); }
-  .small { font-size: 12px; }
-  .err { color: var(--err); margin: 6px 0; }
-  .warn { color: var(--warn); margin: 6px 0; }
-  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 70; padding: 16px; }
-  .dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; max-width: 520px; width: 100%; display: grid; gap: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.25); }
-  .dialog h2 { font-size: 16px; margin: 0; }
+
+  /* ---- App-level cards and dialogs ------------------------------------- */
+  h2 { margin-bottom: var(--sp-3); }
+  .err { margin: 6px 0; }
+  .warn { margin: 6px 0; }
+  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 70; padding: var(--sp-4); }
+  .dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-4) var(--sp-5); max-width: 520px; width: 100%; display: grid; gap: var(--sp-3); box-shadow: var(--shadow-lg); }
+  .dialog h2 { margin: 0; }
   .dialog p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
-  .dialog button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); cursor: pointer; }
-  .dialog button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .dialog button:disabled { opacity: 0.45; cursor: default; }
-  .install-card { display: grid; gap: 9px; }
+  .buttons { display: flex; gap: var(--sp-2); justify-content: flex-end; flex-wrap: wrap; margin-top: var(--sp-1); }
+  .install-card { display: grid; gap: var(--sp-2); }
   .install-card h2, .install-card p { margin: 0; }
   .install-card code { overflow-wrap: anywhere; }
   .install-options { display: grid; gap: 6px; }
-  .install-options .check { display: flex; gap: 8px; align-items: center; }
-  .install-card button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); cursor: pointer; }
-  .install-card button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .install-card button.link { border: none; background: none; color: var(--accent); padding: 0; }
-  .install-card button:disabled { opacity: 0.45; cursor: default; }
+  .install-options .check { display: flex; gap: var(--sp-2); align-items: center; }
 
-  .gpus { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
-  .gpu { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 8px; }
-  .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; text-transform: uppercase; }
+  .gpus { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--sp-3); }
+  .gpu { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-3); display: grid; gap: var(--sp-2); }
+  .tag { font-size: var(--fs-xs); padding: 1px var(--sp-2); border-radius: var(--r-pill); border: 1px solid currentColor; text-transform: uppercase; }
   .tag.amd { color: var(--amd); }
   .tag.nvidia { color: var(--nvidia); }
-  .bar { height: 10px; border-radius: 5px; background: var(--code-bg); overflow: hidden; }
-  .fill { height: 100%; background: var(--accent); transition: width 0.4s; }
-  button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); cursor: pointer; }
+  .tag.intel { color: var(--intel); }
+  .bar { height: 8px; border-radius: var(--r-pill); background: var(--surface-2); overflow: hidden; }
+  .fill { height: 100%; background: var(--accent); border-radius: var(--r-pill); transition: width 0.4s; }
 </style>
