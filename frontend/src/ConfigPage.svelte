@@ -325,20 +325,20 @@
   });
 </script>
 
-<section class="panel page">
-  <div class="row between">
-    <div class="row">
-      <h2>config.yaml</h2>
-      {#if dirty}<span class="pill warn">unsaved</span>{/if}
-      <span class="muted small"><code>{path}</code></span>
-    </div>
-    <div class="row">
-      <button disabled={busy} onclick={check}>Check with llama-swap</button>
-      <button disabled={busy} onclick={openHistory}>History</button>
-      <button disabled={busy || !dirty} onclick={() => setText(savedText)}>Revert</button>
-      <button class="primary" disabled={busy || !dirty || blocking} onclick={() => save()}>Save</button>
-    </div>
+<header class="page-head">
+  <div>
+    <h1>Config {#if dirty}<span class="badge warn">Unsaved</span>{/if}</h1>
+    <p>llama-swap's <code>config.yaml</code>, checked as you type. <span class="path" title={path}><code>{path}</code></span></p>
   </div>
+  <div class="actions">
+    <button disabled={busy} onclick={check}>Check with llama-swap</button>
+    <button disabled={busy} onclick={openHistory}>History</button>
+    <button disabled={busy || !dirty} onclick={() => setText(savedText)}>Revert</button>
+    <button class="primary" disabled={busy || !dirty || blocking} onclick={() => save()}>Save</button>
+  </div>
+</header>
+
+<section class="page">
 
   {#if externalChange}
     <div class="banner">
@@ -354,7 +354,7 @@
     <div class="editor" bind:this={host}></div>
 
     <aside>
-      <h3>Problems {problems.length ? `(${problems.length})` : ''}</h3>
+      <h3 class="first">Problems {problems.length ? `(${problems.length})` : ''}</h3>
       {#if problems.length === 0}
         <p class="muted small">No problems found by the schema check.</p>
       {:else}
@@ -370,7 +370,7 @@
           {/each}
         </ul>
         {#if !blocking && dirty}
-          <button disabled={busy} onclick={() => save(true)}>Save anyway</button>
+          <button class="sm save-anyway" disabled={busy} onclick={() => save(true)}>Save anyway</button>
         {/if}
       {/if}
 
@@ -384,7 +384,7 @@
           </li>
         {/each}
       </ul>
-      <p class="muted small">Schema from llama-swap {schemaVersion}. Ctrl+S saves. Backups: <code>backups\</code> next to the file.</p>
+      <p class="muted small foot">Schema from llama-swap {schemaVersion}. Ctrl+S saves. Backups: <code>backups\</code> next to the file.</p>
     </aside>
   </div>
 </section>
@@ -394,7 +394,7 @@
     <div class="dialog history-dialog" role="dialog" aria-modal="true" aria-labelledby="history-title">
       <div class="row between">
         <h2 id="history-title">History</h2>
-        <button aria-label="Close history" onclick={() => (historyOpen = false)}>Close</button>
+        <button class="ghost sm" aria-label="Close history" onclick={() => (historyOpen = false)}>&times;</button>
       </div>
       {#if historyError}<p class="err">{historyError}</p>{/if}
       {#if historyBusy && history.length === 0}
@@ -409,10 +409,10 @@
                 <strong>{versionName(v)}</strong>
                 <span class="muted small">{versionTime(v)} · {versionSize(v)}</span>
               </button>
-              <button class="history-action" disabled={historyBusy} onclick={() => restore(v)}>Restore</button>
+              <button class="history-action sm" disabled={historyBusy} onclick={() => restore(v)}>Restore</button>
               {#if v.name}
-                <button class="history-action" disabled={historyBusy} onclick={() => renameSnapshot(v)}>Rename</button>
-                <button class="history-action danger" disabled={historyBusy} onclick={() => deleteSnapshot(v)}>Delete</button>
+                <button class="history-action ghost sm" disabled={historyBusy} onclick={() => renameSnapshot(v)}>Rename</button>
+                <button class="history-action ghost sm del" disabled={historyBusy} onclick={() => deleteSnapshot(v)}>Delete</button>
               {/if}
             </div>
           {/each}
@@ -437,42 +437,43 @@
 {/if}
 
 <style>
-  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: grid; gap: 10px; }
-  .page { min-height: 0; }
-  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .between { justify-content: space-between; }
-  h2 { font-size: 16px; margin: 0; }
-  h3 { font-size: 13px; margin: 12px 0 6px; }
-  .muted { color: var(--muted); }
-  .small { font-size: 12px; }
-  .err { color: var(--err); margin: 0; }
+  /* The page fills the window below the header; the editor takes what the
+     banner, errors and status line leave. */
+  .page { display: flex; flex-direction: column; gap: var(--sp-2); height: calc(100vh - 124px); min-height: 0; }
+  h1 { display: flex; align-items: center; gap: var(--sp-2); }
+  h3 { font-size: var(--fs-md); margin: var(--sp-3) 0 6px; }
+  h3.first { margin-top: 0; }
   p { margin: 0; }
-  .pill { font-size: 11px; padding: 2px 10px; border-radius: 999px; border: 1px solid currentColor; text-transform: uppercase; }
-  .pill.warn { color: var(--warn); }
-  button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); cursor: pointer; }
-  button:disabled { opacity: 0.45; cursor: default; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button.link { border: none; background: none; color: var(--accent); padding: 0; text-align: left; }
-  .banner { border: 1px solid var(--warn); border-radius: 8px; padding: 8px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 50; padding: 16px; }
-  .dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; width: min(760px, 100%); display: grid; gap: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.25); }
+  .err { margin: 0; }
+  .path { display: inline-block; max-width: min(420px, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: text-bottom; }
+  code { font-size: var(--fs-sm); }
+  .banner { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: var(--sp-3); flex: 1; min-height: 360px; }
+  .editor { border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; min-height: 0; background: var(--surface); box-shadow: var(--shadow-sm); }
+  aside { overflow: auto; min-height: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-3); box-shadow: var(--shadow-sm); }
+  ul { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--sp-2); }
+  .problems li { border-left: 3px solid var(--err); padding-left: var(--sp-2); font-size: var(--fs-sm); }
+  .src { font-size: var(--fs-xs); color: var(--muted); margin-left: 6px; }
+  .msg { word-break: break-word; }
+  .save-anyway { margin-top: var(--sp-2); }
+  .models { gap: 6px; }
+  .models li { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+  .foot { margin-top: var(--sp-3); border-top: 1px solid var(--border); padding-top: var(--sp-2); }
+  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 50; padding: var(--sp-4); }
+  .dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-4) var(--sp-5); width: min(760px, 100%); display: grid; gap: var(--sp-3); box-shadow: var(--shadow-lg); }
+  .dialog h2 { margin: 0; }
   .history-dialog { max-height: min(700px, 90vh); display: flex; flex-direction: column; }
   .history-list { overflow: auto; display: grid; gap: 6px; min-height: 0; flex: 1; }
-  .history-row { display: flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 7px; padding: 6px; }
+  .history-row { display: flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: var(--r-md); padding: 6px; }
+  .history-row:hover { border-color: var(--border-strong); }
   .history-item { border: none; background: none; text-align: left; padding: 3px 6px; display: grid; gap: 2px; flex: 1; min-width: 0; cursor: pointer; }
-  .history-action { padding: 4px 8px; white-space: nowrap; }
-  .history-action.danger { color: var(--err); }
-  .buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
-  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 12px; height: calc(100vh - 230px); min-height: 360px; }
-  .editor { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; min-height: 0; }
-  aside { overflow: auto; min-height: 0; }
-  ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
-  .problems li { border-left: 3px solid var(--err); padding-left: 8px; font-size: 12px; }
-  .src { font-size: 11px; color: var(--muted); margin-left: 6px; }
-  .msg { word-break: break-word; }
-  .models li { font-size: 13px; display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+  .history-action { white-space: nowrap; }
+  .history-action.del { color: var(--err); }
+  .history-action.del:hover:not(:disabled) { background: var(--err-soft); }
+  .buttons { display: flex; gap: var(--sp-2); justify-content: flex-end; flex-wrap: wrap; margin-top: var(--sp-1); }
   @media (max-width: 900px) {
-    .layout { grid-template-columns: 1fr; height: auto; }
+    .page { height: auto; }
+    .layout { grid-template-columns: 1fr; flex: none; }
     .editor { height: 60vh; }
   }
 </style>
