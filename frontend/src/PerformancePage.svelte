@@ -6,6 +6,7 @@
   import type { PerfModel, PerfView, PerfWindow } from '../bindings/github.com/packstring/packstring/models';
   import type { GPU, Sample, TelemetryPoint } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
   import SpeedChart from './SpeedChart.svelte';
+  import { gib } from './format';
 
   let view = $state<PerfView | null>(null);
   let gpus: GPU[] = $state([]);
@@ -39,7 +40,6 @@
     return () => clearInterval(timer);
   });
 
-  const gib = (mib: number) => (mib / 1024).toFixed(1);
   const percent = (g: GPU) => {
     const sample = samples[g.index];
     return sample && g.totalMiB ? Math.min(100, (sample.usedMiB / g.totalMiB) * 100) : 0;

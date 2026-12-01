@@ -56,7 +56,7 @@ func (m *ModelsService) LatestBuilds() (builds.Release, error) {
 	m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	rel, err := builds.Latest(ctx, &http.Client{}, builds.DefaultAPI)
+	rel, err := builds.Latest(ctx, downloadClient, builds.DefaultAPI)
 	if err != nil {
 		return builds.Release{}, err
 	}

@@ -5,6 +5,7 @@
   import { BenchService, ConfigService, ModelsService, PresetsService } from '../bindings/github.com/packstring/packstring';
   import { BenchProgress } from '../bindings/events';
   import { guardSave } from './saveGuardState.svelte';
+  import { formatBytes, gib } from './format';
   import ConfigDiff from './ConfigDiff.svelte';
   import TuneSettings from './TuneSettings.svelte';
   import type {
@@ -310,7 +311,6 @@
     const m = g.name.match(/\b(?:RTX|GTX|RX|Arc)\s+(.*)$/i);
     return m ? m[1] : g.name;
   };
-  const gib = (mib: number) => (mib / 1024).toFixed(1);
   const flavorHint = (framework: string) => {
     if (!hasIntelGPU) return '';
     if (framework === 'Vulkan') return 'Recommended for Intel GPUs';
@@ -1003,14 +1003,6 @@
   }
 
   const barPct = (need: number, total: number) => Math.min(100, (need / Math.max(total, 1)) * 100);
-  const formatBytes = (bytes: number) => {
-    if (bytes < 1048576) return `${bytes.toLocaleString()} B`;
-    const units = ['MiB', 'GiB', 'TiB'];
-    let n = bytes / 1048576;
-    let i = 0;
-    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-    return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
-  };
   const modelBytes = $derived((lib?.models ?? []).reduce((sum, m) => sum + m.fileMiB * 1048576, 0));
   const buildBytes = $derived(builds.reduce((sum, b) => sum + b.sizeBytes, 0));
 </script>

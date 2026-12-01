@@ -8,6 +8,7 @@
   import type { RemoteSnapshot, SavedHost } from '../bindings/github.com/packstring/packstring/models';
   import type { GPU, LaneModel } from '../bindings/github.com/packstring/packstring/internal/hostapi/models';
   import VendorTag from './VendorTag.svelte';
+  import { gib } from './format';
 
   let { host }: { host: SavedHost } = $props();
 
@@ -68,12 +69,12 @@
     return () => {
       alive = false;
       if (timer) clearTimeout(timer);
+      if (confirmTimer) clearTimeout(confirmTimer);
       document.removeEventListener('visibilitychange', onVisibility);
       RemoteHostsService.Close(host.id).catch(() => {});
     };
   });
 
-  const gib = (mib: number) => (mib / 1024).toFixed(1);
   const gpus = $derived(snap?.gpus?.gpus ?? []);
   const gpuById = $derived(Object.fromEntries(gpus.map((g) => [g.id, g])) as Record<string, GPU>);
   const modelStatus = $derived(Object.fromEntries((snap?.models?.models ?? []).map((m) => [m.id, m])));

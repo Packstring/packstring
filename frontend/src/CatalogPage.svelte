@@ -59,6 +59,7 @@
     return () => {
       alive = false;
       if (timer) clearTimeout(timer);
+      window.clearTimeout(copyTimer);
       document.removeEventListener('visibilitychange', onVisibility);
       CatalogService.Close().catch(() => {});
     };

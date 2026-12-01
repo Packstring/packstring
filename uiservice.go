@@ -35,8 +35,8 @@ func clampZoom(z float64) float64 {
 // Zoom returns the saved text size (1 = 100 %).
 func (u *UIService) Zoom() float64 { return clampZoom(u.st.get().Zoom) }
 
-// SetZoom applies and saves a text size; it returns the value used.
-func (u *UIService) SetZoom(z float64) (float64, error) {
+// setZoom applies and saves a text size; it returns the value used.
+func (u *UIService) setZoom(z float64) (float64, error) {
 	z = clampZoom(z)
 	if u.window != nil {
 		u.window.SetZoom(z)
@@ -51,9 +51,9 @@ func (u *UIService) SetZoom(z float64) (float64, error) {
 // ZoomBy changes the text size by steps (+1 bigger, -1 smaller, 0 reset).
 func (u *UIService) ZoomBy(steps int) (float64, error) {
 	if steps == 0 {
-		return u.SetZoom(1)
+		return u.setZoom(1)
 	}
-	return u.SetZoom(u.Zoom() + float64(steps)*zoomStep)
+	return u.setZoom(u.Zoom() + float64(steps)*zoomStep)
 }
 
 // ReadmeImages reports whether README images should be loaded.

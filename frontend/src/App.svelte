@@ -17,6 +17,7 @@
   import type { ConfigRejection, InstallInfo, InstallOptions, SavedHost } from '../bindings/github.com/packstring/packstring/models';
   import { ConfigRejected } from '../bindings/events';
   import { guardSave } from './saveGuardState.svelte';
+  import { gib } from './format';
 
   // "#config" / "#settings" / "#overview" / "#models" / "#catalog" / "#explore" / "#logs" / "#performance" / "#history" opens that tab directly; GPU lanes is home.
   // "#host:<id>" opens that paired host's page.
@@ -251,7 +252,6 @@
     const s = samples[g.index];
     return s && g.totalMiB ? Math.min(100, (s.usedMiB / g.totalMiB) * 100) : 0;
   };
-  const gib = (mib: number) => (mib / 1024).toFixed(1);
 </script>
 
 <div class="shell">

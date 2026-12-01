@@ -49,18 +49,18 @@ func TestLANKeyLabelFromGatewayLog(t *testing.T) {
 	lan := &LANService{}
 	lan.hits.add(lanHit{ip: "192.168.1.50", label: "laptop", at: finished.Add(400 * time.Millisecond)})
 	lan.hits.add(lanHit{ip: "192.168.1.51", label: "phone", at: finished})
-	if got := lan.KeyLabelFor("xff:192.168.1.50", finished); got != "laptop" {
+	if got := lan.keyLabelFor("xff:192.168.1.50", finished); got != "laptop" {
 		t.Fatalf("label = %q, want laptop", got)
 	}
-	if got := lan.KeyLabelFor("ip:127.0.0.1", finished); got != "" {
+	if got := lan.keyLabelFor("ip:127.0.0.1", finished); got != "" {
 		t.Fatalf("local request labelled %q", got)
 	}
-	if got := lan.KeyLabelFor("xff:192.168.1.50", finished.Add(time.Minute)); got != "" {
+	if got := lan.keyLabelFor("xff:192.168.1.50", finished.Add(time.Minute)); got != "" {
 		t.Fatalf("stale hit matched: %q", got)
 	}
 	store := history.NewStore(t.TempDir())
 	t.Cleanup(func() { _ = store.Close() })
-	s := &HistoryService{store: store, records: map[string]history.Activity{}, lastStates: map[string]string{}, keyLabel: lan.KeyLabelFor}
+	s := &HistoryService{store: store, records: map[string]history.Activity{}, lastStates: map[string]string{}, keyLabel: lan.keyLabelFor}
 	// A client-set session header in metadata must not become the label.
 	s.addActivity("run", history.Activity{ID: 6, Src: "xff:192.168.1.51", Timestamp: finished, Metadata: map[string]any{"x-session-id": "spoofed"}})
 	if r := s.Get(HistoryFilter{Limit: 1}).Records; len(r) != 1 || r[0].ClientLabel != "phone" {

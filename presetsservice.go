@@ -27,9 +27,8 @@ func NewPresetsService(st *settingsStore) *PresetsService {
 // List returns built-ins followed by the user's presets.
 func (s *PresetsService) List() []presets.Preset { return s.store.List() }
 
-// ListForModel includes general presets and settings saved for this model
-// file, but doesn't leak another model's scoped settings into the picker.
-func (s *PresetsService) ListForModel(modelPath string) []presets.Preset {
+// listForModel includes general presets and settings saved for this model.
+func (s *PresetsService) listForModel(modelPath string) []presets.Preset {
 	return s.store.ListForModel(modelPath)
 }
 
@@ -42,15 +41,6 @@ func (s *PresetsService) Delete(name string) error { return s.store.Delete(name)
 // Rename changes a user preset's name.
 func (s *PresetsService) Rename(oldName, newName string) error {
 	return s.store.Rename(oldName, newName)
-}
-
-// Apply overlays a named preset on a llama-server command line.
-func (s *PresetsService) Apply(cmd string, presetName string) (string, error) {
-	p, ok := s.find(presetName)
-	if !ok {
-		return "", fmt.Errorf("preset %q not found", presetName)
-	}
-	return presets.Apply(cmd, p)
 }
 
 // FormFlags are the options the Add model form sets itself; its fields show

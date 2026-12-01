@@ -351,8 +351,8 @@ func (s *RemoteHostsService) Close(hostID string) {
 	}
 }
 
-// CloseAll stops every tunnel.
-func (s *RemoteHostsService) CloseAll() {
+// closeAll stops every tunnel.
+func (s *RemoteHostsService) closeAll() {
 	s.mu.Lock()
 	sessions := s.sessions
 	s.sessions = nil
@@ -371,7 +371,7 @@ func (s *RemoteHostsService) CloseAll() {
 
 // ServiceShutdown closes the tunnels when the app quits.
 func (s *RemoteHostsService) ServiceShutdown() error {
-	s.CloseAll()
+	s.closeAll()
 	return nil
 }
 

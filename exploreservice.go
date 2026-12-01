@@ -474,10 +474,6 @@ func (e *ExploreService) PauseDownload(key string) {
 	}
 }
 
-// CancelDownload is kept for older generated clients; pausing is the safe
-// cancellation behavior because it keeps the partial file.
-func (e *ExploreService) CancelDownload(key string) { e.PauseDownload(key) }
-
 // ResumeDownload restarts a paused or failed download from its .part files.
 func (e *ExploreService) ResumeDownload(key string) error {
 	e.mu.Lock()

@@ -32,6 +32,7 @@
   let folder = $state('');
   let error = $state('');
   let exported = $state('');
+  let exportTimer: number | undefined;
   let exporting = $state(false);
   let loading = $state(false);
   let scroller: HTMLDivElement | undefined = $state();
@@ -73,7 +74,8 @@
       const path = await LogService.ExportBundle();
       if (path) {
         exported = path;
-        setTimeout(() => (exported = ''), 5000);
+        window.clearTimeout(exportTimer);
+        exportTimer = window.setTimeout(() => (exported = ''), 5000);
       }
     } catch (e) {
       error = String(e);
@@ -129,7 +131,10 @@
     LogService.Models().then((m) => (models = m ?? [])).catch(() => {});
     LogService.Folder().then((f) => (folder = f)).catch(() => {});
     const t = setInterval(tail, 1000);
-    return () => clearInterval(t);
+    return () => {
+      clearInterval(t);
+      window.clearTimeout(exportTimer);
+    };
   });
 
   function toggleSource(id: string) {

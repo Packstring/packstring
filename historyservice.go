@@ -28,6 +28,11 @@ import (
 // holds nothing new and a modest page size keeps each refresh small.
 const historyPageLimit = 200
 
+var (
+	historyJSONClient  = &http.Client{Timeout: 5 * time.Second}
+	historyEventClient = &http.Client{}
+)
+
 // HistoryTokens is the timing data llama-swap reports for a request.
 type HistoryTokens struct {
 	CacheTokens     int64   `json:"cacheTokens"`
@@ -105,7 +110,7 @@ type HistoryService struct {
 	sup      *SupervisorService
 	settings *settingsStore
 	store    *history.Store
-	// keyLabel names the LAN key behind a gateway request (LANService.KeyLabelFor).
+	// keyLabel names the LAN key behind a gateway request.
 	keyLabel func(src string, finished time.Time) string
 
 	mu          sync.Mutex
@@ -270,7 +275,7 @@ func (s *HistoryService) fetchActivity(ctx context.Context, base, runID string) 
 				added++
 			}
 		}
-		if added == 0 || len(response.Data) == 0 ||(response.TotalPages > 0 && page >= response.TotalPages) || (response.TotalPages == 0 && len(response.Data) < historyPageLimit) {
+		if added == 0 || len(response.Data) == 0 || (response.TotalPages > 0 && page >= response.TotalPages) || (response.TotalPages == 0 && len(response.Data) < historyPageLimit) {
 			return nil
 		}
 	}
@@ -281,8 +286,7 @@ func (s *HistoryService) getJSON(ctx context.Context, endpoint string, out any) 
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := historyJSONClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -298,7 +302,7 @@ func (s *HistoryService) connectEvents(ctx context.Context, base, runID string) 
 	if err != nil {
 		return err
 	}
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := historyEventClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -538,11 +542,6 @@ func (s *HistoryService) Models() []string {
 	return page.Models
 }
 
-func (s *HistoryService) Clients() []string {
-	page := s.Get(HistoryFilter{Limit: 0})
-	return page.Clients
-}
-
 // GetCapture fetches a body only when the user has explicitly enabled it.
 // The raw response is returned directly and is never passed to Store.
 func (s *HistoryService) GetCapture(captureID string) (string, error) {
@@ -561,7 +560,7 @@ func (s *HistoryService) GetCapture(captureID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	resp, err := historyJSONClient.Do(req)
 	if err != nil {
 		return "", err
 	}
