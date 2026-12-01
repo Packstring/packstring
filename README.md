@@ -13,9 +13,10 @@ Packstring does not replace llama-swap. It is not a chat app. Use a client such 
 ## What it does
 
 - Shows one lane per GPU. Pin separate models to different cards, or split one model across cards.
-- Works with mixed NVIDIA and AMD GPUs. Devices are matched by name and stable identity, not by a Windows or Vulkan index.
+- Works with mixed NVIDIA, AMD and Intel GPUs. Devices are matched by name and stable identity, not by a Windows, SYCL or Vulkan index.
 - Finds existing llama.cpp builds and downloads official CUDA, ROCm/HIP, Vulkan and SYCL (Intel) Windows releases with SHA-256 checks.
 - ROCm builds may need AMD's HIP SDK. Packstring adds its runtime folder to the model's PATH when it finds the SDK.
+- SYCL builds may need Intel's oneAPI Base Toolkit. Packstring finds `ONEAPI_ROOT` or the default `%ProgramFiles(x86)%\Intel\oneAPI` install and adds its runtime folders to the model's PATH. The Intel graphics driver still provides the Level Zero loader.
 - Estimates VRAM use, recommends placements, benchmarks backends, and provides per-model tuning.
 - Runs a roughly ten-minute Quick tune for a model's current multi-GPU placement, compares measured prompt and generation speed with the defaults, and applies a real win through a reviewed config diff. Applied tunes are fingerprinted, versioned per model, and can be rolled back. A candidate that fails to load or answer is skipped and reported; cancellation stops the tune.
 - Checks whether a model will fit before it loads, keeping a per-GPU headroom free (1.5 GiB by default). A load that clearly won't fit is refused with the numbers; integrated GPUs are left out unless you opt in.
@@ -56,7 +57,7 @@ Packstring does not replace llama-swap. It is not a chat app. Use a client such 
 | llama-swap | v274 config schema and tested API/log behaviour. Other versions may work, but are not guaranteed. |
 | llama.cpp | Official Windows x64 release families named `bNNNNN`; Packstring selects builds that report usable devices. |
 | Backends | CUDA for NVIDIA; ROCm/HIP for AMD; SYCL for Intel; Vulkan for all three and for mixed-vendor placement. |
-| GPU vendors | NVIDIA and AMD, tested daily. Intel is supported in code but not yet tested on Intel hardware. |
+| GPU vendors | NVIDIA and AMD, tested daily. Intel Arc and recent Intel integrated graphics are supported in code and fixture-tested; real Intel hardware testing is still pending. |
 | Remote hosts | Linux hosts through `packstring-agent`; see the host design notes in [`docs/design/`](docs/design/). |
 
 Packstring does not promise that a particular driver, runtime, llama.cpp build, or model will work on every machine. Check the diagnosis and logs when a model fails to start.
@@ -150,7 +151,7 @@ For contributor checks and the project rules, see [`CONTRIBUTING.md`](CONTRIBUTI
 
 ## Disclaimers and support
 
-Packstring downloads GPU runtimes and llama.cpp builds from upstream releases. NVIDIA CUDA, AMD's HIP SDK, and Intel runtimes and drivers come under their own terms. They are not covered by Packstring's Apache-2.0 licence.
+Packstring downloads GPU runtimes and llama.cpp builds from upstream releases. NVIDIA CUDA, AMD's HIP SDK, Intel's oneAPI Base Toolkit and Intel graphics drivers come under their own terms. They are not covered by Packstring's Apache-2.0 licence.
 
 Model licences are the user's responsibility. Check the model card before downloading or using a model. Explore shows the licence from Hugging Face model metadata when it is available, but that display is not legal advice.
 

@@ -671,7 +671,7 @@
               {/if}
             </div>
             {#if s && (s.tempAvailable || s.powerAvailable || s.clocksAvailable || s.utilAvailable)}
-              <GpuTelemetry sample={s} name={l.gpu.name} />
+              <GpuTelemetry sample={s} name={l.gpu.name} vendor={l.gpu.vendor} />
             {/if}
             {#if l.otherWarn}
               <p class="warn small capacity-warning">

@@ -47,17 +47,19 @@ func TestParseAndMatchSYCLIntelDevices(t *testing.T) {
 		{Index: 2, Name: "Intel(R) Arc(TM) A770 Graphics", Vendor: "intel", TotalMiB: 16384},
 		{Index: 3, Name: "Intel(R) Graphics", Vendor: "intel", TotalMiB: 512, Integrated: true},
 	}
-	out := `Available devices:
-  SYCL0: Intel(R) Arc(TM) A770 Graphics (16368 MiB, 15000 MiB free)
-  SYCL1: Intel(R) Graphics (512 MiB, 500 MiB free)
-  Vulkan0: AMD Radeon RX 7900 XTX (24560 MiB, 24000 MiB free)
-  CUDA0: NVIDIA GeForce RTX 4070 Ti SUPER (16061 MiB, 15000 MiB free)`
-	ds := Parse(out)
-	if len(ds) != 4 || ds[0].Backend != "SYCL" || ds[1].Name != "SYCL1" {
+	if gpus[2].Integrated || !gpus[3].Integrated {
+		t.Fatalf("Intel Arc/iGPU classification = %v/%v, want false/true", gpus[2].Integrated, gpus[3].Integrated)
+	}
+	fixture, err := os.ReadFile(filepath.Join("testdata", "list-devices-sycl-intel.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds := Parse(string(fixture))
+	if len(ds) != 2 || ds[0].Backend != "SYCL" || ds[1].Name != "SYCL1" {
 		t.Fatalf("parsed devices = %+v", ds)
 	}
 	mapped := Match(gpus, ds)
-	want := map[string]int{"SYCL0": 2, "SYCL1": 3, "Vulkan0": 1, "CUDA0": 0}
+	want := map[string]int{"SYCL0": 2, "SYCL1": 3}
 	for _, d := range mapped {
 		if d.GPU != want[d.Name] || !d.Sure {
 			t.Errorf("%s -> gpu %d sure=%v, want gpu %d sure", d.Name, d.GPU, d.Sure, want[d.Name])

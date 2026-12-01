@@ -12,6 +12,8 @@ func TestSourceOf(t *testing.T) {
 		"hipblas.dll":      "AMD's HIP SDK",
 		"rocblas.dll":      "AMD's HIP SDK",
 		"cublas64_12.dll":  "the CUDA runtime",
+		"sycl7.dll":        "Intel's oneAPI runtime",
+		"tbb12.dll":        "Intel's oneAPI runtime",
 		"cudart64_12.dll":  "the CUDA runtime",
 		"VCRUNTIME140.dll": "the Microsoft Visual C++ Redistributable",
 		"mystery.dll":      "",
