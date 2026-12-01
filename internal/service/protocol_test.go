@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/packstring/packstring/internal/langateway"
 	"github.com/packstring/packstring/internal/supervisor"
 )
 
@@ -49,6 +50,27 @@ func TestGatewayMessageRoundTrip(t *testing.T) {
 	}
 	if out.Action != ActionGateway || out.Gateway == nil || !out.Gateway.Enabled || out.Gateway.Listen != in.Gateway.Listen {
 		t.Fatalf("gateway round trip mismatch: %#v", out)
+	}
+}
+
+func TestGatewayUsageStatusIsAdditive(t *testing.T) {
+	in := Response{Version: ProtocolVersion, ID: "usage", OK: true, Gateway: &GatewayStatus{
+		Running: true, Usage: []langateway.KeyUsage{{KeyID: "key", Label: "laptop", Day: "2026-12-01", Requests: 2}},
+	}}
+	b, err := EncodeMessage(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out Response
+	if err := DecodeMessage(bytes.TrimSuffix(b, []byte{'\n'}), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Gateway == nil || len(out.Gateway.Usage) != 1 || out.Gateway.Usage[0].Requests != 2 {
+		t.Fatalf("usage status = %#v", out.Gateway)
+	}
+	var older Response
+	if err := json.Unmarshal([]byte(`{"version":1,"id":"old-gateway","ok":true,"gateway":{"running":true,"gaming":false}}`), &older); err != nil || older.Gateway == nil || older.Gateway.Usage != nil {
+		t.Fatalf("older gateway response = %#v, err=%v", older, err)
 	}
 }
 

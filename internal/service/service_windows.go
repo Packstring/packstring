@@ -84,6 +84,14 @@ func gatewayConfigPath() (string, error) {
 	return filepath.Join(dir, "lan-gateway.json"), nil
 }
 
+func serviceUsagePath() string {
+	dir, err := dataDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "lan-api-usage.json")
+}
+
 func gamingStatePath() (string, error) {
 	dir, err := dataDir()
 	if err != nil {

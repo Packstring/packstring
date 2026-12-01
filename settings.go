@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/packstring/packstring/internal/gpu"
@@ -105,11 +106,14 @@ type ModelBuildPin struct {
 
 // LANKeyInfo is metadata only. The key is encrypted outside settings.json.
 type LANKeyInfo struct {
-	ID          string `json:"id"`
-	Label       string `json:"label"`
-	Last4       string `json:"last4"`
-	Priority    string `json:"priority"`
-	MaxInFlight int    `json:"maxInFlight"`
+	ID                 string `json:"id"`
+	Label              string `json:"label"`
+	Last4              string `json:"last4"`
+	Priority           string `json:"priority"`
+	MaxInFlight        int    `json:"maxInFlight"`
+	TokensPerDay       int64  `json:"tokensPerDay,omitempty"`
+	RequestsPerMinute  int    `json:"requestsPerMinute,omitempty"`
+	ConcurrentRequests int    `json:"concurrentRequests,omitempty"`
 }
 
 func defaultSettings() Settings {
@@ -173,6 +177,9 @@ func (st *settingsStore) update(fn func(*Settings)) (Settings, error) {
 	s.DeviceIdentities = cloneDeviceIdentities(s.DeviceIdentities)
 	s.GPUPreferences = maps.Clone(s.GPUPreferences)
 	s.ModelBuildPins = maps.Clone(s.ModelBuildPins)
+	// Slices of structs share their array too: fn editing LANKeys[i] in place
+	// would race with readers holding an earlier copy.
+	s.LANKeys = slices.Clone(s.LANKeys)
 	fn(&s)
 	if err := st.writeLocked(s); err != nil {
 		return st.s, err

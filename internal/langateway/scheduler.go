@@ -29,8 +29,11 @@ const (
 // KeySettings are safe metadata. They are sent with a verifier in service
 // mode, never with the plaintext key.
 type KeySettings struct {
-	Priority    Priority `json:"priority"`
-	MaxInFlight int      `json:"maxInFlight"`
+	Priority           Priority `json:"priority"`
+	MaxInFlight        int      `json:"maxInFlight"`
+	TokensPerDay       int64    `json:"tokensPerDay,omitempty"`
+	RequestsPerMinute  int      `json:"requestsPerMinute,omitempty"`
+	ConcurrentRequests int      `json:"concurrentRequests,omitempty"`
 }
 
 func normalizeKeySettings(s KeySettings) KeySettings {
@@ -41,6 +44,15 @@ func normalizeKeySettings(s KeySettings) KeySettings {
 	}
 	if s.MaxInFlight <= 0 {
 		s.MaxInFlight = DefaultKeyMaxInFlight
+	}
+	if s.TokensPerDay < 0 {
+		s.TokensPerDay = 0
+	}
+	if s.RequestsPerMinute < 0 {
+		s.RequestsPerMinute = 0
+	}
+	if s.ConcurrentRequests < 0 {
+		s.ConcurrentRequests = 0
 	}
 	return s
 }

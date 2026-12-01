@@ -29,6 +29,7 @@ Packstring does not replace llama-swap. It is not a chat app. Use a client such 
 - Runs llama-swap in the desktop app or as the optional `PackstringLlamaSwap` Windows service.
 - Keeps logs and request history, diagnoses model failures, and previews config changes before saving.
 - Exposes only OpenAI-compatible inference routes through its optional keyed LAN gateway. It never exposes llama-swap's management API.
+- Tracks body-free daily requests and reported tokens per LAN key and model, with optional daily-token, per-minute-request, and concurrent-request limits.
 - Pairs with Linux hosts running `packstring-agent`: see their GPUs and models, browse one model catalogue across hosts, and load, unload or swap models remotely.
 - Includes an Explore page for Hugging Face GGUF models, with fit estimates and the model-card licence when Hugging Face provides one.
 
@@ -117,9 +118,9 @@ The service runs its own copy of Packstring from `%ProgramFiles%\Packstring\Serv
 
 To remove it, choose **Uninstall Windows service** on the same page, then approve the administrator prompt. This removes the `PackstringLlamaSwap` service and its executable under `%ProgramFiles%\Packstring\Service`. Windows removes the virtual service account with the service. The service's settings, logs, remembered models and host identity under `%ProgramData%\Packstring` are left behind. Packstring's user data also remains:
 
-- `%APPDATA%\Packstring` — settings, config, encrypted Hugging Face token, LAN key metadata, presets, and host data.
+- `%APPDATA%\Packstring` — settings, config, encrypted Hugging Face token, LAN key metadata and usage counters, presets, and host data.
 - `%LOCALAPPDATA%\Packstring` — downloaded builds, logs, history, benchmarks, and calibration data.
-- `%ProgramData%\Packstring` — service-owned logs and state.
+- `%ProgramData%\Packstring` — service-owned logs, LAN usage counters, and state.
 
 Delete those folders by hand only after stopping the service and confirming that you no longer need the data. Removing a model or build from the app also asks for confirmation first.
 

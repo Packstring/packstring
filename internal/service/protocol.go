@@ -101,6 +101,7 @@ type GatewayStatus struct {
 	Error           string                  `json:"error,omitempty"`
 	Hits            []GatewayHit            `json:"hits,omitempty"`
 	Queue           []langateway.QueueEntry `json:"queue,omitempty"`
+	Usage           []langateway.KeyUsage   `json:"usage,omitempty"`
 	Gaming          bool                    `json:"gaming"`
 	ChangingGaming  bool                    `json:"changingGaming,omitempty"`
 	RestoringGaming bool                    `json:"restoringGaming,omitempty"`
