@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,9 +21,11 @@ import (
 	"github.com/packstring/packstring/internal/calibration"
 	"github.com/packstring/packstring/internal/estimator"
 	"github.com/packstring/packstring/internal/gpu"
+	"github.com/packstring/packstring/internal/lanes"
 	"github.com/packstring/packstring/internal/library"
 	"github.com/packstring/packstring/internal/logstore"
 	"github.com/packstring/packstring/internal/procs"
+	"github.com/packstring/packstring/internal/tune"
 )
 
 const BenchProgressEvent = "bench:progress"
@@ -54,11 +57,44 @@ type BenchService struct {
 	running bool
 	cancel  context.CancelFunc
 	pid     int
+	compare BackendCompareStatus
+}
+
+// BackendCompareStatus is the user-requested A/B run for one lane.
+type BackendCompareStatus struct {
+	ModelID string                 `json:"modelID"`
+	State   string                 `json:"state"` // idle | running | finished | failed | cancelled
+	Results []BackendCompareResult `json:"results"`
+	Skipped []string               `json:"skipped"`
+	Current int                    `json:"current"`
+	Total   int                    `json:"total"`
+	Error   string                 `json:"error"`
+}
+
+// BackendCompareResult keeps the benchmark numbers and the quality gate next
+// to each other, so a failed model never looks like a winner.
+type BackendCompareResult struct {
+	Backend          string           `json:"backend"`
+	Build            string           `json:"build"`
+	BuildPath        string           `json:"buildPath"`
+	PromptTokS       float64          `json:"promptTokS"`
+	GenerationTokS   float64          `json:"generationTokS"`
+	QualityPass      bool             `json:"qualityPass"`
+	QualityError     string           `json:"qualityError"`
+	Fingerprint      tune.Fingerprint `json:"fingerprint"`
+	Stale            bool             `json:"stale"`
+	FingerprintState string           `json:"fingerprintState"`
 }
 
 type benchTarget struct {
 	view   BackendView
 	device string
+}
+
+type compareTarget struct {
+	view    BackendView
+	devices []string
+	gpus    []gpu.GPU
 }
 
 // BenchSplitCandidate is one ratio considered for the two-GPU sweep.
@@ -157,10 +193,291 @@ func (s *BenchService) Results(modelPath string) []bench.Record {
 	want := filepath.Clean(modelPath)
 	for i := len(all) - 1; i >= 0; i-- {
 		if strings.EqualFold(filepath.Clean(all[i].ModelPath), want) {
-			out = append(out, all[i])
+			r := all[i]
+			s.markBenchmarkState(&r)
+			out = append(out, r)
 		}
 	}
 	return out
+}
+
+// CompareBackends starts one short benchmark per installed eligible build.
+// The comparison shares the ordinary benchmark process guard and stores its
+// rows in bench.json, so the Models page and placement recommendations see
+// the same measurements.
+func (s *BenchService) CompareBackends(modelID string) error {
+	if s.store == nil {
+		return errors.New("benchmark results file is unavailable")
+	}
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return errors.New("model ID is required")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	if s.running {
+		s.mu.Unlock()
+		cancel()
+		return errors.New("a benchmark is already running")
+	}
+	s.running, s.cancel, s.pid = true, cancel, 0
+	s.compare = BackendCompareStatus{ModelID: modelID, State: "running"}
+	s.mu.Unlock()
+	go s.runCompare(ctx, cancel, modelID)
+	return nil
+}
+
+// CompareStatus is polled by the lane card while a comparison runs.
+func (s *BenchService) CompareStatus() BackendCompareStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.compare
+	out.Results = append([]BackendCompareResult(nil), s.compare.Results...)
+	out.Skipped = append([]string(nil), s.compare.Skipped...)
+	return out
+}
+
+// Recheck reruns one short benchmark and its quality gate after the user
+// clicks a stale result. It uses the ordinary benchmark runner and never runs
+// from the fingerprint poll.
+func (s *BenchService) Recheck(modelPath, modelID string, gpuIndex int, buildPath string) error {
+	if s.store == nil {
+		return errors.New("benchmark results file is unavailable")
+	}
+	if strings.TrimSpace(modelPath) == "" || strings.TrimSpace(modelID) == "" || strings.TrimSpace(buildPath) == "" {
+		return errors.New("model, configured model ID and build are required")
+	}
+	targets, err := s.targets(gpuIndex, []string{buildPath})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	if s.running {
+		s.mu.Unlock()
+		cancel()
+		return errors.New("a benchmark is already running")
+	}
+	s.running, s.cancel, s.pid = true, cancel, 0
+	s.mu.Unlock()
+	go s.runRecheck(ctx, cancel, modelPath, modelID, gpuIndex, targets[0])
+	return nil
+}
+
+func (s *BenchService) runRecheck(ctx context.Context, cancel context.CancelFunc, modelPath, modelID string, gpuIndex int, target benchTarget) {
+	defer cancel()
+	defer s.finish()
+	settings, _ := bench.SettingsForPreset(bench.PresetQuick)
+	modelSize := int64(0)
+	if st, err := os.Stat(modelPath); err == nil {
+		modelSize = st.Size()
+	}
+	g, ok := s.gpu(gpuIndex)
+	if !ok {
+		s.emit(BenchProgress{ModelPath: modelPath, State: "failed", Error: "GPU is no longer installed"})
+		return
+	}
+	r, stderr, err := s.runOne(ctx, modelPath, target, bench.PresetQuick, settings, g, modelSize)
+	if err == nil {
+		_, _, c, tuneErr := s.models.tunedModel(modelID)
+		if tuneErr != nil {
+			err = tuneErr
+		} else {
+			qualityErr := s.compareQuality(ctx, c, compareTarget{view: target.view, devices: []string{target.device}, gpus: []gpu.GPU{g}})
+			r.QualityPass, r.QualityError = qualityErr == "", qualityErr
+		}
+	}
+	if err != nil {
+		message := err.Error()
+		if stderr != "" {
+			message += ": " + stderr
+		}
+		s.emit(BenchProgress{ModelPath: modelPath, State: "failed", BuildPath: target.view.Path, BuildLabel: target.view.Label, Error: message})
+		return
+	}
+	r.Fingerprint = s.benchmarkFingerprint(modelPath, target.view, []gpu.GPU{g})
+	if err := s.store.Record(r); err != nil {
+		s.emit(BenchProgress{ModelPath: modelPath, State: "failed", BuildPath: target.view.Path, BuildLabel: target.view.Label, Error: err.Error()})
+		return
+	}
+	s.emit(BenchProgress{ModelPath: modelPath, State: "finished", BuildPath: target.view.Path, BuildLabel: target.view.Label, Completed: 1, Total: 1, Result: &r, Message: "Re-check complete"})
+}
+
+func (s *BenchService) runCompare(ctx context.Context, cancel context.CancelFunc, modelID string) {
+	defer cancel()
+	defer s.finish()
+	_, summary, c, err := s.models.tunedModel(modelID)
+	if err != nil {
+		s.finishCompare("failed", nil, nil, err.Error())
+		return
+	}
+	if !c.LlamaServer || c.Model == "" {
+		s.finishCompare("failed", nil, nil, "backend comparison needs a llama-server model")
+		return
+	}
+	targets, skipped, err := s.compareTargets(ctx, c, summary.Env)
+	if err != nil {
+		s.finishCompare("failed", nil, skipped, err.Error())
+		return
+	}
+	s.setCompareTotal(len(targets), skipped)
+	settings := compareSettings(c)
+	modelSize := int64(0)
+	if st, statErr := os.Stat(c.Model); statErr == nil {
+		modelSize = st.Size()
+	}
+	for i, target := range targets {
+		if ctx.Err() != nil {
+			s.finishCompare("cancelled", nil, nil, "backend comparison cancelled")
+			return
+		}
+		result, stderr, err := s.runCompareOne(ctx, c.Model, c, target, settings, modelSize)
+		if err != nil {
+			message := target.view.Label + ": " + err.Error()
+			if stderr != "" {
+				message += ": " + stderr
+			}
+			s.appendCompareSkip(message, i+1)
+			continue
+		}
+		qualityErr := s.compareQuality(ctx, c, target)
+		result.QualityPass = qualityErr == ""
+		result.QualityError = qualityErr
+		result.record.QualityPass = result.QualityPass
+		result.record.QualityError = result.QualityError
+		if err := s.store.Record(result.record); err != nil {
+			s.appendCompareSkip(target.view.Label+": could not save results: "+err.Error(), i+1)
+			continue
+		}
+		s.appendCompareResult(BackendCompareResult{Backend: target.view.Framework, Build: result.record.BuildTag, BuildPath: target.view.Path,
+			PromptTokS: result.record.PromptTokS, GenerationTokS: result.record.GenerationTokS, QualityPass: result.QualityPass,
+			QualityError: result.QualityError, Fingerprint: result.record.Fingerprint}, i+1)
+	}
+	s.mu.Lock()
+	state := "finished"
+	if len(s.compare.Results) == 0 {
+		state = "failed"
+	}
+	s.compare.State = state
+	s.mu.Unlock()
+}
+
+type compareRecord struct {
+	record       bench.Record
+	QualityPass  bool
+	QualityError string
+}
+
+func (s *BenchService) finishCompare(state string, results []BackendCompareResult, skipped []string, message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.compare.State, s.compare.Error = state, message
+	if results != nil {
+		s.compare.Results = results
+	}
+	if skipped != nil {
+		s.compare.Skipped = skipped
+	}
+}
+
+func (s *BenchService) setCompareTotal(total int, skipped []string) {
+	s.mu.Lock()
+	s.compare.Total = total
+	s.compare.Skipped = append([]string(nil), skipped...)
+	s.mu.Unlock()
+}
+
+func (s *BenchService) appendCompareSkip(message string, current int) {
+	s.mu.Lock()
+	s.compare.Skipped = append(s.compare.Skipped, message)
+	s.compare.Current = current
+	s.mu.Unlock()
+}
+
+func (s *BenchService) appendCompareResult(result BackendCompareResult, current int) {
+	s.mu.Lock()
+	s.compare.Results = append(s.compare.Results, result)
+	s.compare.Current = current
+	s.mu.Unlock()
+}
+
+func compareSettings(c lanes.Cmd) bench.Settings {
+	s, _ := bench.SettingsForPreset(bench.PresetQuick)
+	s.Context, s.GPULayers, s.Batch, s.UBatch, s.Threads, s.CPUMoE = c.Ctx, c.GPULayers, c.Batch, c.UBatch, c.Threads, c.CPUMoE
+	s.FlashAttn, s.CacheTypeK, s.CacheTypeV = c.FlashAttn, c.KV, c.KVV
+	return s
+}
+
+func (s *BenchService) compareTargets(ctx context.Context, c lanes.Cmd, env []string) ([]compareTarget, []string, error) {
+	targets, err := s.models.tuneTargets(ctx, c, env, s.lanes.gpuInfo())
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(targets) == 0 {
+		return nil, nil, errors.New("the model has no mapped discrete GPU targets")
+	}
+	selected := make([]gpu.GPU, len(targets))
+	for i := range targets {
+		selected[i] = targets[i].physical
+	}
+	views := s.models.readyBackends()
+	frameworks := make([]string, 0, len(views))
+	for _, view := range views {
+		frameworks = append(frameworks, view.Framework)
+	}
+	possible := tune.EligibleBackends(selected, []string{"Vulkan", "CUDA", "ROCm", "SYCL"})
+	installed := tune.EligibleBackends(selected, frameworks)
+	installedSet := map[string]bool{}
+	for _, framework := range installed {
+		installedSet[framework] = true
+	}
+	var skipped []string
+	for _, framework := range possible {
+		if !installedSet[framework] {
+			skipped = append(skipped, framework+": no installed build can drive this lane")
+		}
+	}
+	var out []compareTarget
+	for _, framework := range installed {
+		found := false
+		for _, view := range views {
+			if !strings.EqualFold(view.Framework, framework) {
+				continue
+			}
+			found = true
+			if view.Error != "" {
+				skipped = append(skipped, view.Label+": "+view.Error)
+				continue
+			}
+			if view.BenchPath == "" {
+				skipped = append(skipped, view.Label+": llama-bench.exe is not installed")
+				continue
+			}
+			byGPU := map[int]string{}
+			for _, device := range view.Devices {
+				if device.GPU >= 0 {
+					byGPU[device.GPU] = device.Name
+				}
+			}
+			deviceNames := make([]string, len(selected))
+			ok := true
+			for i, g := range selected {
+				deviceNames[i] = byGPU[g.Index]
+				if deviceNames[i] == "" {
+					ok = false
+				}
+			}
+			if !ok {
+				skipped = append(skipped, view.Label+": it cannot see every GPU in this lane")
+				continue
+			}
+			out = append(out, compareTarget{view: view, devices: deviceNames, gpus: append([]gpu.GPU(nil), selected...)})
+		}
+		if !found {
+			skipped = append(skipped, framework+": no installed build was found")
+		}
+	}
+	return out, skipped, nil
 }
 
 // Run validates the model and selected builds, then starts the benchmark in
@@ -685,7 +1002,7 @@ func (s *BenchService) runSweep(ctx context.Context, cancel context.CancelFunc, 
 		records = append(records, bench.Record{ModelPath: modelPath, ModelSize: modelSize, GPU: g.Index, GPUName: g.Name,
 			BuildPath: plan.BuildPath, BuildTag: tag, BuildFlavor: flavor, BuildCommit: result.Generation.BuildCommit, BuildNumber: result.Generation.BuildNumber,
 			Device: plan.Device, Preset: preset, Settings: result.Settings, PromptTokS: result.Prompt.AvgTS, PromptStddev: result.Prompt.StddevTS,
-			GenerationTokS: result.Generation.AvgTS, GenerationStddev: result.Generation.StddevTS, Date: date})
+			GenerationTokS: result.Generation.AvgTS, GenerationStddev: result.Generation.StddevTS, Fingerprint: s.benchmarkFingerprint(modelPath, target.view, []gpu.GPU{g}), Date: date})
 	}
 	markPossiblySpilled(records)
 	for i := range records {
@@ -924,7 +1241,8 @@ func (s *BenchService) runSplitOne(ctx context.Context, modelPath string, plan B
 			BuildPath: plan.BuildPath, BuildTag: tag, BuildFlavor: flavor, BuildCommit: result.Generation.BuildCommit, BuildNumber: result.Generation.BuildNumber,
 			Device: strings.Join(plan.Devices, "/"), Devices: strings.Join(plan.Devices, "/"), SplitRatio: result.TensorSplit,
 			Preset: preset, Settings: settings, PromptTokS: result.Prompt.AvgTS, PromptStddev: result.Prompt.StddevTS,
-			GenerationTokS: result.Generation.AvgTS, GenerationStddev: result.Generation.StddevTS, Date: date,
+			GenerationTokS: result.Generation.AvgTS, GenerationStddev: result.Generation.StddevTS,
+			Fingerprint: s.benchmarkFingerprint(modelPath, splitBackendView(s.models, plan.BuildPath), splitGPUs(s.lanes.gpuInfo(), plan.GPUs)), Date: date,
 		})
 	}
 	return out, "", nil
@@ -937,6 +1255,31 @@ func findBackendEnv(views []BackendView, path string) []string {
 		}
 	}
 	return nil
+}
+
+// splitBackendView finds the build's real framework (CUDA, ROCm, Vulkan...)
+// so a split result's fingerprint names the backend that was measured.
+func splitBackendView(models *ModelsService, path string) BackendView {
+	if models != nil {
+		if view, ok := models.backend(path); ok {
+			return view
+		}
+	}
+	return BackendView{Backend: library.Backend{Framework: library.FrameworkOf(path), Path: path}}
+}
+
+func splitGPUs(all []gpu.GPU, indexes []int) []gpu.GPU {
+	byIndex := map[int]gpu.GPU{}
+	for _, g := range all {
+		byIndex[g.Index] = g
+	}
+	out := make([]gpu.GPU, 0, len(indexes))
+	for _, index := range indexes {
+		if g, ok := byIndex[index]; ok {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // SuggestCPUMoE returns the fewest layers whose experts must stay on the CPU
@@ -1103,6 +1446,7 @@ func (s *BenchService) run(ctx context.Context, cancel context.CancelFunc, model
 			s.emit(BenchProgress{ModelPath: modelPath, State: "running", BuildPath: target.view.Path, BuildLabel: target.view.Label, Completed: i + 1, Total: len(targets), Error: failed})
 			continue
 		}
+		r.Fingerprint = s.benchmarkFingerprint(modelPath, target.view, []gpu.GPU{g})
 		if err := s.store.Record(r); err != nil {
 			failed := target.view.Label + ": could not save results: " + err.Error()
 			failures = append(failures, failed)
@@ -1126,8 +1470,41 @@ func (s *BenchService) runOne(ctx context.Context, modelPath string, target benc
 	if err != nil {
 		return bench.Record{}, "", err
 	}
-	cmd := exec.CommandContext(ctx, target.view.BenchPath, args...)
-	cmd.Env = append(os.Environ(), library.ExpandEnv(target.view.Env)...)
+	return s.runArgs(ctx, modelPath, target.view, target.device, args, preset, settings, g, modelSize)
+}
+
+func (s *BenchService) runCompareOne(ctx context.Context, modelPath string, c lanes.Cmd, target compareTarget, settings bench.Settings, modelSize int64) (compareRecord, string, error) {
+	var args []string
+	var err error
+	if len(target.devices) == 1 {
+		args, err = bench.ArgsFor(modelPath, target.devices[0], settings)
+	} else {
+		if len(target.devices) != 2 {
+			return compareRecord{}, "", errors.New("backend comparison supports one GPU or a two-GPU split")
+		}
+		ratio := parseTuneSplit(c.TensorSplit)
+		if len(ratio) != len(target.devices) {
+			ratio = equalTuneSplit(len(target.devices))
+		}
+		rawRatios := []string{fmt.Sprintf("%d/%d", ratio[0], ratio[1])}
+		args, err = bench.ArgsForSplit(modelPath, target.devices, rawRatios, settings)
+	}
+	if err != nil {
+		return compareRecord{}, "", err
+	}
+	g := target.gpus[0]
+	r, stderr, err := s.runArgs(ctx, modelPath, target.view, strings.Join(target.devices, "/"), args, bench.PresetQuick, settings, g, modelSize)
+	if err != nil {
+		return compareRecord{}, stderr, err
+	}
+	r.Devices = strings.Join(target.devices, ",")
+	r.Fingerprint = s.benchmarkFingerprint(modelPath, target.view, target.gpus)
+	return compareRecord{record: r}, stderr, nil
+}
+
+func (s *BenchService) runArgs(ctx context.Context, modelPath string, view BackendView, device string, args []string, preset string, settings bench.Settings, g gpu.GPU, modelSize int64) (bench.Record, string, error) {
+	cmd := exec.CommandContext(ctx, view.BenchPath, args...)
+	cmd.Env = append(os.Environ(), library.ExpandEnv(view.Env)...)
 	procs.HideWindow(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -1141,7 +1518,7 @@ func (s *BenchService) runOne(ctx context.Context, modelPath string, target benc
 	if cancelled {
 		_ = procs.KillTree(cmd.Process.Pid)
 	}
-	err = cmd.Wait()
+	err := cmd.Wait()
 	s.mu.Lock()
 	s.pid = 0
 	s.mu.Unlock()
@@ -1165,18 +1542,140 @@ func (s *BenchService) runOne(ctx context.Context, modelPath string, target benc
 	if pp == nil || tg == nil {
 		return bench.Record{}, trimStderr(stderr.String()), errors.New("llama-bench returned no prompt and generation pair")
 	}
-	tag, flavor := buildIdentity(target.view.Path, target.view.Version)
+	tag, flavor := buildIdentity(view.Path, view.Version)
 	date := time.Now().UTC()
 	if t, parseErr := time.Parse(time.RFC3339, tg.TestTime); parseErr == nil {
 		date = t
 	}
 	return bench.Record{
 		ModelPath: modelPath, ModelSize: modelSize, GPU: g.Index, GPUName: g.Name,
-		BuildPath: target.view.Path, BuildTag: tag, BuildFlavor: flavor,
-		BuildCommit: tg.BuildCommit, BuildNumber: tg.BuildNumber, Device: target.device,
+		BuildPath: view.Path, BuildTag: tag, BuildFlavor: flavor,
+		BuildCommit: tg.BuildCommit, BuildNumber: tg.BuildNumber, Device: device,
 		Preset: preset, Settings: settings, PromptTokS: pp.AvgTS, PromptStddev: pp.StddevTS,
 		GenerationTokS: tg.AvgTS, GenerationStddev: tg.StddevTS, Date: date,
 	}, "", nil
+}
+
+func (s *BenchService) compareQuality(ctx context.Context, c lanes.Cmd, target compareTarget) string {
+	base := c
+	base.Binary = target.view.Path
+	base.Devices = append([]string(nil), target.devices...)
+	base.Args = replaceDeviceArgs(c.Args, target.devices)
+	qualityCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	runner := &llamaTuneRunner{models: s.models, binary: target.view.Path, baseCmd: base, env: library.ExpandEnv(target.view.Env), ctxSize: c.Ctx}
+	defer runner.Close()
+	candidate := tune.Candidate{TensorSplit: parseTuneSplit(c.TensorSplit), Ubatch: c.UBatch, CPUMoE: c.CPUMoE, MainGPU: mainGPU(c), OverrideTensor: append([]string(nil), c.OverrideTensor...)}
+	run, err := runner.Run(qualityCtx, candidate, 1)
+	if err != nil {
+		return err.Error()
+	}
+	if ok, reason := tune.QualityCheck(run.Output); !ok {
+		return reason
+	}
+	return ""
+}
+
+func replaceDeviceArgs(args, devices []string) []string {
+	want := strings.Join(devices, ",")
+	out := make([]string, 0, len(args)+2)
+	found := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		flag, _, hasEq := strings.Cut(arg, "=")
+		if flag == "--device" || flag == "-dev" {
+			found = true
+			if hasEq {
+				out = append(out, flag+"="+want)
+			} else if i+1 < len(args) {
+				out = append(out, arg, want)
+				i++
+			} else {
+				out = append(out, arg, want)
+			}
+			continue
+		}
+		out = append(out, arg)
+	}
+	if !found {
+		out = append(out, "--device", want)
+	}
+	return out
+}
+
+func (s *BenchService) benchmarkFingerprint(modelPath string, view BackendView, gpus []gpu.GPU) tune.Fingerprint {
+	tag, _ := buildIdentity(view.Path, view.Version)
+	if tag == "" {
+		tag = library.VersionOf(view.Path)
+	}
+	f := tune.Fingerprint{BuildTag: tag, Backend: view.Framework, OS: runtime.GOOS + "/" + runtime.GOARCH, ModelPath: modelPath}
+	if f.BuildTag == "" {
+		f.BuildTag = filepath.Base(filepath.Dir(view.Path))
+	}
+	if st, err := os.Stat(modelPath); err == nil {
+		f.ModelSize, f.ModelMTime = st.Size(), st.ModTime()
+	}
+	for _, g := range gpus {
+		f.GPUIdentities = append(f.GPUIdentities, gpu.IdentityOf(g))
+		f.DriverVersions = append(f.DriverVersions, g.DriverVersion)
+	}
+	return f
+}
+
+func (s *BenchService) markBenchmarkState(r *bench.Record) {
+	if !r.Fingerprint.Known() {
+		r.FingerprintState = string(tune.FingerprintUnknown)
+		r.Stale = false
+		r.CurrentBuildTag = ""
+		return
+	}
+	now := s.currentBenchmarkFingerprint(*r)
+	r.FingerprintState = string(tune.CompareFingerprint(r.Fingerprint, now))
+	r.Stale = r.FingerprintState == string(tune.FingerprintStale)
+	r.CurrentBuildTag = now.BuildTag
+}
+
+func (s *BenchService) currentBenchmarkFingerprint(r bench.Record) tune.Fingerprint {
+	view, ok := s.models.backend(r.BuildPath)
+	if !ok {
+		f := r.Fingerprint
+		f.BuildTag = "missing-build"
+		return f
+	}
+	all := s.lanes.gpuInfo()
+	selected := make([]gpu.GPU, 0, len(r.Fingerprint.GPUIdentities))
+	identities := make([]gpu.Identity, len(r.Fingerprint.GPUIdentities))
+	drivers := make([]string, len(r.Fingerprint.GPUIdentities))
+	for _, expected := range r.Fingerprint.GPUIdentities {
+		found := false
+		for _, candidate := range all {
+			if gpu.SameIdentity(expected, gpu.IdentityOf(candidate)) {
+				selected = append(selected, candidate)
+				found = true
+				break
+			}
+		}
+		if !found {
+			continue
+		}
+	}
+	now := s.benchmarkFingerprint(r.ModelPath, view, selected)
+	// Keep a slot for a missing adapter so a disappeared GPU is stale, not an
+	// unknown result.
+	for i, expected := range r.Fingerprint.GPUIdentities {
+		for _, candidate := range all {
+			if gpu.SameIdentity(expected, gpu.IdentityOf(candidate)) {
+				identities[i] = gpu.IdentityOf(candidate)
+				drivers[i] = candidate.DriverVersion
+				break
+			}
+		}
+		if identities[i].Name == "" {
+			identities[i] = gpu.Identity{Name: "missing GPU"}
+		}
+	}
+	now.GPUIdentities, now.DriverVersions = identities, drivers
+	return now
 }
 
 func trimStderr(s string) string {

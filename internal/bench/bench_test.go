@@ -2,6 +2,7 @@ package bench
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -109,6 +110,20 @@ func TestStoreRoundTripAndPrune(t *testing.T) {
 	loaded, err := Load(path)
 	if err != nil || len(loaded) != 1 || loaded[0].ModelPath != "m.gguf" || loaded[0].Devices != "Vulkan0/Vulkan2" || loaded[0].SplitRatio != "60.00/40.00" {
 		t.Fatalf("loaded = %+v, err=%v", loaded, err)
+	}
+}
+
+func TestOldRecordHasUnknownFingerprint(t *testing.T) {
+	path := t.TempDir() + "/bench.json"
+	if err := os.WriteFile(path, []byte(`[{"modelPath":"old.gguf","ppTokS":1,"tgTokS":2}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil || len(loaded) != 1 {
+		t.Fatalf("loaded = %+v, err=%v", loaded, err)
+	}
+	if loaded[0].Fingerprint.Known() || loaded[0].Stale || loaded[0].FingerprintState != "" {
+		t.Fatalf("old record was not left unknown: %+v", loaded[0])
 	}
 }
 

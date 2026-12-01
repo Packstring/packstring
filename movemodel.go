@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -162,6 +163,96 @@ func (m *ModelsService) SaveSwitchBuild(id string, p ConfigPreview) BuildSwitchR
 	m.rememberModelFromConfig(id, p.Text)
 	m.lanes.restoreAfterReload(prev, "")
 	return BuildSwitchResult{Switched: true, Notes: p.Notes}
+}
+
+// PreviewUseBackend changes a model to a measured build while preserving its
+// current one- or two-GPU placement. It never writes config.yaml.
+func (m *ModelsService) PreviewUseBackend(id, buildPath string) (ConfigPreview, error) {
+	d, err := m.loadConfig()
+	if err != nil {
+		return ConfigPreview{}, err
+	}
+	models, err := configstore.Models(d.Text)
+	if err != nil {
+		return ConfigPreview{}, err
+	}
+	var summary *configstore.ModelSummary
+	for i := range models {
+		if models[i].ID == id {
+			summary = &models[i]
+			break
+		}
+	}
+	if summary == nil {
+		return ConfigPreview{}, fmt.Errorf("%s isn't in config.yaml", id)
+	}
+	c := lanes.Parse(lanes.Expand(summary.Cmd, summary.ID, summary.Macros, configstore.GlobalMacros(d.Text)))
+	if !c.LlamaServer || len(c.Devices) == 0 {
+		return ConfigPreview{}, errors.New("backend selection needs an explicit llama-server device")
+	}
+	target, ok := m.backend(buildPath)
+	if !ok || !target.Checked || target.Error != "" {
+		return ConfigPreview{}, errors.New("that llama.cpp build is unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	currentDevices, err := m.lanes.refreshDevices(ctx, c.Binary, library.ExpandEnv(summary.Env))
+	if err != nil {
+		return ConfigPreview{}, fmt.Errorf("couldn't map the current backend: %v", err)
+	}
+	all := m.lanes.gpuInfo()
+	current := devices.Match(all, currentDevices)
+	byName := map[string]devices.Mapped{}
+	for _, device := range current {
+		byName[device.Name] = device
+	}
+	targetByGPU := map[int]string{}
+	for _, device := range target.Devices {
+		if device.GPU >= 0 {
+			targetByGPU[device.GPU] = device.Name
+		}
+	}
+	wanted := make([]string, len(c.Devices))
+	seen := map[int]bool{}
+	for i, name := range c.Devices {
+		mapped, found := byName[name]
+		if !found || mapped.GPU < 0 {
+			return ConfigPreview{}, fmt.Errorf("couldn't map %s to a physical GPU", name)
+		}
+		if seen[mapped.GPU] {
+			continue
+		}
+		seen[mapped.GPU] = true
+		wanted[i] = targetByGPU[mapped.GPU]
+		if wanted[i] == "" {
+			return ConfigPreview{}, fmt.Errorf("%s cannot use every GPU in this lane", target.Label)
+		}
+	}
+	newCmd, err := lanes.RetargetDevices(summary.Cmd, wanted, target.Path)
+	if err != nil {
+		return ConfigPreview{}, fmt.Errorf("couldn't rewrite cmd: %w", err)
+	}
+	text, err := configstore.SetValue(d.Text, []string{"models", id, "cmd"}, newCmd)
+	if err != nil {
+		return ConfigPreview{}, err
+	}
+	var env []string
+	for _, entry := range summary.Env {
+		if !isLMStudioVendorPath(entry) {
+			env = append(env, entry)
+		}
+	}
+	env = append(env, target.Env...)
+	if len(env) == 0 {
+		text, err = configstore.DeleteEntry(text, []string{"models", id, "env"})
+	} else {
+		text, err = configstore.ReplaceEntry(text, []string{"models", id, "env"}, env)
+	}
+	if err != nil {
+		return ConfigPreview{}, err
+	}
+	return ConfigPreview{Current: d.Text, Text: normalizeConfigText(text), BaseHash: d.Hash, ID: id,
+		Notes: []string{"switches to " + target.Label + " on the same GPU lane"}}, nil
 }
 
 // readyBackends returns the builds once --list-devices has run on all of
@@ -496,6 +587,11 @@ func (m *ModelsService) previewMove(id string, gpuIndex int, requestedBuild stri
 	target := all[gi]
 	if !m.lanes.placementAllowed(target) {
 		return fail("%s is an integrated GPU; enable it in GPU settings before moving a model there", target.Name)
+	}
+	// An exact model pin follows the model when it moves. The normal lane
+	// selector is used only when the model has no pin.
+	if requestedBuild == "" {
+		requestedBuild = m.ModelBuildPin(id).BuildPath
 	}
 
 	// Can the model's own build use the target GPU?
