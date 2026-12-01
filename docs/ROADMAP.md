@@ -52,7 +52,7 @@ Stages 1 to 4 are done. The only item still open is Intel GPU support ([#10](htt
 - Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)).
 - An "Update service" button when the Windows service runs an older version than the app ([#9](https://github.com/Packstring/packstring/issues/9)).
 - Public release: see [Public release](#public-release).
-- The Quick auto-tuner and headroom fitter are done; the llama-swap companion remains in [Stage 5](#stage-5-tuner-and-companion).
+- [Stage 5](#stage-5-tuner-and-companion) (Quick auto-tuner, headroom fitter, llama-swap companion) is done.
 - Deep tuning, power profiles, backend A/B, templates and quotas in [Stage 6](#stage-6-deep-tuning-and-power-later).
 
 ## Stage 1: Stabilise (done)
@@ -135,13 +135,13 @@ These are the "Now" items from the must-have research (2026-12-01). The aim is t
 |---|---|---|---|---|
 | [#1](https://github.com/Packstring/packstring/issues/1) (old #172) | Quick auto-tuner with versioned apply and rollback to llama-swap | M | P1 (highest value) | Done 2026-12-01 |
 | [#2](https://github.com/Packstring/packstring/issues/2) | Per-GPU headroom fitter and "will it fit on GPU X" check before load; iGPU excluded by default | S–M | P1 | Done 2026-12-01 |
-| [#3](https://github.com/Packstring/packstring/issues/3) | Companion integration: llama-swap peers in the model catalogue (v276+), `fit` selectors for duplicate local entries and `spillover` to peers (v273+) through the config preview, and llama-swap's GPU gauges on the Performance page (v278+). Profiles aren't emitted: there is no clear pin mapping yet | M | P1 | Done |
+| [#3](https://github.com/Packstring/packstring/issues/3) | Companion integration: llama-swap peers in the model catalogue (v276+), `fit` selectors for duplicate local entries and `spillover` to peers (v273+) through the config preview, and llama-swap's GPU gauges on the Performance page (v278+). Profiles aren't emitted: there is no clear pin mapping yet | M | P1 | Done 2026-12-01 |
 
-Suggested next work is [#3](https://github.com/Packstring/packstring/issues/3), the llama-swap companion integration.
+Suggested next work is [Stage 6](#stage-6-deep-tuning-and-power-later).
 
-Quick tune skips an individual candidate that fails to load or answer and reports
-it as a warning; default-run failures and cancellation still fail or cancel the
-tune.
+Quick tune skips an individual candidate that fails to load, answer or finish in
+time, and reports it as a warning; default-run failures and cancellation still
+fail or cancel the tune.
 
 Quick tune deliberately defers the deeper tuner stages, quality gates beyond the
 greedy determinism warning, power profiles, backend A/B comparisons, workload
