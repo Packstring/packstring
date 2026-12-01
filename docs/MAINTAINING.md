@@ -32,7 +32,7 @@ This is for maintainers. Contributors should read [CONTRIBUTING.md](../CONTRIBUT
 3. **Let public CI run.** First-time contributors' workflows wait for approval: the public repo requires approval for all outside contributors. Approve only after reading the diff. Public CI runs on GitHub's runners, never on the self-hosted one.
 4. **Bring the exact reviewed commits into private.**
    ```powershell
-   git fetch https://github.com/Packstring/packstring.git pull/<N>/head:community/pr-<N>
+   git fetch https://github.com/Packstring/packstring.git refs/pull/<N>/head:refs/heads/community/pr-<N>
    git log --format='%H %an %s' origin/main..community/pr-<N>   # check it matches what you reviewed
    git push origin community/pr-<N>
    ```
