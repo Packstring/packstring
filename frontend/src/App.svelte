@@ -356,7 +356,7 @@
 
   <!-- Settings stays mounted once opened so unsaved edits survive tab switches. -->
   {#if settingsMounted}
-    <div class="tab" hidden={tab !== 'settings' || remote}><SettingsPage active={tab === 'settings'} onInstallSetup={refreshInstallInfo} /></div>
+    <div class="tab" hidden={tab !== 'settings' || remote}><SettingsPage active={tab === 'settings'} {installInfo} onInstallChange={refreshInstallInfo} /></div>
   {/if}
 
   <div class="tab" hidden={tab !== 'overview' || remote}>
