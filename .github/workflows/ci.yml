@@ -127,6 +127,10 @@ jobs:
 
       - name: Package Linux agent (licence dry run)
         run: |
+          # A reused runner workspace keeps files checked out before
+          # .gitattributes asked for LF, so rewrite the LF files from the index.
+          git ls-files -- LICENSE NOTICE THIRD_PARTY_NOTICES.md packaging/linux | git checkout-index -f --stdin
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go run ./internal/cmd/package-agent -version 0.0.0-ci -out dist -licenses dist/THIRD_PARTY_LICENSES.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           tar -tvzf dist/packstring-agent-0.0.0-ci-linux-amd64.tar.gz

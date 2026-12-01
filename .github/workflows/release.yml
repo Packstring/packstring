@@ -148,6 +148,10 @@ jobs:
         env:
           VERSION: ${{ steps.metadata.outputs.version }}
         run: |
+          # A reused runner workspace keeps files checked out before
+          # .gitattributes asked for LF, so rewrite the LF files from the index.
+          git ls-files -- LICENSE NOTICE THIRD_PARTY_NOTICES.md packaging/linux | git checkout-index -f --stdin
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go run ./internal/cmd/package-agent -version $env:VERSION -out dist -licenses dist/THIRD_PARTY_LICENSES.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
