@@ -151,9 +151,19 @@
   }
 </script>
 
-<section class="panel logs">
+<header class="page-head">
+  <div>
+    <h1>Logs</h1>
+    <p>Packstring, llama-swap and model output in one place. Choose sources with the chips; turn off Live to stop following.</p>
+  </div>
+  <div class="actions">
+    <button onclick={() => LogService.OpenFolder()}>Open folder</button>
+    <button onclick={exportBundle} disabled={exporting}>{exporting ? 'Exporting…' : 'Export diagnostic bundle'}</button>
+  </div>
+</header>
+
+<section class="card logs">
   <div class="bar">
-    <h2>Logs</h2>
     <div class="chips" role="group" aria-label="Sources">
       {#each SOURCES as s}
         <button class="chip {s.id}" class:on={sources.includes(s.id)} aria-pressed={sources.includes(s.id)} onclick={() => toggleSource(s.id)}>
@@ -196,44 +206,38 @@
   <div class="foot muted small">
     <span>{entries.length} line{entries.length === 1 ? '' : 's'}{entries.length >= 2000 ? ' (newest shown; narrow the filters to see older ones)' : ''}</span>
     <span class="spacer"></span>
-    <span class="folder" title={folder}>Kept for 30 days in {folder}</span>
-    <button onclick={() => LogService.OpenFolder()}>Open folder</button>
-    <button onclick={exportBundle} disabled={exporting}>{exporting ? 'Exporting…' : 'Export diagnostic bundle'}</button>
     {#if exported}<span class="bundle" title={exported}>Saved: {exported}</span>{/if}
-    <button onclick={copyShown} disabled={!entries.length}>Copy shown</button>
+    <span class="folder" title={folder}>Kept for 30 days in {folder}</span>
+    <button class="sm" onclick={copyShown} disabled={!entries.length}>Copy shown</button>
   </div>
 </section>
 
 <style>
-  .logs { display: grid; grid-template-rows: auto auto 1fr auto; gap: 10px; height: calc(100vh - 110px); min-height: 360px; }
-  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  h2 { font-size: 16px; margin: 0 8px 0 0; }
-  .chips { display: flex; gap: 4px; flex-wrap: wrap; }
-  .chip { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); cursor: pointer; font-size: 12px; }
-  .chip.on { color: var(--text); border-color: var(--accent); background: var(--panel); }
-  select, .search { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 13px; }
+  /* The log fills the window below the page header. */
+  .logs { display: grid; grid-template-rows: auto auto 1fr auto; gap: 10px; height: calc(100vh - 140px); min-height: 360px; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+  .chips { display: flex; gap: var(--sp-1); flex-wrap: wrap; }
+  .chip { padding: 2px 10px; border-radius: var(--r-pill); border: 1px solid var(--border-strong); background: var(--surface); color: var(--muted); font-size: var(--fs-sm); }
+  .chip.on { color: var(--accent); border-color: transparent; background: var(--accent-soft); }
   .search { flex: 1 1 160px; min-width: 120px; }
-  .live { display: flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
-  .rows { overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--code-bg); font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  .live { display: flex; align-items: center; gap: var(--sp-1); color: var(--muted); }
+  .rows { overflow: auto; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--code-bg); font-family: var(--mono); font-size: var(--fs-sm); }
   .row { display: grid; grid-template-columns: max-content 84px 130px 1fr; gap: 10px; padding: 2px 10px; border-bottom: 1px solid color-mix(in srgb, var(--border) 40%, transparent); align-items: baseline; }
-  .row.warn { background: color-mix(in srgb, var(--warn) 10%, transparent); }
+  .row.warn { background: color-mix(in srgb, var(--warn) 10%, transparent); color: inherit; }
   .row.error { background: color-mix(in srgb, var(--err) 12%, transparent); }
   .row.error .text { color: var(--err); }
   .row.debug .text { color: var(--muted); }
   .time { color: var(--muted); white-space: nowrap; }
-  .src { font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .src { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
   .src.packstring { color: var(--accent); }
   .model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .text { white-space: pre-wrap; word-break: break-word; }
-  .empty { padding: 16px; font-family: inherit; }
-  .foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .empty { padding: var(--sp-4); font-family: var(--font); }
+  .foot { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
   .spacer { flex: 1; }
   .folder { max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bundle { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
-  .foot button { padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); cursor: pointer; font-size: 12px; }
-  .err { color: var(--err); margin: 0; }
-  .muted { color: var(--muted); }
-  .small { font-size: 12px; }
+  .err { margin: 0; }
   @media (max-width: 700px) {
     .row { grid-template-columns: 1fr; gap: 0; padding: 4px 10px; }
   }
