@@ -12,6 +12,7 @@ import (
 
 type Version struct {
 	AppliedAt   time.Time   `json:"appliedAt"`
+	Mode        string      `json:"mode,omitempty"`
 	Fingerprint Fingerprint `json:"fingerprint"`
 	Flags       []string    `json:"flags"`
 	Score       Score       `json:"score"`

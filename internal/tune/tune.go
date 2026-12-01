@@ -141,8 +141,16 @@ func Classify(in RegimeInput) RegimeResult {
 
 type Candidate struct {
 	TensorSplit    []int    `json:"tensorSplit,omitempty"`
+	Context        int      `json:"context,omitempty"`
+	Batch          int      `json:"batch,omitempty"`
 	Ubatch         int      `json:"ubatch"`
 	CPUMoE         int      `json:"cpuMoe,omitempty"`
+	Threads        int      `json:"threads,omitempty"`
+	KV             string   `json:"kv,omitempty"`
+	KVV            string   `json:"kvV,omitempty"`
+	FlashAttn      string   `json:"flashAttn,omitempty"`
+	DraftType      string   `json:"draftType,omitempty"`
+	DraftMax       int      `json:"draftMax,omitempty"`
 	MainGPU        int      `json:"mainGPU"`
 	OverrideTensor []string `json:"overrideTensor,omitempty"`
 }
@@ -237,7 +245,7 @@ func nearbySplits(seed []int) [][]int {
 
 func contains(xs []Candidate, want Candidate) bool {
 	for _, x := range xs {
-		if x.Ubatch == want.Ubatch && x.CPUMoE == want.CPUMoE && x.MainGPU == want.MainGPU && slicesEqual(x.TensorSplit, want.TensorSplit) {
+		if x.Context == want.Context && x.Batch == want.Batch && x.Ubatch == want.Ubatch && x.CPUMoE == want.CPUMoE && x.Threads == want.Threads && x.KV == want.KV && x.KVV == want.KVV && x.FlashAttn == want.FlashAttn && x.DraftType == want.DraftType && x.DraftMax == want.DraftMax && x.MainGPU == want.MainGPU && slicesEqual(x.TensorSplit, want.TensorSplit) {
 			return true
 		}
 	}
@@ -336,18 +344,48 @@ func RenderSupported(c Candidate, supports map[string]bool) []string {
 		}
 		return short
 	}
+	preferred := func(primary, alias string) string {
+		if len(supports) > 0 && !supports[primary] && supports[alias] {
+			return alias
+		}
+		return primary
+	}
 	var out []string
+	if c.Context > 0 && has("-c", "--ctx-size") {
+		out = append(out, spell("-c", "--ctx-size"), fmt.Sprint(c.Context))
+	}
 	if len(c.TensorSplit) > 0 && has("-ts", "--tensor-split") {
 		out = append(out, spell("-ts", "--tensor-split"), ints(c.TensorSplit))
 	}
 	if c.MainGPU >= 0 && has("-mg", "--main-gpu") {
 		out = append(out, spell("-mg", "--main-gpu"), fmt.Sprint(c.MainGPU))
 	}
+	if c.Batch > 0 && has("-b", "--batch-size") {
+		out = append(out, spell("-b", "--batch-size"), fmt.Sprint(c.Batch))
+	}
 	if c.Ubatch > 0 && has("-ub", "--ubatch-size") {
 		out = append(out, spell("-ub", "--ubatch-size"), fmt.Sprint(c.Ubatch))
 	}
+	if c.Threads > 0 && has("-t", "--threads") {
+		out = append(out, spell("-t", "--threads"), fmt.Sprint(c.Threads))
+	}
+	if c.KV != "" && has("-ctk", "--cache-type-k") {
+		out = append(out, spell("-ctk", "--cache-type-k"), c.KV)
+	}
+	if c.KVV != "" && has("-ctv", "--cache-type-v") {
+		out = append(out, spell("-ctv", "--cache-type-v"), c.KVV)
+	}
+	if c.FlashAttn != "" && has("-fa", "--flash-attn") {
+		out = append(out, spell("-fa", "--flash-attn"), c.FlashAttn)
+	}
 	if c.CPUMoE > 0 && has("-ncmoe", "--n-cpu-moe") {
 		out = append(out, spell("-ncmoe", "--n-cpu-moe"), fmt.Sprint(c.CPUMoE))
+	}
+	if c.DraftMax > 0 && has("--spec-draft-n-max", "--draft-max") {
+		out = append(out, preferred("--spec-draft-n-max", "--draft-max"), fmt.Sprint(c.DraftMax))
+	}
+	if c.DraftType != "" && has("--spec-type", "--draft-type") {
+		out = append(out, preferred("--spec-type", "--draft-type"), c.DraftType)
 	}
 	if len(c.OverrideTensor) > 0 && has("-ot", "--override-tensor") {
 		out = append(out, spell("-ot", "--override-tensor"), `"`+strings.Join(c.OverrideTensor, ";")+`"`)

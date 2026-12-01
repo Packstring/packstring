@@ -1565,7 +1565,7 @@ func (s *BenchService) compareQuality(ctx context.Context, c lanes.Cmd, target c
 	defer cancel()
 	runner := &llamaTuneRunner{models: s.models, binary: target.view.Path, baseCmd: base, env: library.ExpandEnv(target.view.Env), ctxSize: c.Ctx}
 	defer runner.Close()
-	candidate := tune.Candidate{TensorSplit: parseTuneSplit(c.TensorSplit), Ubatch: c.UBatch, CPUMoE: c.CPUMoE, MainGPU: mainGPU(c), OverrideTensor: append([]string(nil), c.OverrideTensor...)}
+	candidate := tuneCandidate(c)
 	run, err := runner.Run(qualityCtx, candidate, 1)
 	if err != nil {
 		return err.Error()

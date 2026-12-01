@@ -28,6 +28,7 @@ import (
 	"github.com/packstring/packstring/internal/lanes"
 	"github.com/packstring/packstring/internal/library"
 	"github.com/packstring/packstring/internal/procs"
+	"github.com/packstring/packstring/internal/toolcall"
 	"github.com/packstring/packstring/internal/tune"
 )
 
@@ -195,7 +196,7 @@ func (m *ModelsService) qualityCheckModel(ctx context.Context, id string) error 
 	}
 	runner := &llamaTuneRunner{models: m, binary: c.Binary, baseCmd: c, env: library.ExpandEnv(summary.Env), ctxSize: c.Ctx}
 	defer runner.Close()
-	candidate := tune.Candidate{TensorSplit: parseTuneSplit(c.TensorSplit), Ubatch: c.UBatch, CPUMoE: c.CPUMoE, MainGPU: mainGPU(c), OverrideTensor: append([]string(nil), c.OverrideTensor...)}
+	candidate := tuneCandidate(c)
 	run, err := runner.Run(ctx, candidate, 1)
 	if err != nil {
 		return err
@@ -367,7 +368,8 @@ func (m *ModelsService) buildAndRunTune(ctx context.Context, id string) (QuickTu
 		return QuickTuneResult{ModelID: id, Regime: regime.Regime, RegimeReason: regime.Reason, Warnings: warnings}, nil
 	}
 
-	seed := tune.Candidate{TensorSplit: split, Ubatch: c.UBatch, CPUMoE: c.CPUMoE, MainGPU: mainGPU(c), OverrideTensor: append([]string(nil), c.OverrideTensor...)}
+	seed := tuneCandidate(c)
+	seed.TensorSplit = split
 	fitParams := filepath.Join(filepath.Dir(c.Binary), "llama-fit-params.exe")
 	if _, statErr := os.Stat(fitParams); statErr == nil {
 		if parsed, parseErr := runFitParams(ctx, fitParams, c.Model, ctxSize); parseErr == nil {
@@ -404,7 +406,8 @@ func (m *ModelsService) buildAndRunTune(ctx context.Context, id string) (QuickTu
 		warnings = append(warnings, "--fit off is not supported by this build; the temporary server may use its default fit mode")
 	}
 	grid := tune.Grid(tune.GridInput{Seed: seed, Regime: regime.Regime, GPUCount: len(targets), Supports: supports})
-	defaultCandidate := tune.Candidate{TensorSplit: split, Ubatch: c.UBatch, CPUMoE: c.CPUMoE, MainGPU: mainGPU(c), OverrideTensor: append([]string(nil), c.OverrideTensor...)}
+	defaultCandidate := tuneCandidate(c)
+	defaultCandidate.TensorSplit = split
 	if defaultCandidate.Ubatch <= 0 {
 		defaultCandidate.Ubatch = 512
 	}
@@ -494,7 +497,17 @@ func (m *ModelsService) tuneCandidateFits(candidate tune.Candidate, c lanes.Cmd,
 	if len(split) == 0 && len(targets) > 1 {
 		split = equalTuneSplit(len(targets))
 	}
-	est, err := estimator.Estimate(estimator.Request{Model: c.Model, MMProj: c.MMProj, Ctx: ctxSize, KVTypeK: c.KV, KVTypeV: c.KVV, FlashAttn: strings.ToLower(c.FlashAttn) != "off", Split: split})
+	kvK, kvV, flash := candidate.KV, candidate.KVV, candidate.FlashAttn
+	if kvK == "" {
+		kvK = c.KV
+	}
+	if kvV == "" {
+		kvV = c.KVV
+	}
+	if flash == "" {
+		flash = c.FlashAttn
+	}
+	est, err := estimator.Estimate(estimator.Request{Model: c.Model, MMProj: c.MMProj, Ctx: ctxSize, KVTypeK: kvK, KVTypeV: kvV, FlashAttn: strings.ToLower(flash) != "off", Split: split})
 	if err != nil || len(est.PerGPUMiB) != len(targets) {
 		return false, nil
 	}
@@ -545,6 +558,45 @@ func mainGPU(c lanes.Cmd) int {
 		return c.MainGPU
 	}
 	return 0
+}
+
+func tuneCandidate(c lanes.Cmd) tune.Candidate {
+	return tune.Candidate{TensorSplit: parseTuneSplit(c.TensorSplit), Context: c.Ctx, Batch: c.Batch, Ubatch: c.UBatch, CPUMoE: c.CPUMoE, Threads: c.Threads, KV: c.KV, KVV: c.KVV, FlashAttn: c.FlashAttn, MainGPU: mainGPU(c), OverrideTensor: append([]string(nil), c.OverrideTensor...), DraftType: firstTuneArgValue(c.Args, "--spec-type", "--draft-type"), DraftMax: firstTuneArgInt(c.Args, "--spec-draft-n-max", "--draft-max")}
+}
+
+func firstTuneArgValue(args []string, flags ...string) string {
+	for _, flag := range flags {
+		if value := tuneArgValue(args, flag); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func firstTuneArgInt(args []string, flags ...string) int {
+	for _, flag := range flags {
+		if value := tuneArgInt(args, flag); value > 0 {
+			return value
+		}
+	}
+	return 0
+}
+
+func tuneArgValue(args []string, flag string) string {
+	for i, arg := range args {
+		if arg == flag && i+1 < len(args) {
+			return args[i+1]
+		}
+		if strings.HasPrefix(arg, flag+"=") {
+			return strings.TrimPrefix(arg, flag+"=")
+		}
+	}
+	return ""
+}
+
+func tuneArgInt(args []string, flag string) int {
+	n, _ := strconv.Atoi(tuneArgValue(args, flag))
+	return n
 }
 func canonicalAlias(flag string) string {
 	return map[string]string{"-ub": "--ubatch-size", "--n-cpu-moe": "-ncmoe", "-ts": "--tensor-split", "-mg": "--main-gpu", "-ot": "--override-tensor"}[flag]
@@ -678,6 +730,34 @@ func (m *ModelsService) QuickTuneRollbackPreview(id string, historyIndex int) (C
 }
 
 func rewriteQuickCmd(raw string, c lanes.Cmd, candidate tune.Candidate) (string, error) {
+	// Every owned flag is stripped below, so a value the candidate leaves
+	// empty (an older saved tune, or a knob the tuner did not touch) keeps
+	// the command's current value instead of being dropped.
+	current := tuneCandidate(c)
+	if candidate.Context <= 0 {
+		candidate.Context = current.Context
+	}
+	if candidate.Batch <= 0 {
+		candidate.Batch = current.Batch
+	}
+	if candidate.Threads <= 0 {
+		candidate.Threads = current.Threads
+	}
+	if candidate.KV == "" {
+		candidate.KV = current.KV
+	}
+	if candidate.KVV == "" {
+		candidate.KVV = current.KVV
+	}
+	if candidate.FlashAttn == "" {
+		candidate.FlashAttn = current.FlashAttn
+	}
+	if candidate.DraftType == "" {
+		candidate.DraftType = current.DraftType
+	}
+	if candidate.DraftMax <= 0 {
+		candidate.DraftMax = current.DraftMax
+	}
 	kept := append([]string{c.Binary}, stripArgs(c.Args, tunedFlags)...)
 	kept = append(kept, tune.Render(candidate)...)
 	return quoteTuneArgs(kept), nil
@@ -686,7 +766,7 @@ func rewriteQuickCmd(raw string, c lanes.Cmd, candidate tune.Candidate) (string,
 // tunedFlags are the flags Quick tune owns. They are removed from the base
 // command before the candidate's values are added, so a flag is never given
 // twice (a repeated -ot would add to the first instead of replacing it).
-var tunedFlags = map[string]bool{"-ts": true, "--tensor-split": true, "-mg": true, "--main-gpu": true, "-ot": true, "--override-tensor": true, "-ub": true, "--ubatch-size": true, "-ncmoe": true, "--n-cpu-moe": true}
+var tunedFlags = map[string]bool{"-c": true, "--ctx-size": true, "-ts": true, "--tensor-split": true, "-mg": true, "--main-gpu": true, "-ot": true, "--override-tensor": true, "-b": true, "--batch-size": true, "-ub": true, "--ubatch-size": true, "-ncmoe": true, "--n-cpu-moe": true, "-t": true, "--threads": true, "-ctk": true, "--cache-type-k": true, "-ctv": true, "--cache-type-v": true, "-fa": true, "--flash-attn": true, "--spec-type": true, "--draft-type": true, "--spec-draft-n-max": true, "--draft-max": true}
 
 var tuneCompletionClient = &http.Client{Timeout: 2 * time.Minute}
 
@@ -753,7 +833,7 @@ func (r *llamaTuneRunner) Close() {
 }
 
 func (r *llamaTuneRunner) start(ctx context.Context, candidate tune.Candidate) error {
-	key := fmt.Sprintf("%q", tune.RenderSupported(candidate, r.supports))
+	key := fmt.Sprintf("%q|ctx=%d", tune.RenderSupported(candidate, r.supports), r.ctxSize)
 	if r.cmd != nil && r.key == key {
 		return nil
 	}
@@ -786,7 +866,7 @@ func (r *llamaTuneRunner) start(ctx context.Context, candidate tune.Candidate) e
 // as a plain error unless the tune's own context has ended: the engine then
 // skips this candidate instead of stopping the tune.
 func (r *llamaTuneRunner) Run(ctx context.Context, candidate tune.Candidate, run int) (tune.Run, error) {
-	out, err := r.run(ctx, candidate, run)
+	out, err := r.runWorkload(ctx, candidate, run, tunePrompt, 128)
 	if err != nil && ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		return tune.Run{}, fmt.Errorf("candidate timed out: %v", err)
 	}
@@ -794,6 +874,10 @@ func (r *llamaTuneRunner) Run(ctx context.Context, candidate tune.Candidate, run
 }
 
 func (r *llamaTuneRunner) run(ctx context.Context, candidate tune.Candidate, _ int) (tune.Run, error) {
+	return r.runWorkload(ctx, candidate, 0, tunePrompt, 128)
+}
+
+func (r *llamaTuneRunner) runWorkload(ctx context.Context, candidate tune.Candidate, _ int, prompt string, generated int) (tune.Run, error) {
 	if err := r.start(ctx, candidate); err != nil {
 		return tune.Run{}, err
 	}
@@ -812,7 +896,7 @@ func (r *llamaTuneRunner) run(ctx context.Context, candidate tune.Candidate, _ i
 			return tune.Run{}, fmt.Errorf("%s left only %d MiB of its %d MiB headroom", target.gpu.Name, left, target.gpu.Headroom)
 		}
 	}
-	payload := map[string]any{"prompt": tunePrompt, "n_predict": 128, "temperature": 0, "seed": 172, "stream": false, "cache_prompt": false}
+	payload := map[string]any{"prompt": prompt, "n_predict": generated, "temperature": 0, "seed": 172, "stream": false, "cache_prompt": false}
 	b, _ := json.Marshal(payload)
 	requestCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -856,17 +940,110 @@ func (r *llamaTuneRunner) run(ctx context.Context, candidate tune.Candidate, _ i
 	return tune.Run{PromptTokS: decoded.Timings.PromptPerSecond, GenerationTokS: gen, Output: decoded.Content, VRAMMiB: remaining}, nil
 }
 
+func (r *llamaTuneRunner) RunProfile(ctx context.Context, candidate tune.Candidate, profile tune.WorkloadProfile, run int) (tune.Run, error) {
+	if profile.Slots <= 1 {
+		return r.runWorkload(ctx, candidate, run, tune.BuildLongPrompt(profile.Prompt), profile.Generated)
+	}
+	if err := r.start(ctx, candidate); err != nil {
+		return tune.Run{}, err
+	}
+	type result struct {
+		run tune.Run
+		err error
+	}
+	results := make(chan result, profile.Slots)
+	prompt := tune.BuildLongPrompt(profile.Prompt)
+	for slot := 0; slot < profile.Slots; slot++ {
+		go func() {
+			measured, err := r.runWorkload(ctx, candidate, run, prompt, profile.Generated)
+			results <- result{run: measured, err: err}
+		}()
+	}
+	var combined tune.Run
+	for slot := 0; slot < profile.Slots; slot++ {
+		measured := <-results
+		if measured.err != nil {
+			return tune.Run{}, measured.err
+		}
+		if ok, reason := tune.QualityCheck(measured.run.Output); !ok {
+			return tune.Run{}, errors.New(reason)
+		}
+		combined.PromptTokS += measured.run.PromptTokS
+		combined.GenerationTokS += measured.run.GenerationTokS
+		combined.VRAMMiB = append(combined.VRAMMiB, measured.run.VRAMMiB...)
+		if combined.Output == "" {
+			combined.Output = measured.run.Output
+		}
+	}
+	return combined, nil
+}
+
+func (r *llamaTuneRunner) ProbeContext(ctx context.Context, candidate tune.Candidate, contextSize int) error {
+	old := r.ctxSize
+	r.ctxSize = contextSize
+	defer func() { r.ctxSize = old }()
+	candidate.Context = 0
+	// Leave room for the reply and the chat wrapper.
+	run, err := r.runWorkload(ctx, candidate, 1, tune.BuildLongPrompt(contextSize*9/10), 32)
+	if err == nil && strings.TrimSpace(run.Output) == "" {
+		return errors.New("context probe returned an empty answer")
+	}
+	return err
+}
+
+// ToolCall checks the candidate's temporary server, so the gate measures the
+// same flags as the throughput run rather than the saved config.
+func (r *llamaTuneRunner) ToolCall(ctx context.Context, candidate tune.Candidate) error {
+	if err := r.start(ctx, candidate); err != nil {
+		return err
+	}
+	payload := map[string]any{"messages": []map[string]string{{"role": "user", "content": "What is the weather in Paris? Use the get_weather tool."}}, "tools": []map[string]any{{"type": "function", "function": map[string]any{"name": "get_weather", "description": "Get the weather for a city", "parameters": map[string]any{"type": "object", "properties": map[string]any{"city": map[string]string{"type": "string"}}, "required": []string{"city"}}}}}, "tool_choice": "auto", "temperature": 0, "max_tokens": 128, "stream": false}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, r.base+"/v1/chat/completions", bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := tuneCompletionClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("tool call returned %s", resp.Status)
+	}
+	checked := toolcall.CheckReply(body, "get_weather")
+	if !checked.Passed {
+		return errors.New(checked.Message)
+	}
+	return nil
+}
+
 func tuneServerArgs(base lanes.Cmd, candidate tune.Candidate, port, ctxSize int, supports map[string]bool) []string {
 	drop := map[string]bool{"--port": true, "-p": true, "-c": true, "--ctx-size": true, "--fit": true, "-fit": true}
 	for flag := range tunedFlags {
 		drop[flag] = true
 	}
 	out := stripArgs(base.Args, drop)
+	if candidate.Context > 0 {
+		ctxSize = candidate.Context
+	}
 	out = append(out, "--port", strconv.Itoa(port), "-c", strconv.Itoa(ctxSize))
 	if len(supports) == 0 || supports["--fit"] || supports["-fit"] {
 		out = append(out, "--fit", "off")
 	}
-	return append(out, tune.RenderSupported(candidate, supports)...)
+	serverCandidate := candidate
+	serverCandidate.Context = 0 // context is already appended above
+	return append(out, tune.RenderSupported(serverCandidate, supports)...)
 }
 func freeTunePort() (int, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
