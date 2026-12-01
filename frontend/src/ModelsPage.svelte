@@ -1779,7 +1779,8 @@
   .flavor { border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px; display: grid; gap: 6px; align-content: start; }
   .flavor button { justify-self: start; }
   a { color: var(--accent); }
-  .builds { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); }
+  /* separate + overflow so the rounded corners survive the table border. */
+  .builds { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); border-collapse: separate; border-spacing: 0; overflow: hidden; }
   .builds td { vertical-align: top; }
   .add-build { justify-self: start; }
 </style>

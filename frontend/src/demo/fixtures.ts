@@ -122,7 +122,7 @@ export const supervisor = (): M.SupervisorInfo => ({
 
 // Free VRAM now and the card's total, so a model can fit now, fit once llama-swap
 // unloads others, or be too large for the card.
-const fit = (gpu: number, free: number, need: number): M.GPUFit => ({ gpu, needMiB: need, status: need <= free ? 'fits' : need <= gpus[gpu].totalMiB - 600 ? 'fits-when-free' : 'too-big' });
+const fit = (gpu: number, free: number, need: number): M.GPUFit => ({ gpu, needMiB: need, status: need <= free ? 'fits' : need <= (gpus[gpu]?.totalMiB ?? 0) - 600 ? 'fits-when-free' : 'too-big' });
 const lib = (file: string, name: string, arch: string, params: string, quant: string, fileMiB: number, need: number, inConfig: string[] | null, experts = 0): M.LibraryModel => ({
   path: `${MODELS}\\${file}`, name, folder: MODELS, root: MODELS, fileMiB, mmproj: '', arch, params, quant, maxCtx: 131072, needMiB: need,
   fits: [fit(0, 9000, need), fit(1, 15800, need)], overall: need <= 15800 ? 'fits' : need <= 23900 ? 'fits-when-free' : 'split', inConfig, layers: 48, experts,
