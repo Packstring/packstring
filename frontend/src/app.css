@@ -115,7 +115,7 @@ h2 { font-size: var(--fs-lg); }
 h3 { font-size: var(--fs-md); }
 h4 { font-size: var(--fs-sm); }
 code, pre, kbd { font-family: var(--mono); }
-input, select, button, textarea { font: inherit; color: inherit; }
+:where(input, select, button, textarea) { font: inherit; color: inherit; }
 a { color: var(--accent); }
 
 /* ---- Shared components ------------------------------------------------------
