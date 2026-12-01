@@ -22,6 +22,7 @@ Packstring does not replace llama-swap. It is not a chat app. Use a client such 
 - Runs a roughly ten-minute Quick tune for a model's current multi-GPU placement, compares measured prompt and generation speed with the defaults, and applies a real win through a reviewed config diff. Applied tunes are fingerprinted, versioned per model, and can be rolled back. A candidate that fails to load or answer is skipped and reported; cancellation stops the tune.
 - Checks whether a model will fit before it loads, keeping a per-GPU headroom free (1.5 GiB by default). A load that clearly won't fit is refused with the numbers; integrated GPUs are left out unless you opt in.
 - Saves workload profiles and switches between them by hand or on a schedule.
+- Works with newer llama-swap features when they're available: shows llama-swap peers in the model catalogue, suggests `fit` and `spillover` selectors through the config preview, and shows llama-swap's own GPU readings. Each feature says which llama-swap version it needs.
 - Runs llama-swap in the desktop app or as the optional `PackstringLlamaSwap` Windows service.
 - Keeps logs and request history, diagnoses model failures, and previews config changes before saving.
 - Exposes only OpenAI-compatible inference routes through its optional keyed LAN gateway. It never exposes llama-swap's management API.
