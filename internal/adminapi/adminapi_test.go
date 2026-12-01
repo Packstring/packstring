@@ -141,6 +141,24 @@ func TestIdentityPersistsAndRequiresTLS13(t *testing.T) {
 	}
 }
 
+func TestValidateLoopbackAddress(t *testing.T) {
+	for _, tc := range []struct {
+		address string
+		valid   bool
+	}{
+		{"127.0.0.1:8091", true}, {"[::1]:8091", true}, {"127.0.0.1:0", true},
+		{"localhost:8091", false}, {"0.0.0.0:8091", false}, {"192.168.1.2:8091", false},
+		{"127.0.0.1", false}, {"127.0.0.1:65536", false}, {"127.0.0.1:not-a-port", false},
+	} {
+		t.Run(tc.address, func(t *testing.T) {
+			err := ValidateLoopbackAddress(tc.address)
+			if (err == nil) != tc.valid {
+				t.Fatalf("ValidateLoopbackAddress(%q) = %v, valid=%v", tc.address, err, tc.valid)
+			}
+		})
+	}
+}
+
 func pemDecode(b []byte) ([]byte, []byte) {
 	block, rest := pem.Decode(b)
 	if block == nil {

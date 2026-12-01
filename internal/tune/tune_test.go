@@ -192,3 +192,23 @@ func TestNilHistoryIsSafe(t *testing.T) {
 		t.Fatal("nil history returned a rollback command")
 	}
 }
+
+func TestHistoryRollbackRejectsBadIndexAndListIsACopy(t *testing.T) {
+	h, err := OpenHistory(filepath.Join(t.TempDir(), "tune.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Add("model", Version{PreviousCmd: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, index := range []int{-1, 1} {
+		if _, err := h.RollbackCommand("model", index); err == nil {
+			t.Errorf("RollbackCommand(%d) unexpectedly succeeded", index)
+		}
+	}
+	versions := h.List("model")
+	versions[0].PreviousCmd = "mutated"
+	if got := h.List("model")[0].PreviousCmd; got != "old" {
+		t.Fatalf("List exposed mutable history: %q", got)
+	}
+}

@@ -23,6 +23,37 @@ func TestRequestModelRestoresBody(t *testing.T) {
 	}
 }
 
+func TestRequestModelRejectsMalformedOrMissingModel(t *testing.T) {
+	for _, body := range []string{"", "{}", `{"model":"  "}`, "not json"} {
+		t.Run(body, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "http://lan/v1/chat/completions", strings.NewReader(body))
+			if model, err := requestModel(req); err == nil || model != "" {
+				t.Fatalf("requestModel(%q) = %q, %v; want missing-model error", body, model, err)
+			}
+		})
+	}
+}
+
+func TestAuthorizationTable(t *testing.T) {
+	for _, tc := range []struct {
+		name, header string
+		want         bool
+	}{
+		{"exact", "Bearer right", true},
+		{"wrong key", "Bearer wrong", false},
+		{"missing scheme", "right", false},
+		{"missing key", "Bearer ", false},
+		{"wrong scheme", "Basic right", false},
+		{"extra whitespace changes key", "Bearer  right", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := authorized(tc.header, []string{"right"}); got != tc.want {
+				t.Errorf("authorized(%q) = %v, want %v", tc.header, got, tc.want)
+			}
+		})
+	}
+}
+
 func startGateway(t *testing.T, upstream http.Handler, max int64) (*Gateway, *httptest.Server) {
 	t.Helper()
 	server := httptest.NewServer(upstream)

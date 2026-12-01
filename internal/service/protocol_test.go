@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/packstring/packstring/internal/supervisor"
@@ -81,6 +82,22 @@ func TestReadWriteMessage(t *testing.T) {
 	}
 	if !out.OK || out.ID != "1" {
 		t.Fatalf("unexpected response: %#v", out)
+	}
+}
+
+func TestMessageFramingRejectsInvalidAndOversizeData(t *testing.T) {
+	if _, err := EncodeMessage(map[string]string{"text": strings.Repeat("x", maxMessageSize)}); err == nil {
+		t.Fatal("oversize message was encoded")
+	}
+	for _, data := range [][]byte{nil, []byte("{"), bytes.Repeat([]byte{'x'}, maxMessageSize+1)} {
+		var out Response
+		if err := DecodeMessage(data, &out); err == nil {
+			t.Fatalf("DecodeMessage accepted %d bytes", len(data))
+		}
+	}
+	var out Response
+	if err := ReadMessage(bufio.NewReader(strings.NewReader(`{"version":1}`)), &out); err == nil {
+		t.Fatal("ReadMessage accepted an unterminated frame")
 	}
 }
 
