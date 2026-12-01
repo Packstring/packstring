@@ -97,7 +97,7 @@ export const perf = (): M.PerfView => ({
   ],
 });
 
-const host = (id: string, label: string, local: boolean, url: string, count: number): M.CatalogHost => ({ id, label, local, state: 'ok', fetchedAt: ago(5), inferenceBaseUrl: url, modelCount: count, source: local ? 'packstring-local' : 'packstring-agent' });
+const host = (id: string, label: string, local: boolean, url: string, count: number): M.CatalogHost => ({ id, label, local, state: 'online', fetchedAt: ago(5), inferenceBaseUrl: url, modelCount: count, source: local ? 'packstring-local' : 'packstring-agent' });
 export const catalog = (): M.Catalog => {
   const local = host('local', 'This PC', true, 'http://localhost:8080/v1', 5);
   const lab = host('workstation', 'Workstation', false, 'http://workstation.local:8080/v1', 2);
