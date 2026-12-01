@@ -72,6 +72,22 @@ When you add a dependency, the generated file picks it up automatically. Add it 
 
 The first public releases are unsigned. SignPath Foundation signing is planned for a later release.
 
+## Publishing to winget and Scoop
+
+After a Windows release is uploaded, generate the package-manager manifests from the exact release zip. The command computes the zip hash itself:
+
+```powershell
+go run ./internal/cmd/package-manifests -version 0.1.32 `
+  -zip .\packstring-0.1.32-windows-amd64.zip `
+  -out .\dist\package-manifests
+```
+
+The winget files are under `dist/package-manifests/manifests/p/Packstring/Packstring/0.1.32/`. A winget submission is a pull request to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs); the maintainer opens that pull request by hand. Before submitting, optionally run `winget validate` against the generated manifest directory.
+
+Scoop needs a [`Packstring/scoop-bucket`](https://github.com/Packstring/scoop-bucket) repository with the generated `packstring.json` copied to `bucket/packstring.json`. The bucket repository does not exist until it is created and published.
+
+Unsigned builds can be held up during winget review. Code signing through SignPath Foundation is planned.
+
 ## Internal layout
 
 The top-level Go services expose the Wails API. The Svelte 5 + TypeScript UI is in [`frontend/`](../frontend/). Focused packages live under [`internal/`](../internal/):
@@ -89,3 +105,13 @@ The top-level Go services expose the Wails API. The Svelte 5 + TypeScript UI is 
 | `swapclient`, `procs`, `firewall`, `installer`, `secret` | llama-swap's API, process control, the firewall rule, self-update, and DPAPI secrets. |
 
 Config changes from the GUI must continue to go through the config preview and `ConfigDiff`. Do not write `config.yaml` directly from a new UI action.
+
+## Repo metadata
+
+Use these values for the public [`Packstring/packstring`](https://github.com/Packstring/packstring) repository:
+
+- **Description:** Run a different model on each GPU, including mixed NVIDIA and AMD cards, from one Windows app on top of llama-swap.
+- **Website:** leave empty until there is a docs site.
+- **Topics:** `llama-cpp`, `llama-swap`, `local-llm`, `llm`, `gpu`, `multi-gpu`, `windows`, `rocm`, `cuda`, `vulkan`, `wails`, `svelte`, `self-hosted`
+
+Upload `docs/media/social-preview.png` (rendered from `social-preview.svg`; re-render it if you change the SVG) under **Settings → General** in the public repository's GitHub settings.

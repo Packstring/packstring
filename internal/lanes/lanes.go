@@ -68,12 +68,14 @@ type Input struct {
 	// Devices maps a llama-server binary path to its matched devices.
 	Devices map[string][]devices.Mapped
 	// DeviceErrors maps a binary path to why --list-devices failed.
-	DeviceErrors map[string]string
-	Running      map[string]string // model id -> llama-swap state
-	FileMiB      func(path string) int
-	Others       map[int][]Other                    // gpu index -> other apps' VRAM (see Others)
-	Pools        map[string]int                     // pool name -> MiB; missing pools use the default
-	Remembered   map[string]map[string]gpu.Identity // model ID -> device -> adapter
+	DeviceErrors    map[string]string
+	Running         map[string]string // model id -> llama-swap state
+	FileMiB         func(path string) int
+	Others          map[int][]Other                    // gpu index -> other apps' VRAM (see Others)
+	Pools           map[string]int                     // pool name -> MiB; missing pools use the default
+	Headroom        map[int]int                        // per-GPU reserve; missing uses the default
+	AllowIntegrated map[int]bool                       // explicit per-GPU iGPU opt-in
+	Remembered      map[string]map[string]gpu.Identity // model ID -> device -> adapter
 }
 
 // Build sorts the models into lanes.
@@ -84,8 +86,12 @@ func Build(in Input) View {
 	addLane := func(g gpu.GPU) {
 		laneOf[g.Index] = len(v.Lanes)
 		pool := in.Pools[PoolName(in.GPUs, g)]
+		headroom := in.Headroom[g.Index]
+		if headroom <= 0 {
+			headroom = capacity.HeadroomMiB
+		}
 		if pool <= 0 {
-			pool = g.TotalMiB - capacity.HeadroomMiB
+			pool = g.TotalMiB - headroom
 		}
 		var other int
 		for _, o := range in.Others[g.Index] {
@@ -93,12 +99,12 @@ func Build(in Input) View {
 		}
 		v.Lanes = append(v.Lanes, Lane{
 			GPU: g, Others: in.Others[g.Index], PoolMiB: pool, PlannedMiB: planned[g.Index],
-			RealFreeMiB: capacity.ForModels(g.TotalMiB, other),
-			OtherWarn:   capacity.PoolOverstated(g.TotalMiB, pool, other, planned[g.Index]),
+			RealFreeMiB: capacity.ForModelsWithHeadroom(g.TotalMiB, other, headroom),
+			OtherWarn:   capacity.PoolOverstatedWithHeadroom(g.TotalMiB, pool, other, planned[g.Index], headroom),
 		})
 	}
 	for _, g := range in.GPUs {
-		if !g.Integrated {
+		if !g.Integrated || in.AllowIntegrated[g.Index] {
 			addLane(g)
 		}
 	}
@@ -138,6 +144,11 @@ func Build(in Input) View {
 		switch {
 		case len(m.GPUs) == 1:
 			g := m.GPUs[0]
+			if adapter, ok := byIndex[g]; ok && adapter.Integrated && !in.AllowIntegrated[g] {
+				m.Notes = append(m.Notes, "integrated GPU is disabled for placement")
+				v.Unpinned = append(v.Unpinned, m)
+				continue
+			}
 			if _, ok := laneOf[g]; !ok { // pinned to the iGPU: give it a lane
 				addLane(byIndex[g])
 			}

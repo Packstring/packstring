@@ -318,21 +318,22 @@
     return '';
   };
 
-  const fitRank: Record<string, number> = { loaded: -1, fits: 0, 'fits-when-free': 1, 'other-apps': 2, split: 3, 'too-big': 4 };
+  const fitRank: Record<string, number> = { loaded: -1, fits: 0, tight: 1, 'fits-when-free': 2, 'other-apps': 3, split: 4, 'wont-fit': 5 };
   const fitText: Record<string, string> = {
     loaded: 'Loaded',
     fits: 'Fits',
+    tight: 'Tight',
     'fits-when-free': 'Fits when free',
     'other-apps': 'Close other apps',
     split: 'Split only',
-    'too-big': 'Too large',
+    'wont-fit': "Won't fit",
   };
 
   const shown = $derived.by(() => {
     const q = query.trim().toLowerCase();
     return (lib?.models ?? [])
       .filter((m) => !q || `${m.name} ${m.folder} ${m.arch} ${m.quant}`.toLowerCase().includes(q))
-      .filter((m) => !fitsOnly || m.overall === 'loaded' || m.overall === 'fits' || m.overall === 'fits-when-free')
+      .filter((m) => !fitsOnly || m.overall === 'loaded' || m.overall === 'fits' || m.overall === 'tight' || m.overall === 'fits-when-free')
       .sort((a, b) => fitRank[a.overall] - fitRank[b.overall] || a.name.localeCompare(b.name));
   });
   const selected = $derived(lib?.models?.find((m) => m.path === selectedPath) ?? null);
@@ -526,7 +527,7 @@
     if (preselect !== null && gpuBy[preselect]) {
       selGPUs = [preselect];
     } else {
-      const fit = (m.fits ?? []).find((f) => f.status === 'fits') ?? (m.fits ?? []).find((f) => f.status === 'fits-when-free');
+      const fit = (m.fits ?? []).find((f) => f.status === 'fits') ?? (m.fits ?? []).find((f) => f.status === 'tight') ?? (m.fits ?? []).find((f) => f.status === 'fits-when-free');
       selGPUs = fit ? [fit.gpu] : m.overall === 'split' ? gpus.map((g) => g.index) : gpus.length ? [gpus[0].index] : [];
     }
     if (selGPUs.length === 2) share = defaultShare();
@@ -1134,7 +1135,7 @@
           </div>
           <div class="row wrap small">
             {#each m.fits ?? [] as f}
-              <span class="dot {f.status}" title="{gpuBy[f.gpu]?.name}: {fitText[f.status]} (~{gib(f.needMiB)} GiB at {lib?.defaultCtx} ctx)">{short(gpuBy[f.gpu])}</span>
+              <span class="dot {f.status}" title="{gpuBy[f.gpu]?.name}: {fitText[f.status]} (~{gib(f.needMiB)} GiB; {gib(f.marginMiB)} GiB margin; {f.source})">{short(gpuBy[f.gpu])}</span>
             {/each}
           </div>
         </button>
@@ -1413,6 +1414,13 @@
           {/if}
         </div>
 
+        {#if selected.recommendedSplit?.length && selected.splitFits?.length}
+          <div class="small fit-detail">
+            <strong>Recommended split: {selected.recommendedSplit[0]}% / {selected.recommendedSplit[1]}%</strong>
+            <div class="muted">{(selected.splitFits ?? []).map((f) => `${gpuBy[f.gpu]?.name ?? `GPU ${f.gpu}`}: ${fitText[f.status] ?? f.status} · ${gib(f.needMiB)} GiB needed · ${gib(f.marginMiB)} GiB margin (${f.source})`).join(' · ')}</div>
+          </div>
+        {/if}
+
         <label class="field">
           <span class="lbl">llama-server build</span>
           <select bind:value={backend} onchange={() => (backendManual = true)} disabled={!usable.length}>
@@ -1483,7 +1491,7 @@
                   <div class="used" style="width:{usedPct}%"></div>
                   <div class="need-fill {n.status}" style="left:{n.status === 'fits' ? usedPct : 0}%; width:{Math.min(barPct(n.needMiB, n.totalMiB), n.status === 'fits' ? 100 - usedPct : 100)}%"></div>
                 </div>
-                <div class="muted small">needs ~{gib(n.needMiB)} GiB · {gib(n.freeMiB)} free now · {gib(n.totalMiB)} total</div>
+                <div class="muted small">needs ~{gib(n.needMiB)} GiB · {gib(n.availableMiB)} available · {gib(n.headroomMiB)} headroom · {gib(n.marginMiB)} margin{n.source ? ` · ${n.source}` : ''}</div>
               </div>
             {/each}
           </div>
@@ -1716,13 +1724,16 @@
 
   .fit { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
   .fit.fits, .fit.loaded { color: var(--ok); }
+  .fit.tight { color: var(--warn); }
   .fit.fits-when-free { color: var(--warn); }
   .fit.split { color: var(--accent); }
-  .fit.too-big { color: var(--err); }
+  .fit.wont-fit { color: var(--err); }
   .dot { display: inline-flex; align-items: center; gap: 4px; }
   .dot::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
   .dot.fits::before, .dot.loaded::before { background: var(--ok); }
+  .dot.tight::before { background: var(--warn); }
   .dot.fits-when-free::before { background: var(--warn); }
+  .dot.wont-fit::before { background: var(--err); }
   .dot.too-big::before { background: var(--err); }
   .hidden { margin: 0 12px 12px; padding-left: 16px; color: var(--muted); display: grid; gap: 2px; }
 
@@ -1764,8 +1775,10 @@
   .bar { position: relative; height: 10px; border-radius: 5px; background: var(--code-bg); overflow: hidden; }
   .bar .used { position: absolute; inset: 0 auto 0 0; background: var(--border); }
   .bar .need-fill { position: absolute; top: 0; bottom: 0; opacity: 0.85; background: var(--ok); }
+  .need-fill.tight { background: var(--warn); }
+  .need-fill.wont-fit { background: var(--err); }
   .need-fill.fits-when-free { background: var(--warn); }
-  .need-fill.too-big { background: var(--err); }
+  .fit-detail { border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; display: grid; gap: 3px; }
   .issue { font-size: 12px; }
   .issue.error { color: var(--err); }
   .issue.warning { color: var(--warn); }
