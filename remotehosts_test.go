@@ -112,7 +112,7 @@ func pairedHostWith(t *testing.T, base string, setup func(*adminapi.Authority)) 
 		adminClientCAFile:      string(enrollment.CACertificate),
 		adminClientPinFile:     enrollment.Fingerprint + "\n",
 		adminClientAddressFile: adminapi.DefaultListen + "\n",
-		"device-label":         "GPU-Host\n",
+		"device-label":         "Desk-PC\n",
 		"ssh-host":             "gpu-host-ssh\n",
 	} {
 		if err := writeAdminFile(filepath.Join(dir, name), []byte(data)); err != nil {
@@ -156,7 +156,7 @@ func TestListSavedHosts(t *testing.T) {
 	complete := filepath.Join(hosts, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
 	for name, data := range map[string]string{
 		adminClientKeyFile: "k", adminClientCertFile: "c", adminClientCAFile: "a", adminClientPinFile: "fp\n",
-		"device-label": "zeta box\n", "ssh-host": "zeta\n",
+		"device-label": "this pc\n", hostNameFile: "zeta box\n", "ssh-host": "zeta\n",
 	} {
 		_ = writeAdminFile(filepath.Join(complete, name), []byte(data))
 	}
@@ -183,6 +183,19 @@ func TestListSavedHosts(t *testing.T) {
 	}
 }
 
+func TestCleanHostName(t *testing.T) {
+	for in, want := range map[string]string{
+		"  gpu-host \n":                         "gpu-host",
+		"evil" + string([]byte{0x1b}) + "[2Jname": "evil[2Jname",
+		strings.Repeat("é", 70):                   strings.Repeat("é", 64),
+		"\t\r\n":                                  "",
+	} {
+		if got := cleanHostName(in); got != want {
+			t.Errorf("cleanHostName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestRemoteSnapshotOverTunnel(t *testing.T) {
 	base := t.TempDir()
 	_, addr, _ := pairedHost(t, base)
@@ -190,8 +203,10 @@ func TestRemoteSnapshotOverTunnel(t *testing.T) {
 	s := testRemoteService(base, addr, log)
 	t.Cleanup(s.CloseAll)
 
+	// Before the first read the picker shows the SSH alias, never this
+	// PC's own pairing name (device-label).
 	list, err := s.List()
-	if err != nil || len(list) != 1 || list[0].SSHHost != "gpu-host-ssh" || list[0].Label != "GPU-Host" {
+	if err != nil || len(list) != 1 || list[0].SSHHost != "gpu-host-ssh" || list[0].Label != "gpu-host-ssh" {
 		t.Fatalf("List = %+v, %v", list, err)
 	}
 	for i := 0; i < 2; i++ {
@@ -215,6 +230,10 @@ func TestRemoteSnapshotOverTunnel(t *testing.T) {
 	}
 	if log.count() != 1 {
 		t.Fatalf("opened %d tunnels for two polls, want 1", log.count())
+	}
+	// The agent's own name is remembered for the picker.
+	if list, err := s.List(); err != nil || len(list) != 1 || list[0].Label != "GPU-Host" {
+		t.Fatalf("List after snapshot = %+v, %v", list, err)
 	}
 	if log.sshHost[0] != "gpu-host-ssh" || log.remote[0] != adminapi.DefaultListen {
 		t.Fatalf("tunnel to %s -> %s", log.sshHost[0], log.remote[0])
