@@ -16,7 +16,7 @@
   <Properties>
     <DisplayName>Packstring</DisplayName>
     <PublisherDisplayName>Packstring</PublisherDisplayName>
-    <Description>Windows desktop GUI for llama-swap</Description>
+    <Description>Run a different model on each GPU, including mixed NVIDIA and AMD cards, from one Windows app on top of llama-swap.</Description>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   
@@ -32,7 +32,7 @@
     <Application Id="io.github.packstring" Executable="packstring.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="Packstring"
-        Description="Windows desktop GUI for llama-swap"
+        Description="Run a different model on each GPU, including mixed NVIDIA and AMD cards, from one Windows app on top of llama-swap."
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">

@@ -155,7 +155,7 @@
 {/snippet}
 
 {#snippet card(m: LaneModel, peers: LaneModel[] = [])}
-  <div class="card" class:on={modelState(m) === 'ready'} role="listitem">
+  <div class="model" class:on={modelState(m) === 'ready'} role="listitem">
     <div class="row between">
       <strong title={m.id}>{m.name || m.id}</strong>
       <span class="state {modelState(m)}">{modelState(m)}</span>
@@ -171,13 +171,14 @@
       {@const from = swapFrom(m, peers)}
       <div class="row actions">
         {#if isUp(m)}
-          <button class:confirm={confirming === `unload:${m.id}`} disabled={busy[m.id] || !llamaUp} onclick={() => act('unload', m.id)}>
+          <button class="sm" class:confirm={confirming === `unload:${m.id}`} disabled={busy[m.id] || !llamaUp} onclick={() => act('unload', m.id)}>
             {confirming === `unload:${m.id}` ? 'Click again to unload' : 'Unload'}
           </button>
         {:else}
-          <button disabled={busy[m.id] || !llamaUp} onclick={() => act('load', m.id)}>Load</button>
+          <button class="sm" disabled={busy[m.id] || !llamaUp} onclick={() => act('load', m.id)}>Load</button>
           {#if from}
             <button
+              class="sm"
               class:confirm={confirming === `swap:${m.id}`}
               disabled={busy[m.id] || busy[from.id] || !llamaUp}
               title="Unload {from.name || from.id}, then load {m.name || m.id}. If the load fails, {from.name || from.id} is loaded again."
@@ -192,24 +193,32 @@
   </div>
 {/snippet}
 
-<section class="panel">
-  <div class="row between">
-    <div class="title">
-      <h2>{snap?.info?.displayName || host.label}</h2>
+<header class="page-head">
+  <div>
+    <h1 class="title">
+      {snap?.info?.displayName || host.label}
       {#if canAct}
-        <span class="ro control" title="This PC may load, unload and swap models on this host. The host logs each action in its audit file.">control</span>
+        <span class="badge accent" title="This PC may load, unload and swap models on this host. The host logs each action in its audit file.">Control</span>
       {:else}
-        <span class="ro" title={session ? `This PC can only read this host. To allow load, unload and swap, run on this PC: ${grantCmd}` : 'Packstring can only read this host: no load, unload or config changes'}>read-only</span>
+        <span class="badge" title={session ? `This PC can only read this host. To allow load, unload and swap, run on this PC: ${grantCmd}` : 'Packstring can only read this host: no load, unload or config changes'}>Read-only</span>
       {/if}
+    </h1>
+    <p class="meta">
+      <span>SSH <code>{host.sshHost}</code></span>
+      {#if snap?.info}<span>{snap.info.os} · agent {snap.info.agentVersion}</span>{/if}
+      <span>{#if paused}Paused while hidden{:else if updated}Updated {updated}{/if}</span>
+    </p>
+  </div>
+  {#if snap?.health}
+    <div class="actions healths">
+      {@render health('Agent', snap.health.agent)}
+      {@render health('llama-swap', snap.health.llamaSwap)}
+      {@render health('Gateway', snap.health.gateway)}
     </div>
-    <span class="muted small">
-      {#if paused}paused while hidden{:else if updated}updated {updated}{/if}
-    </span>
-  </div>
-  <div class="muted small meta">
-    <span>SSH <code>{host.sshHost}</code></span>
-    {#if snap?.info}<span>{snap.info.os} · agent {snap.info.agentVersion}</span>{/if}
-  </div>
+  {/if}
+</header>
+
+<section class="status">
 
   {#if callError}
     <p class="err">{callError}</p>
@@ -221,23 +230,15 @@
     <div class="problem" role="alert">
       <p>{snap.error}</p>
       {#if snap.errorKind && hint[snap.errorKind]}<p class="muted small">{hint[snap.errorKind]}</p>{/if}
-      <button onclick={retry} disabled={loading}>Retry</button>
+      <button class="sm" onclick={retry} disabled={loading}>Retry</button>
     </div>
   {/if}
-
-  {#if snap?.health}
-    <div class="row healths">
-      {@render health('Agent', snap.health.agent)}
-      {@render health('llama-swap', snap.health.llamaSwap)}
-      {@render health('Gateway', snap.health.gateway)}
-    </div>
-    {#if snap.health.lastError}<p class="warn small">{snap.health.lastError}</p>{/if}
-  {/if}
+  {#if snap?.health?.lastError}<p class="warn small">{snap.health.lastError}</p>{/if}
   {#if loading && !snap}<p class="muted">Opening an SSH tunnel to {host.sshHost}…</p>{/if}
 </section>
 
 {#if snap && !snap.error}
-  <section class="panel">
+  <section class="lanes-section">
     <div class="row between">
       <h2>GPU lanes</h2>
       {#if snap.gpus?.sampleError}<span class="warn small">{snap.gpus.sampleError}</span>{/if}
@@ -299,9 +300,9 @@
   </section>
 
   {#if snap.models?.models?.length}
-    <section class="panel">
+    <section class="card">
       <h2>Models</h2>
-      <table>
+      <table class="table">
         <thead><tr><th>Model</th><th>Status</th><th>Endpoint</th></tr></thead>
         <tbody>
           {#each snap.models.models as m (m.id)}
@@ -317,7 +318,7 @@
   {/if}
 
   {#if snap.logs}
-    <section class="panel">
+    <section class="card">
       <details>
         <summary><h2>Recent logs</h2><span class="muted small">{snap.logs.entries?.length ?? 0} lines{snap.logs.truncated ? ' (truncated)' : ''}</span></summary>
         <pre class="logs">{#each logs as e}<span class="lvl-{e.level}">{new Date(e.time).toLocaleTimeString()} [{e.source}{e.model ? ' ' + e.model : ''}] {e.text}</span>
@@ -328,64 +329,59 @@
 {/if}
 
 <style>
-  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: grid; gap: 12px; }
-  h2 { font-size: 16px; margin: 0; }
-  h3 { font-size: 14px; margin-top: 8px; }
+  h2 { margin: 0; }
+  h3 { font-size: var(--fs-md); margin-top: var(--sp-2); }
   .title { display: flex; align-items: center; gap: 10px; }
-  .ro.control { border-style: solid; border-color: var(--accent); color: var(--accent); }
+  .meta { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
+  code { font-size: var(--fs-sm); }
+  .status { display: grid; gap: var(--sp-2); }
+  .status:empty { display: none; }
   .actions { gap: 6px; }
-  .actions button { padding: 3px 10px; font-size: 12px; }
-  button.confirm { border-color: var(--warn); color: var(--warn); }
-  .ro { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px dashed var(--muted); color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .between { justify-content: space-between; }
-  .muted { color: var(--muted); }
-  .small { font-size: 12px; }
-  .err { color: var(--err); margin: 0; }
-  .warn { color: var(--warn); margin: 0; }
-  .meta { display: flex; flex-wrap: wrap; gap: 4px 12px; }
-  .problem { border: 1px solid color-mix(in srgb, var(--err) 45%, transparent); background: color-mix(in srgb, var(--err) 7%, transparent); border-radius: 8px; padding: 10px 12px; display: grid; gap: 6px; }
+  button.confirm { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
+  .err, .warn { margin: 0; }
+  .problem { border: 1px solid color-mix(in srgb, var(--err) 45%, transparent); background: var(--err-soft); border-radius: var(--r-md); padding: 10px var(--sp-3); display: grid; gap: 6px; }
   .problem p { margin: 0; overflow-wrap: anywhere; }
   .problem p:first-child { color: var(--err); }
   .problem button { justify-self: start; }
-  button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); cursor: pointer; }
-  button:disabled { opacity: 0.45; cursor: default; }
-  .healths { gap: 8px; }
-  .health { display: inline-flex; align-items: baseline; gap: 6px; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+  .healths { gap: 6px; }
+  .health { display: inline-flex; align-items: baseline; gap: 6px; font-size: var(--fs-sm); padding: 2px 10px; border-radius: var(--r-pill); background: var(--surface-2); color: var(--muted); }
   .health small { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
-  .health.healthy { color: var(--ok); border-color: var(--ok); }
-  .health.starting { color: var(--warn); border-color: var(--warn); }
-  .health.failed, .health.disconnected { color: var(--err); border-color: var(--err); }
+  .health.healthy { color: var(--ok); background: var(--ok-soft); }
+  .health.starting { color: var(--warn); background: var(--warn-soft); }
+  .health.failed, .health.disconnected { color: var(--err); background: var(--err-soft); }
   .errs { margin: 0; padding-left: 18px; }
 
-  .lanes { display: grid; grid-template-columns: repeat(var(--n), minmax(240px, 1fr)); gap: 12px; overflow-x: auto; }
-  .lane { min-width: 0; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 8px; align-content: start; background: var(--bg); }
-  .lane-head { display: grid; gap: 6px; padding-bottom: 4px; min-width: 0; }
-  .split-lane { margin-top: 4px; }
-  .empty { padding: 12px 0; text-align: center; }
-  .bar { height: 8px; border-radius: 4px; background: var(--code-bg); overflow: hidden; }
-  .fill { height: 100%; background: var(--accent); transition: width 0.4s; }
-  .telemetry { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 6px 10px; border-radius: 6px; background: var(--code-bg); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .lanes-section { display: grid; gap: var(--sp-3); margin-bottom: var(--sp-3); }
+  .lanes { display: grid; grid-template-columns: repeat(var(--n), minmax(240px, 1fr)); gap: var(--sp-3); overflow-x: auto; }
+  .lane {
+    min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); align-content: start;
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-3); box-shadow: var(--shadow-sm);
+  }
+  .lane-head { display: grid; gap: 6px; padding-bottom: var(--sp-1); min-width: 0; }
+  .empty { padding: var(--sp-3) 0; text-align: center; }
+  .bar { height: 6px; border-radius: var(--r-pill); background: var(--surface-2); overflow: hidden; }
+  .fill { height: 100%; background: var(--accent); border-radius: var(--r-pill); transition: width 0.4s; }
+  .telemetry { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 6px 10px; border-radius: var(--r-md); background: var(--surface-2); font-variant-numeric: tabular-nums; }
   .telemetry > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
   .telemetry small { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; }
   .telemetry span { white-space: nowrap; }
-  .list { display: grid; gap: 8px; }
+  .list { display: grid; gap: var(--sp-2); }
 
-  .card { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--panel); display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
-  .card.on { border-color: var(--ok); }
-  .card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .note { font-size: 12px; color: var(--warn); margin: 0; }
-  .state { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
-  .state.ready { color: var(--ok); border-color: var(--ok); }
-  .state.starting, .state.loading, .state.stopping { color: var(--warn); border-color: var(--warn); }
-  .state.failed { color: var(--err); border-color: var(--err); }
+  /* One model on the host. A loaded model gets a green edge. */
+  .model { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); background: var(--surface); display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+  .model.on { border-left: 3px solid var(--ok); padding-left: calc(var(--sp-3) - 2px); }
+  .model strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .note { font-size: var(--fs-sm); color: var(--warn); margin: 0; }
+  .state { font-size: var(--fs-xs); padding: 1px var(--sp-2); border-radius: var(--r-pill); background: var(--surface-2); color: var(--muted); white-space: nowrap; }
+  .state.ready { color: var(--ok); background: var(--ok-soft); }
+  .state.starting, .state.loading, .state.stopping { color: var(--warn); background: var(--warn-soft); }
+  .state.failed { color: var(--err); background: var(--err-soft); }
 
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th { text-align: left; font-weight: 500; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; padding: 4px 8px; border-bottom: 1px solid var(--border); }
-  td { padding: 6px 8px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+  .card { display: grid; gap: var(--sp-3); margin-bottom: var(--sp-3); }
+  td { overflow-wrap: anywhere; }
   summary { cursor: pointer; display: flex; align-items: baseline; gap: 10px; }
   summary h2 { display: inline; }
-  .logs { margin: 10px 0 0; max-height: 360px; overflow: auto; padding: 8px 10px; background: var(--code-bg); border-radius: 6px; font-size: 11px; white-space: pre-wrap; word-break: break-word; }
+  .logs { margin: 10px 0 0; max-height: 360px; overflow: auto; padding: var(--sp-2) 10px; background: var(--code-bg); border-radius: var(--r-md); font: var(--fs-xs)/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; }
   .logs .lvl-error { color: var(--err); }
   .logs .lvl-warn { color: var(--warn); }
 </style>

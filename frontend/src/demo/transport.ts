@@ -39,6 +39,7 @@ const fixtures: Record<string, (...args: any[]) => unknown> = {
   'ConfigService.Models': () => F.configView().models,
   'InstallerService.Info': () => ({ show: false }),
   'RemoteHostsService.List': () => [{ id: 'workstation', label: 'Workstation', sshHost: 'workstation', address: 'workstation.local' }],
+  'RemoteHostsService.Snapshot': F.remoteSnapshot,
   'UIService.Zoom': () => 1,
   'UIService.ZoomBy': () => 1,
   'UIService.Version': () => 'v0.9.0-demo',

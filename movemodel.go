@@ -13,6 +13,7 @@ import (
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/estimator"
+	fitcheck "github.com/packstring/packstring/internal/fit"
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/lanes"
 	"github.com/packstring/packstring/internal/library"
@@ -320,8 +321,11 @@ func (m *ModelsService) PreviewSplit(id string, gpuIndexes, split []int, buildPa
 	var selected []gpu.GPU
 	for _, index := range gpuIndexes {
 		g, ok := byIndex[index]
-		if !ok || g.Integrated {
-			return ConfigPreview{}, fmt.Errorf("unknown or integrated GPU %d", index)
+		if !ok {
+			return ConfigPreview{}, fmt.Errorf("unknown GPU %d", index)
+		}
+		if !m.lanes.placementAllowed(g) {
+			return ConfigPreview{}, fmt.Errorf("%s is an integrated GPU; enable it in GPU settings before splitting a model there", g.Name)
 		}
 		selected = append(selected, g)
 	}
@@ -398,15 +402,22 @@ func (m *ModelsService) PreviewSplit(id string, gpuIndexes, split []int, buildPa
 	correction := m.lanes.correction("Vulkan")
 	pools := map[string]int{}
 	for _, g := range all {
-		pools[lanes.PoolName(all, g)] = g.TotalMiB - headroomMiB
+		pools[lanes.PoolName(all, g)] = g.TotalMiB - m.lanes.headroom(g)
 	}
 	for k, v := range configstore.CapacityPools(text) {
 		pools[k] = v
 	}
 	caps := map[string]int{}
 	var notes []string
+	fitResult := m.fitFor(selected, est.PerGPUMiB, split, ctx, c.MMProj != "", false, "Vulkan")
+	if fitResult.Overall == fitcheck.WontFit {
+		return ConfigPreview{}, fmt.Errorf("%s", fitFailureMessage(fitResult))
+	}
+	if fitResult.Overall == fitcheck.Tight {
+		notes = append(notes, "warning: split fit is tight; loading is allowed but may fail in a long session")
+	}
 	for j, g := range selected {
-		need := calibration.ApplyMiB(est.PerGPUMiB[j], correction)
+		need := fitResult.GPUs[j].NeededMiB
 		pool := lanes.PoolName(all, g)
 		if need > pools[pool] {
 			return ConfigPreview{}, fmt.Errorf("%s needs ~%.1f GiB, more than %s's %.1f GiB pool", id, gib(need), g.Name, gib(pools[pool]))
@@ -483,6 +494,9 @@ func (m *ModelsService) previewMove(id string, gpuIndex int, requestedBuild stri
 		return fail("unknown GPU %d", gpuIndex)
 	}
 	target := all[gi]
+	if !m.lanes.placementAllowed(target) {
+		return fail("%s is an integrated GPU; enable it in GPU settings before moving a model there", target.Name)
+	}
 
 	// Can the model's own build use the target GPU?
 	var notes []string
@@ -593,7 +607,7 @@ func (m *ModelsService) previewMove(id string, gpuIndex int, requestedBuild stri
 			return fail("couldn't size %s for %s: %v", filepath.Base(c.Model), target.Name, err)
 		}
 		pool := lanes.PoolName(all, target)
-		pools := map[string]int{pool: target.TotalMiB - headroomMiB}
+		pools := map[string]int{pool: target.TotalMiB - m.lanes.headroom(target)}
 		if size, ok := configstore.CapacityPools(text)[pool]; ok {
 			pools[pool] = size
 		}
@@ -602,7 +616,14 @@ func (m *ModelsService) previewMove(id string, gpuIndex int, requestedBuild stri
 			backend = library.FrameworkOf(newBin)
 		}
 		correction := m.lanes.correction(backend)
-		need := calibration.ApplyMiB(est.PerGPUMiB[0], correction)
+		fitResult := m.fitFor([]gpu.GPU{target}, est.PerGPUMiB, nil, ctx, c.MMProj != "", false, backend)
+		if fitResult.Overall == fitcheck.WontFit {
+			return fail("%s", fitFailureMessage(fitResult))
+		}
+		if fitResult.Overall == fitcheck.Tight {
+			notes = append(notes, "warning: "+fitFailureMessage(fitResult))
+		}
+		need := fitResult.GPUs[0].NeededMiB
 		if need > pools[pool] {
 			return fail("%s needs ~%.1f GiB, more than %s's %.1f GiB; lower its context or use a smaller quant", id, gib(need), target.Name, gib(pools[pool]))
 		}

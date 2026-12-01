@@ -188,9 +188,10 @@
   const gib = (mib: number) => (mib / 1024).toFixed(1);
   const fitText: Record<string, string> = {
     fits: 'Fits',
+    tight: 'Tight',
     'fits-when-free': 'Fits when free',
     split: 'Split only',
-    'too-big': 'Too large',
+    'wont-fit': "Won't fit",
   };
   const compact = (n: number) => Intl.NumberFormat(undefined, { notation: 'compact' }).format(n);
   function ago(iso: string) {
@@ -475,13 +476,17 @@
   .tag.rec { color: var(--accent); background: var(--accent-soft); }
   .tag.on { color: var(--ok); background: var(--ok-soft); }
   .fit.fits { color: var(--ok); background: var(--ok-soft); }
+  .fit.tight { color: var(--warn); background: var(--warn-soft); }
   .fit.fits-when-free { color: var(--warn); background: var(--warn-soft); }
   .fit.split { color: var(--accent); background: var(--accent-soft); }
+  .fit.wont-fit { color: var(--err); background: var(--err-soft); }
   .fit.too-big { color: var(--err); background: var(--err-soft); }
   .dot { display: inline-flex; align-items: center; gap: var(--sp-1); white-space: nowrap; }
   .dot::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--subtle); }
   .dot.fits::before { background: var(--ok); }
+  .dot.tight::before { background: var(--warn); }
   .dot.fits-when-free::before { background: var(--warn); }
+  .dot.wont-fit::before { background: var(--err); }
   .dot.too-big::before { background: var(--err); }
   .readme-box { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-1) var(--sp-4); }
   .download { display: grid; gap: var(--sp-2); border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-3); background: var(--surface-2); }
