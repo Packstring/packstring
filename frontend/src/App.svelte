@@ -38,7 +38,10 @@
   let hosts = $state<SavedHost[]>([]);
   let hostID = $state(hashTab.startsWith('host:') ? hashTab.slice(5) : '');
   const remoteHost = $derived(hosts.find((h) => h.id === hostID) ?? null);
-  const remote = $derived(remoteHost !== null);
+  // Until the first host list arrives, a "#host:<id>" start shows nothing
+  // rather than flashing (and polling) this PC's lanes first.
+  let hostsLoaded = $state(false);
+  const remote = $derived(remoteHost !== null || (hostID !== '' && !hostsLoaded));
   // One refresh at a time: a slow List() must not overlap the next tick.
   let refreshingHosts = false;
   async function refreshHosts() {
@@ -53,6 +56,7 @@
       /* keep the last list */
     } finally {
       refreshingHosts = false;
+      hostsLoaded = true;
     }
   }
   // "+ Add model" on a lane opens Library (the Models page) with that GPU chosen.
