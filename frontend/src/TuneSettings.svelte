@@ -27,6 +27,8 @@
   let quickRollback = $state(false);
   let quickHistory = $state<Version[]>([]);
   let quickTimer: ReturnType<typeof setInterval> | undefined;
+  let templateMode = $state<'default' | 'builtin' | 'file'>('default');
+  let templateError = $state('');
 
   onMount(() => {
     load();
@@ -41,6 +43,7 @@
       const v = await ModelsService.Tune(modelID);
       view = v;
       settings = { ...(v.settings ?? {}) };
+      templateMode = settings.chatTemplateFile ? 'file' : settings.chatTemplate ? 'builtin' : 'default';
     } catch (e) {
       error = errText(e);
     } finally {
@@ -109,7 +112,23 @@
     settings = { ...settings, [key]: value };
   }
 
-  const presetFields: Record<string, keyof Tuning> = {
+  function setTemplateMode(mode: 'default' | 'builtin' | 'file') {
+    templateMode = mode;
+    if (mode === 'default') settings = { ...settings, chatTemplate: '', chatTemplateFile: '' };
+    else if (mode === 'builtin') settings = { ...settings, chatTemplateFile: '' };
+    else settings = { ...settings, chatTemplate: '' };
+  }
+
+  async function pickTemplateFile() {
+    templateError = '';
+    try {
+      const path = await ModelsService.PickChatTemplateFile();
+      if (path) settings = { ...settings, chatTemplateFile: path, chatTemplate: '' };
+    } catch (e) { templateError = errText(e); }
+  }
+
+  type PresetTuningKey = Exclude<keyof Tuning, 'chatTemplate' | 'chatTemplateFile' | 'jinja'>;
+  const presetFields: Record<string, PresetTuningKey> = {
     '--ctx-size': 'ctx',
     '--batch-size': 'batch',
     '--ubatch-size': 'ubatch',
@@ -140,7 +159,7 @@
   }
 
   function optionsFromSettings(): Option[] {
-    const flags: [keyof Tuning, string][] = [
+    const flags: [PresetTuningKey, string][] = [
       ['ctx', '--ctx-size'], ['batch', '--batch-size'], ['ubatch', '--ubatch-size'],
       ['kv', '--cache-type-k'], ['kvV', '--cache-type-v'], ['flashAttn', '--flash-attn'],
       ['gpuLayers', '--gpu-layers'], ['cpuMoe', '--n-cpu-moe'], ['threads', '--threads'],
@@ -249,6 +268,25 @@
         {/if}
         {#if quickError}<p class="err small">{quickError}</p>{/if}
       </section>
+      <section class="template-box">
+        <div><h3>Chat template</h3><p class="muted small">Use the model default, a built-in name, or a Jinja file.</p></div>
+        <label class="field"><span class="lbl">Template</span>
+          <select value={templateMode} onchange={(e) => setTemplateMode((e.currentTarget as HTMLSelectElement).value as typeof templateMode)}>
+            <option value="default">Model default</option><option value="builtin">Built-in name</option><option value="file">Template file</option>
+          </select>
+        </label>
+        {#if templateMode === 'builtin'}
+          <label class="field"><span class="lbl">Built-in name</span><input list="chat-template-names" value={settings.chatTemplate} placeholder="for example qwen3" oninput={(e) => setSetting('chatTemplate', (e.currentTarget as HTMLInputElement).value)} /></label>
+          <datalist id="chat-template-names">
+            {#each ['chatml', 'llama2', 'llama2-sys', 'mistral-v1', 'mistral-v3', 'phi3', 'qwen2', 'qwen2.5', 'qwen3', 'gemma', 'gemma2', 'command-r', 'deepseek', 'deepseek2', 'deepseek3', 'functionary-v3', 'gpt-oss'] as name}<option value={name}></option>{/each}
+          </datalist>
+        {:else if templateMode === 'file'}
+          <label class="field"><span class="lbl">Jinja file</span><input value={settings.chatTemplateFile} placeholder="Choose a .jinja file" readonly /></label>
+          <button onclick={pickTemplateFile}>Browse…</button>
+        {/if}
+        {#if templateMode === 'file'}<p class="muted small">Template files add --jinja automatically.</p>{/if}
+        {#if templateError}<p class="err small">{templateError}</p>{/if}
+      </section>
       {#if showSave}
         <div class="save-box">
           <label class="field"><span class="lbl">Name</span><input bind:value={saveName} /></label>
@@ -303,6 +341,8 @@
   .buttons { display: flex; justify-content: flex-end; gap: var(--sp-2); flex-wrap: wrap; }
   .quick-box { border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px; display: grid; gap: var(--sp-2); background: var(--surface-2); }
   .quick-box h3 { margin: 0; font-size: var(--fs-md, 14px); }
+  .template-box { border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px; display: flex; gap: var(--sp-2); align-items: end; flex-wrap: wrap; background: var(--surface-2); }
+  .template-box h3 { margin: 0; font-size: var(--fs-md, 14px); }
   .quick-result { display: grid; gap: var(--sp-1); background: var(--surface); border-radius: var(--r-md); padding: 9px; }
   .chip { border: 1px solid var(--border); border-radius: 999px; padding: 2px 6px; color: var(--muted); font-size: var(--fs-xs); }
   .quick-history { display: grid; gap: 3px; }

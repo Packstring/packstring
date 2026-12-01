@@ -58,6 +58,21 @@ func TestDefaultSettingsRestoreLastModels(t *testing.T) {
 	}
 }
 
+func TestGamingSettingsPersistModelList(t *testing.T) {
+	st := &settingsStore{path: filepath.Join(t.TempDir(), "settings.json"), s: defaultSettings()}
+	if _, err := st.update(func(s *Settings) { s.GamingMode = true; s.GamingModels = []string{"chat", "coder"} }); err != nil {
+		t.Fatal(err)
+	}
+	again := &settingsStore{path: st.path}
+	if err := again.load(); err != nil {
+		t.Fatal(err)
+	}
+	got := again.get()
+	if !got.GamingMode || len(got.GamingModels) != 2 || got.GamingModels[1] != "coder" {
+		t.Fatalf("gaming settings = %+v", got)
+	}
+}
+
 func TestBenchmarkSelectionSettingPersists(t *testing.T) {
 	if !defaultSettings().UseBenchmarkSelection {
 		t.Fatal("benchmark selection should be enabled by default")

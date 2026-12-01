@@ -16,11 +16,15 @@ import (
 // Settings are the app's own preferences (not llama-swap's config.yaml).
 // Stored at %APPDATA%\Packstring\settings.json.
 type Settings struct {
-	LlamaSwapPath     string `json:"llamaSwapPath"`     // empty = auto-discover
-	ConfigPath        string `json:"configPath"`        // empty = %APPDATA%\Packstring\config.yaml
-	Listen            string `json:"listen"`            // empty = 127.0.0.1:8080
-	AutoStart         bool   `json:"autoStart"`         // start llama-swap when the app opens
-	RestoreLastModels bool   `json:"restoreLastModels"` // service restores its last loaded models
+	LlamaSwapPath     string   `json:"llamaSwapPath"` // empty = auto-discover
+	ConfigPath        string   `json:"configPath"`    // empty = %APPDATA%\Packstring\config.yaml
+	Listen            string   `json:"listen"`        // empty = 127.0.0.1:8080
+	AutoStart         bool     `json:"autoStart"`     // start llama-swap when the app opens
+	GamingMode        bool     `json:"gamingMode"`
+	GamingModels      []string `json:"gamingModels,omitempty"`
+	GamingRestoring   bool     `json:"gamingRestoring,omitempty"`
+	GamingMessage     string   `json:"gamingMessage,omitempty"`
+	RestoreLastModels bool     `json:"restoreLastModels"` // service restores its last loaded models
 
 	// LAN sharing keeps llama-swap loopback-only and exposes a small, keyed
 	// gateway on the selected address.

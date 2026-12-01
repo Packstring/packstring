@@ -223,6 +223,24 @@ func TestBodyLimit(t *testing.T) {
 	}
 }
 
+func TestGamingGateReturns503AndRetryAfter(t *testing.T) {
+	g, err := New(Config{ListenAddress: "127.0.0.1:0", Upstream: "http://127.0.0.1:1", Keys: []string{"ps-right"}, Gaming: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://lan/v1/chat/completions", strings.NewReader(`{"model":"qwen"}`))
+	req.Header.Set("Authorization", "Bearer ps-right")
+	rec := httptest.NewRecorder()
+	g.handler(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("status=%d retry-after=%q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	b, _ := io.ReadAll(rec.Result().Body)
+	if !strings.Contains(string(b), "Packstring is in Gaming mode") {
+		t.Fatalf("body=%s", b)
+	}
+}
+
 func TestNewRejectsInvalidUpstream(t *testing.T) {
 	if _, err := New(Config{ListenAddress: "127.0.0.1:0", Upstream: "not a URL"}); err == nil {
 		t.Fatal("invalid upstream accepted")

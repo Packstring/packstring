@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +32,8 @@ import (
 	"github.com/packstring/packstring/internal/library"
 	"github.com/packstring/packstring/internal/logstore"
 	"github.com/packstring/packstring/internal/placement"
+	"github.com/packstring/packstring/internal/supervisor"
+	"github.com/packstring/packstring/internal/toolcall"
 	"github.com/packstring/packstring/internal/tune"
 )
 
@@ -961,6 +967,163 @@ func (m *ModelsService) AddBackend() (string, error) {
 		}
 	})
 	return p, err
+}
+
+// PickChatTemplateFile uses the native picker so Windows paths are kept as
+// paths, not browser file objects. The command rewrite quotes spaces later.
+func (m *ModelsService) PickChatTemplateFile() (string, error) {
+	p, err := application.Get().Dialog.OpenFile().
+		SetTitle("Choose a chat template file").CanChooseFiles(true).
+		AddFilter("Jinja template", "*.jinja;*.jinja2").PromptForSingleSelection()
+	if err != nil || p == "" {
+		return "", err
+	}
+	return p, nil
+}
+
+type ToolCallTestResult struct {
+	Passed            bool   `json:"passed"`
+	NeedsConfirmation bool   `json:"needsConfirmation"`
+	Message           string `json:"message"`
+	Reply             string `json:"reply"`
+	Function          string `json:"function"`
+	Arguments         string `json:"arguments"`
+}
+
+// TestToolCalling loads the model if needed, then sends a small deterministic
+// tool request through llama-swap's OpenAI-compatible endpoint.
+func (m *ModelsService) TestToolCalling(id string, unloadConfirmed bool) (ToolCallTestResult, error) {
+	if m.lanes == nil || m.sup == nil {
+		return ToolCallTestResult{}, errors.New("model loading is unavailable")
+	}
+	if m.sup.gamingActive() {
+		return ToolCallTestResult{Message: "Packstring is in Gaming mode"}, nil
+	}
+	running := m.lanes.RunningIDs()
+	if !slices.Contains(running, id) {
+		conflicts := m.toolLoadConflicts(id, running)
+		if len(conflicts) > 0 && !unloadConfirmed {
+			return ToolCallTestResult{NeedsConfirmation: true, Message: fmt.Sprintf("Loading %s may unload %s. Continue?", id, strings.Join(conflicts, ", "))}, nil
+		}
+		if err := m.lanes.Load(id); err != nil {
+			return ToolCallTestResult{}, err
+		}
+	}
+	if err := m.waitForModel(id); err != nil {
+		return ToolCallTestResult{}, err
+	}
+	info := m.sup.Info()
+	if info.State != supervisor.Running || info.URL == "" {
+		return ToolCallTestResult{}, errors.New("llama-swap isn't running")
+	}
+	payload := map[string]any{
+		"model":    id,
+		"messages": []map[string]string{{"role": "user", "content": "What is the weather in Paris? Use the get_weather tool."}},
+		"tools": []map[string]any{{"type": "function", "function": map[string]any{
+			"name": "get_weather", "description": "Get the weather for a city", "parameters": map[string]any{
+				"type": "object", "properties": map[string]any{"city": map[string]string{"type": "string"}}, "required": []string{"city"},
+			},
+		}}},
+		"tool_choice": "auto", "temperature": 0, "max_tokens": 512, "stream": false,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return ToolCallTestResult{}, err
+	}
+	// Reasoning models may think before calling the tool; allow for that.
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(info.URL, "/")+"/v1/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return ToolCallTestResult{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return ToolCallTestResult{}, fmt.Errorf("tool-call request failed: %w", err)
+	}
+	defer res.Body.Close()
+	response, readErr := io.ReadAll(io.LimitReader(res.Body, 2<<20))
+	if readErr != nil {
+		return ToolCallTestResult{}, readErr
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return ToolCallTestResult{Reply: truncateToolReply(response), Message: fmt.Sprintf("llama-swap returned %s; likely fix: check the chat template and --jinja.", res.Status)}, nil
+	}
+	checked := toolcall.CheckReply(response, "get_weather")
+	return ToolCallTestResult{Passed: checked.Passed, Message: checked.Message, Reply: checked.Reply, Function: checked.Function, Arguments: checked.Arguments}, nil
+}
+
+func (m *ModelsService) toolLoadConflicts(id string, running []string) []string {
+	view := m.lanes.Get()
+	var target []int
+	var others []lanes.Model
+	for _, lane := range view.Lanes {
+		for _, model := range lane.Models {
+			if model.ID == id {
+				target = append(target, lane.GPU.Index)
+			} else if slices.Contains(running, model.ID) {
+				others = append(others, model)
+			}
+		}
+	}
+	for _, model := range append(append([]lanes.Model{}, view.Split...), view.Unpinned...) {
+		if model.ID == id {
+			target = append(target, model.GPUs...)
+		} else if slices.Contains(running, model.ID) {
+			others = append(others, model)
+		}
+	}
+	var conflicts []string
+	seen := map[string]bool{}
+	for _, model := range others {
+		if len(target) == 0 || slices.ContainsFunc(model.GPUs, func(g int) bool { return slices.Contains(target, g) }) {
+			name := model.Name
+			if name == "" {
+				name = model.ID
+			}
+			if !seen[name] {
+				seen[name] = true
+				conflicts = append(conflicts, name)
+			}
+		}
+	}
+	return conflicts
+}
+
+func (m *ModelsService) waitForModel(id string) error {
+	deadline := time.NewTimer(30 * time.Minute)
+	defer deadline.Stop()
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		m.lanes.mu.Lock()
+		errText := m.lanes.loadErr[id]
+		m.lanes.mu.Unlock()
+		if errText != "" {
+			return errors.New(errText)
+		}
+		info := m.sup.Info()
+		if info.State == supervisor.Running {
+			if running, err := m.lanes.running(info.URL); err == nil && running[id] == "ready" {
+				return nil
+			}
+		}
+		select {
+		case <-deadline.C:
+			return errors.New("timed out waiting for the model to load")
+		case <-tick.C:
+		}
+	}
+}
+
+func truncateToolReply(b []byte) string {
+	const max = 1200
+	s := strings.TrimSpace(string(b))
+	if len(s) > max {
+		return strings.ToValidUTF8(s[:max], "") + "…"
+	}
+	return s
 }
 
 // ---- Placing a model -------------------------------------------------------

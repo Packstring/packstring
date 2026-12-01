@@ -250,6 +250,15 @@ func (s *LANService) SaveSharing(share bool, address string, port int) error {
 	return s.applyLocked()
 }
 
+// SetGaming updates the local gateway hold without changing LAN sharing.
+func (s *LANService) SetGaming(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gateway != nil {
+		s.gateway.SetGaming(enabled)
+	}
+}
+
 // applyLocked records why the gateway isn't running, for Status.
 func (s *LANService) applyLocked() error {
 	if s.remoteOwned() {
@@ -306,6 +315,7 @@ func (s *LANService) startLocked() error {
 	g, err := langateway.New(langateway.Config{
 		ListenAddress: address,
 		Upstream:      upstream.URL,
+		Gaming:        set.GamingMode,
 		Keys:          keys,
 		KeyLabels:     labels,
 		KeySettings:   keySettings,

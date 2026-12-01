@@ -846,6 +846,7 @@
       batch: s.batch ? String(s.batch) : '', ubatch: s.ubatch ? String(s.ubatch) : '',
       kv: s.cacheTypeK ?? '', kvV: s.cacheTypeV ?? '', flashAttn: s.flashAttn ?? '',
       cpuMoe: s.cpuMoe !== undefined ? String(s.cpuMoe) : '', threads: s.threads ? String(s.threads) : '',
+      chatTemplate: '', chatTemplateFile: '', jinja: false,
     };
   }
 

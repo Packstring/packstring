@@ -41,6 +41,7 @@ const (
 	ActionAdminEnroll   Action = "admin-enroll"
 	ActionAdminDevices  Action = "admin-devices"
 	ActionAdminRevoke   Action = "admin-revoke"
+	ActionGaming        Action = "gaming"
 )
 
 // AppVersion is Packstring's own version, set by main before the service
@@ -68,6 +69,7 @@ type Request struct {
 	Binary         string         `json:"binary,omitempty"`
 	Env            []string       `json:"env,omitempty"`
 	Gateway        *GatewayConfig `json:"gateway,omitempty"`
+	Gaming         *GamingConfig  `json:"gaming,omitempty"`
 	AdminLabel     string         `json:"adminLabel,omitempty"`
 	AdminCSR       []byte         `json:"adminCsr,omitempty"`
 	AdminPublicKey []byte         `json:"adminPublicKey,omitempty"`
@@ -94,11 +96,20 @@ type GatewayHit struct {
 }
 
 type GatewayStatus struct {
-	Running bool                    `json:"running"`
-	URL     string                  `json:"url,omitempty"`
-	Error   string                  `json:"error,omitempty"`
-	Hits    []GatewayHit            `json:"hits,omitempty"`
-	Queue   []langateway.QueueEntry `json:"queue,omitempty"`
+	Running         bool                    `json:"running"`
+	URL             string                  `json:"url,omitempty"`
+	Error           string                  `json:"error,omitempty"`
+	Hits            []GatewayHit            `json:"hits,omitempty"`
+	Queue           []langateway.QueueEntry `json:"queue,omitempty"`
+	Gaming          bool                    `json:"gaming"`
+	ChangingGaming  bool                    `json:"changingGaming,omitempty"`
+	RestoringGaming bool                    `json:"restoringGaming,omitempty"`
+	GamingModels    []string                `json:"gamingModels,omitempty"`
+	GamingMessage   string                  `json:"gamingMessage,omitempty"`
+}
+
+type GamingConfig struct {
+	Enabled bool `json:"enabled"`
 }
 
 // LlamaServerProcess is the small process view calibration needs. CommandLine
@@ -380,6 +391,36 @@ func (c *Client) ApplyGateway(ctx context.Context, cfg *GatewayConfig) (GatewayS
 
 func (c *Client) GatewayStatus(ctx context.Context) (GatewayStatus, error) {
 	return c.ApplyGateway(ctx, nil)
+}
+
+func (c *Client) SetGaming(ctx context.Context, enabled bool) (GatewayStatus, error) {
+	if c == nil || c.transport == nil {
+		return GatewayStatus{}, ErrUnavailable
+	}
+	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionGaming, Gaming: &GamingConfig{Enabled: enabled}}
+	r, err := c.callRequest(ctx, req)
+	if err != nil {
+		return GatewayStatus{}, err
+	}
+	if r.Gateway == nil {
+		return GatewayStatus{}, errors.New("service response has no gaming status")
+	}
+	return *r.Gateway, nil
+}
+
+func (c *Client) GamingStatus(ctx context.Context) (GatewayStatus, error) {
+	if c == nil || c.transport == nil {
+		return GatewayStatus{}, ErrUnavailable
+	}
+	req := Request{Version: ProtocolVersion, ID: fmt.Sprintf("%d", c.sequence.Add(1)), Action: ActionGaming}
+	r, err := c.callRequest(ctx, req)
+	if err != nil {
+		return GatewayStatus{}, err
+	}
+	if r.Gateway == nil {
+		return GatewayStatus{}, errors.New("service response has no gaming status")
+	}
+	return *r.Gateway, nil
 }
 
 // ListDevices asks the service for the raw llama-server device listing. The

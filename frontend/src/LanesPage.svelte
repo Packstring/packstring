@@ -2,8 +2,8 @@
   import GpuTelemetry from './GpuTelemetry.svelte';
   import VendorTag from './VendorTag.svelte';
   import { onMount } from 'svelte';
-  import { GPUService, LanesService, ModelsService, ProfilesService } from '../bindings/github.com/packstring/packstring';
-  import type { GPUPlacementSetting, LanesView } from '../bindings/github.com/packstring/packstring/models';
+  import { GPUService, GamingService, LanesService, ModelsService, ProfilesService } from '../bindings/github.com/packstring/packstring';
+  import type { GPUPlacementSetting, GamingStatus, LanesView, ToolCallTestResult } from '../bindings/github.com/packstring/packstring/models';
   import type { Profile, ProfilePreview, ProfileScheduleEntry, ProfileScheduleStatus, ProfileSwitchResult } from '../bindings/github.com/packstring/packstring/models';
   import type { Model } from '../bindings/github.com/packstring/packstring/internal/lanes/models';
   import type { GPU, Sample } from '../bindings/github.com/packstring/packstring/internal/gpu/models';
@@ -31,6 +31,9 @@
   let preferenceBusy = $state(false);
   // Edits live here, not in `view`: refresh() replaces `view` every 2 seconds.
   let drafts = $state<Record<string, { headroomMiB: number; allowIntegrated: boolean }>>({});
+  let gaming = $state<GamingStatus>({ enabled: false, changing: false, restoring: false, models: [], message: '', serviceSupported: true });
+  let gamingBusy = $state(false);
+  let toolTest = $state<Record<string, ToolCallTestResult>>({});
 
   function settingKey(s: GPUPlacementSetting) {
     return s.identity.uuid || s.identity.pci || s.identity.name;
@@ -38,8 +41,9 @@
 
   async function refresh() {
     try {
-      const [v, s] = await Promise.all([LanesService.Get(), GPUService.Sample()]);
+      const [v, s, g] = await Promise.all([LanesService.Get(), GPUService.Sample(), GamingService.Status()]);
       view = v;
+      gaming = g ?? gaming;
       for (const setting of v?.gpuSettings ?? []) {
         const k = settingKey(setting);
         if (!(k in drafts)) drafts[k] = { headroomMiB: setting.headroomMiB, allowIntegrated: setting.allowIntegrated };
@@ -94,6 +98,32 @@
       actionError = `${m.id}: ${e}`;
     } finally {
       busy[m.id] = false;
+    }
+  }
+
+  async function toggleGaming() {
+    const turningOn = !gaming.enabled;
+    if (turningOn && !window.confirm('Unload the running models and hold new requests for Gaming mode?')) return;
+    gamingBusy = true;
+    actionError = '';
+    try {
+      await GamingService.Set(!gaming.enabled);
+      gaming = await GamingService.Status();
+      await refresh();
+    } catch (e) { actionError = String(e); }
+    finally { gamingBusy = false; }
+  }
+
+  async function testToolCalling(m: Model) {
+    toolTest = { ...toolTest, [m.id]: { passed: false, needsConfirmation: false, message: 'Loading and testing…', reply: '', function: '', arguments: '' } };
+    try {
+      let result = await ModelsService.TestToolCalling(m.id, false);
+      if (result.needsConfirmation && window.confirm(`${result.message}\n\nLoad the model and continue?`)) {
+        result = await ModelsService.TestToolCalling(m.id, true);
+      }
+      toolTest = { ...toolTest, [m.id]: result };
+    } catch (e) {
+      toolTest = { ...toolTest, [m.id]: { passed: false, needsConfirmation: false, message: String(e), reply: '', function: '', arguments: '' } };
     }
   }
 
@@ -575,6 +605,7 @@
       {/if}
       {#if movable(m)}
         <button class="sm" onclick={() => (tuningModelID = m.id)}>Tune settings</button>
+        <button class="sm" disabled={busy[m.id] || gaming.enabled || gaming.restoring || gaming.changing} onclick={() => testToolCalling(m)}>Test tool calling</button>
         <select
           class="move"
           aria-label="Move {m.id} to another GPU"
@@ -588,6 +619,7 @@
           {/each}
         </select>
       {/if}
+      {#if toolTest[m.id]}<p class:ok={toolTest[m.id].passed} class:err={!toolTest[m.id].passed} class="small tool-result">{toolTest[m.id].message}{#if toolTest[m.id].reply}<br /><code>{toolTest[m.id].reply}</code>{/if}</p>{/if}
       <button
         class="remove ghost sm"
         class:pushed={!movable(m)}
@@ -616,6 +648,10 @@
   <div>
     <h1>GPU lanes</h1>
     <p>Which models run on which GPU. Drag a model onto another GPU to move it.</p>
+  </div>
+  <div class="gaming-control">
+    <button class:danger={gaming.enabled} class="primary" disabled={gamingBusy || !gaming.serviceSupported || gaming.restoring || gaming.changing} onclick={toggleGaming}>{gaming.restoring ? 'Restoring…' : gaming.changing ? 'Freeing GPUs…' : gaming.enabled ? 'Turn off Gaming mode' : 'Gaming mode'}</button>
+    {#if !gaming.serviceSupported}<span class="muted small">Update the Windows service first.</span>{:else if gaming.message}<span class="muted small">{gaming.message}</span>{/if}
   </div>
   {#if view && !view.running}
     <span class="badge warn">llama-swap isn't running: states are unknown and Load is off</span>
@@ -867,6 +903,8 @@
   .row { flex-wrap: wrap; }
   .row select.move { flex: 1 1 120px; min-width: 0; }
   .err, .ok { margin: 0; }
+  .gaming-control { display: grid; gap: 4px; justify-items: end; max-width: 360px; text-align: right; }
+  .tool-result { overflow-wrap: anywhere; }
   .note { font-size: var(--fs-sm); color: var(--warn); }
 
   .lanes-section { display: grid; gap: var(--sp-3); }

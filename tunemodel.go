@@ -94,7 +94,20 @@ func (m *ModelsService) PreviewTune(id string, settings lanes.Tuning) (ConfigPre
 	}
 	warnings := m.tuneWarnings(c, settings, s.Env)
 	return ConfigPreview{Current: d.Text, Text: normalizeConfigText(text), BaseHash: d.Hash, ID: id,
-		Notes: []string{"updates llama-server tuning for " + filepath.Base(c.Model)}, Warnings: warnings}, nil
+		Notes: tuneNotes(c.Model, settings), Warnings: warnings}, nil
+}
+
+func tuneNotes(model string, settings lanes.Tuning) []string {
+	notes := []string{"updates llama-server tuning for " + filepath.Base(model)}
+	switch {
+	case settings.ChatTemplateFile != "":
+		notes = append(notes, "uses --chat-template-file and adds --jinja for the selected template file")
+	case settings.ChatTemplate != "":
+		notes = append(notes, "uses the built-in llama.cpp chat template "+settings.ChatTemplate)
+	default:
+		notes = append(notes, "uses the model's chat-template default")
+	}
+	return notes
 }
 
 // SaveTune writes a reviewed tune preview and restores models that were
