@@ -54,43 +54,43 @@
   const telemetryPoints = (sample: Sample | undefined, field: keyof TelemetryPoint) =>
     (sample?.history ?? []).map((p) => ({ at: String(p.at), value: Number(p[field]) || 0 }));
   const current = (value: number, available = value > 0, suffix = '') => (available ? `${Math.round(value)}${suffix}` : '–');
+  const gauge = (value: number) => Math.max(0, Math.min(100, value));
 </script>
 
-<section class="panel intro">
-  <div class="row between">
-    <div>
-      <h2>Performance</h2>
-      <p class="muted small">Requests running now and finished in the last 15 minutes, from llama-server's timing lines. Refreshes every 2 seconds.</p>
-    </div>
-    <span class="muted small">15 minute window</span>
+<header class="page-head">
+  <div>
+    <h1>Performance</h1>
+    <p>Live speed of each loaded model, plus GPU usage and telemetry. Refreshes every 2 seconds.</p>
   </div>
-  {#if error}<p class="err">{error}</p>{/if}
-</section>
+  <div class="actions"><span class="badge accent">15 minute window</span></div>
+</header>
+
+{#if error}<p class="err" role="alert">{error}</p>{/if}
 
 {#if firstLoad}
-  <section class="panel"><p class="muted">Reading running models…</p></section>
+  <section class="card"><p class="muted">Reading running models…</p></section>
 {:else if !(view?.models?.length)}
-  <section class="panel empty">
+  <section class="card empty">
     <h3>No running models</h3>
     <p class="muted">Load a model and send a request. Numbers appear after the first request completes.</p>
   </section>
 {:else}
-  <div class="cards">
+  <div class="model-cards">
     {#each view?.models ?? [] as model (model.id)}
-      <section class="panel model-card">
+      <section class="card model-card">
         <div class="row between title">
           <div>
             <h3>{model.name || model.id}</h3>
             {#if model.name}<p class="muted small">{model.id}</p>{/if}
           </div>
           {#if model.slotsKnown}
-            <span class="tag">{model.busySlots} / {model.totalSlots} busy</span>
+            <span class="badge accent">{model.busySlots} / {model.totalSlots} busy</span>
           {:else if model.state === 'starting'}
-            <span class="tag">loading…</span>
+            <span class="badge warn">loading…</span>
           {:else if model.state === 'stopping'}
-            <span class="tag">stopping…</span>
+            <span class="badge warn">stopping…</span>
           {:else}
-            <span class="tag">slots unavailable</span>
+            <span class="badge">slots unavailable</span>
           {/if}
         </div>
 
@@ -144,11 +144,11 @@
             <div class="window">
               <div class="row between"><strong>{period.label}</strong><span class="muted small">{requests(period.value)}</span></div>
               <div class="metrics">
-                <span><small>Prompt avg</small>{number(period.value.promptAverageTokensPerSecond)} tok/s</span>
+                <span><small>Prompt average</small>{number(period.value.promptAverageTokensPerSecond)} tok/s</span>
                 <span><small>Prompt p50 / p95</small>{number(period.value.promptP50TokensPerSecond)} / {number(period.value.promptP95TokensPerSecond)}</span>
-                <span><small>Generation avg</small>{number(period.value.generationAverageTokensPerSecond)} tok/s</span>
+                <span><small>Generation average</small>{number(period.value.generationAverageTokensPerSecond)} tok/s</span>
                 <span><small>Generation p50 / p95</small>{number(period.value.generationP50TokensPerSecond)} / {number(period.value.generationP95TokensPerSecond)}</span>
-                <span><small>Prompt processing avg</small>{milliseconds(period.value.promptProcessingAverageMs)}</span>
+                <span><small>Prompt processing average</small>{milliseconds(period.value.promptProcessingAverageMs)}</span>
               </div>
             </div>
           {/each}
@@ -160,9 +160,8 @@
 {/if}
 
 {#if view?.llamaSwapGPUs?.length}
-  <section class="panel llama-gpus">
-    <div class="row between"><h2>llama-swap GPU gauges</h2><span class="muted small">v278+</span></div>
-    <p class="muted small">Optional readings from llama-swap's Prometheus endpoint. They stay separate because its PCI/UUID labels are not reliably available in every Packstring Windows adapter inventory; Packstring's own collector remains the chart source below.</p>
+  <section class="card llama-gpus">
+    <div class="card-head"><div><h2>llama-swap GPU gauges</h2><p>Optional Prometheus readings, kept separate from Packstring's own GPU collector.</p></div><span class="badge accent">v278+</span></div>
     <div class="gpus">
       {#each view.llamaSwapGPUs as gpu (gpu.id)}
         <div class="gpu">
@@ -170,12 +169,14 @@
           <div class="metrics">
             {#if gpu.temperatureAvailable}<span><small>Temperature</small>{gpu.temperatureC.toFixed(1)} °C</span>{/if}
             {#if gpu.vramTemperatureAvailable}<span><small>VRAM temperature</small>{gpu.vramTemperatureC.toFixed(1)} °C</span>{/if}
-            {#if gpu.utilAvailable}<span><small>Utilisation</small>{gpu.utilPercent.toFixed(1)}%</span>{/if}
             {#if gpu.memoryUsedAvailable}<span><small>Memory used</small>{gib(gpu.memoryUsedBytes / 1024 / 1024)} GiB</span>{/if}
             {#if gpu.memoryTotalAvailable}<span><small>Memory total</small>{gib(gpu.memoryTotalBytes / 1024 / 1024)} GiB</span>{/if}
-            {#if gpu.memoryUtilAvailable}<span><small>Memory utilisation</small>{gpu.memoryUtilPercent.toFixed(1)}%</span>{/if}
-            {#if gpu.fanAvailable}<span><small>Fan</small>{gpu.fanPercent.toFixed(1)}%</span>{/if}
             {#if gpu.powerAvailable}<span><small>Power</small>{gpu.powerWatts.toFixed(1)} W</span>{/if}
+          </div>
+          <div class="gauges">
+            {#if gpu.utilAvailable}<div class="gauge"><div class="row between"><small>Utilisation</small><strong>{gpu.utilPercent.toFixed(1)}%</strong></div><div class="bar" role="meter" aria-valuenow={gauge(gpu.utilPercent)} aria-valuemin="0" aria-valuemax="100" aria-label="{gpu.name || gpu.id} utilisation"><div class="fill" style="width:{gauge(gpu.utilPercent)}%"></div></div></div>{/if}
+            {#if gpu.memoryUtilAvailable}<div class="gauge"><div class="row between"><small>Memory utilisation</small><strong>{gpu.memoryUtilPercent.toFixed(1)}%</strong></div><div class="bar" role="meter" aria-valuenow={gauge(gpu.memoryUtilPercent)} aria-valuemin="0" aria-valuemax="100" aria-label="{gpu.name || gpu.id} memory utilisation"><div class="fill" style="width:{gauge(gpu.memoryUtilPercent)}%"></div></div></div>{/if}
+            {#if gpu.fanAvailable}<div class="gauge"><div class="row between"><small>Fan</small><strong>{gpu.fanPercent.toFixed(1)}%</strong></div><div class="bar" role="meter" aria-valuenow={gauge(gpu.fanPercent)} aria-valuemin="0" aria-valuemax="100" aria-label="{gpu.name || gpu.id} fan"><div class="fill" style="width:{gauge(gpu.fanPercent)}%"></div></div></div>{/if}
           </div>
         </div>
       {/each}
@@ -183,8 +184,8 @@
   </section>
 {/if}
 
-<section class="panel">
-  <div class="row between"><h2>GPU VRAM</h2><span class="muted small">live sample</span></div>
+<section class="card">
+  <div class="card-head"><div><h2>GPU VRAM</h2><p>Live sample from Packstring's GPU collector.</p></div><span class="badge accent">Live</span></div>
   {#if gpus.length === 0}
     <p class="muted">No GPUs found.</p>
   {:else}
@@ -215,43 +216,37 @@
 </section>
 
 <style>
-  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
-  .row { display: flex; align-items: center; gap: 8px; }
-  .between { justify-content: space-between; }
-  h2 { font-size: 16px; }
-  h3 { font-size: 15px; }
-  p { margin: 4px 0 0; }
-  .muted { color: var(--muted); }
-  .small { font-size: 12px; }
-  .err { color: var(--err); }
-  .empty { text-align: center; padding: 36px 16px; }
-  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
-  .model-card { display: grid; gap: 14px; }
+  .card-head { align-items: flex-start; }
+  .card-head h2 { margin: 0; }
+  .card-head p { margin: var(--sp-1) 0 0; }
+  .empty { text-align: center; padding: var(--sp-6) var(--sp-4); }
+  .model-cards { display: grid; gap: var(--sp-4); }
+  .model-card { display: grid; gap: var(--sp-4); font-variant-numeric: tabular-nums; }
   .title { align-items: flex-start; }
-  .tag { color: var(--accent); border: 1px solid currentColor; border-radius: 999px; padding: 2px 8px; font-size: 11px; white-space: nowrap; }
-  .last { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; }
+  .last { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); align-items: baseline; }
   .last strong { width: 100%; }
-  .now { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 7px; font-variant-numeric: tabular-nums; }
-  .now b { font-size: 16px; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); align-self: center; animation: pulse 1.2s ease-in-out infinite; }
+  .now { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); align-items: baseline; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--accent); border-radius: var(--r-md); font-variant-numeric: tabular-nums; }
+  .now b { font-size: var(--fs-lg); }
+  .dot { width: var(--sp-2); height: var(--sp-2); border-radius: var(--r-pill); background: var(--ok); align-self: center; animation: pulse 1.2s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: 0.3; } }
   @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
-  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  .chart { border: 1px solid var(--border); border-radius: 7px; padding: 8px; }
-  .windows { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .window { border-top: 1px solid var(--border); padding-top: 10px; }
-  .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 9px; font-variant-numeric: tabular-nums; }
+  .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
+  .chart { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-2); min-width: 0; }
+  .windows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
+  .window { border-top: 1px solid var(--border); padding-top: var(--sp-3); }
+  .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); margin-top: var(--sp-2); font-variant-numeric: tabular-nums; }
   .metrics span { display: grid; gap: 1px; }
-  .metrics small { color: var(--muted); font-size: 11px; }
-  .empty-request { padding: 16px 0; }
-  .queue-note { border-top: 1px solid var(--border); padding-top: 10px; }
-  .gpus { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin-top: 12px; }
-  .gpu { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 8px; }
-  .telemetry-charts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
-  .chart { min-width: 0; border: 1px solid var(--border); border-radius: 7px; padding: 5px; }
-  .bar { height: 10px; border-radius: 5px; background: var(--code-bg); overflow: hidden; }
-  .fill { height: 100%; background: var(--accent); transition: width 0.4s; }
+  .metrics small, .gauge small { color: var(--muted); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.04em; }
+  .empty-request { padding: var(--sp-4) 0; }
+  .queue-note { border-top: 1px solid var(--border); padding-top: var(--sp-3); }
+  .gpus { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--sp-3); margin-top: var(--sp-3); }
+  .gpu { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--sp-3); display: grid; gap: var(--sp-2); min-width: 0; }
+  .telemetry-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+  .bar { height: 6px; border-radius: var(--r-pill); background: var(--surface-2); overflow: hidden; }
+  .fill { height: 100%; background: var(--accent); border-radius: var(--r-pill); transition: width 0.4s; }
+  .gauges { display: grid; gap: var(--sp-2); }
+  .gauge { display: grid; gap: var(--sp-1); font-variant-numeric: tabular-nums; }
   @media (max-width: 700px) {
-    .cards, .windows, .charts, .telemetry-charts { grid-template-columns: 1fr; }
+    .windows, .charts, .telemetry-charts { grid-template-columns: 1fr; }
   }
 </style>

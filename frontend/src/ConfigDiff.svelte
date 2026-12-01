@@ -30,13 +30,31 @@
     const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const originalModel = monaco.editor.createModel(original, 'yaml', monaco.Uri.parse(`${CONFIG_URI}?original-${id}`));
     const modifiedModel = monaco.editor.createModel(modified, 'yaml', monaco.Uri.parse(`${CONFIG_URI}?modified-${id}`));
+    const styles = getComputedStyle(host);
+    const token = (name: string) => styles.getPropertyValue(name).trim();
+    monaco.editor.defineTheme('packstring-config-diff', {
+      base: prefersDark() ? 'vs-dark' : 'vs',
+      inherit: true,
+      rules: [],
+      colors: {
+        'editor.background': token('--code-bg'),
+        'editor.foreground': token('--text'),
+        'diffEditor.insertedTextBackground': token('--ok-soft'),
+        'diffEditor.insertedLineBackground': token('--ok-soft'),
+        'diffEditor.insertedTextBorder': token('--ok'),
+        'diffEditor.removedTextBackground': token('--err-soft'),
+        'diffEditor.removedLineBackground': token('--err-soft'),
+        'diffEditor.removedTextBorder': token('--err'),
+        'diffEditorGutter.insertedLineBackground': token('--ok'),
+        'diffEditorGutter.removedLineBackground': token('--err'),
+      },
+    });
     const editor = monaco.editor.createDiffEditor(host, {
       automaticLayout: true,
-      theme: prefersDark() ? 'vs-dark' : 'vs',
+      theme: 'packstring-config-diff',
       readOnly: true,
       originalEditable: false,
       minimap: { enabled: false },
-      fontSize: 13,
       renderSideBySide: true,
       scrollBeyondLastLine: false,
     });
@@ -72,17 +90,16 @@
 </div>
 
 <style>
-  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 60; padding: 16px; }
-  .dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; width: min(1100px, 100%); height: min(780px, 90vh); display: flex; flex-direction: column; gap: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.25); }
-  h2 { font-size: 16px; margin: 0; }
-  p { margin: 0; }
-  .muted { color: var(--muted); }
-  .small { font-size: 12px; }
-  .warnings { margin: 0; padding-left: 18px; color: var(--warn); font-size: 12px; }
-  .err { margin: 0; color: var(--err); font-size: 12px; }
-  .editor { border: 1px solid var(--border); border-radius: 7px; min-height: 0; height: 100%; flex: 1 1 auto; overflow: hidden; }
-  .buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
-  button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); cursor: pointer; }
-  button:disabled { opacity: 0.45; cursor: default; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 60; padding: var(--sp-4); }
+  .dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-4) var(--sp-5); width: min(1100px, 100%); height: min(780px, 90vh); display: flex; flex-direction: column; gap: var(--sp-3); box-shadow: var(--shadow-lg); }
+  .dialog h2 { margin: 0; }
+  .dialog p { margin: 0; }
+  .warnings { margin: 0; padding-left: var(--sp-5); color: var(--warn); font-size: var(--fs-sm); }
+  .err { margin: 0; }
+  .editor { background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-md); min-height: 0; height: 100%; flex: 1 1 auto; overflow: hidden; }
+  .editor :global(.monaco-editor), .editor :global(.monaco-editor-background), .editor :global(.monaco-editor .margin) { background: var(--code-bg) !important; }
+  .editor :global(.monaco-editor), .editor :global(.monaco-editor .view-lines), .editor :global(.monaco-editor .margin-view-overlays) { font-family: var(--mono) !important; font-size: var(--fs-xs) !important; }
+  .editor :global(.monaco-editor .line-insert .view-line span), .editor :global(.monaco-editor .line-insert span) { color: var(--ok) !important; }
+  .editor :global(.monaco-editor .line-delete .view-line span), .editor :global(.monaco-editor .line-delete span) { color: var(--err) !important; }
+  .buttons { display: flex; gap: var(--sp-2); justify-content: flex-end; flex-wrap: wrap; margin-top: var(--sp-1); }
 </style>
