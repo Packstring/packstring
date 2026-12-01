@@ -16,11 +16,12 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
-	"github.com/packstring/packstring/internal/capacity"
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/estimator"
+	fitcheck "github.com/packstring/packstring/internal/fit"
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/lanes"
+	"github.com/packstring/packstring/internal/library"
 	"github.com/packstring/packstring/internal/logstore"
 )
 
@@ -650,17 +651,35 @@ func (s *ProfilesService) profileFits() (map[string]ProfileFit, error) {
 			continue
 		}
 		fit := ProfileFit{}
-		for i, gi := range lm.GPUs {
+		selected := make([]gpu.GPU, 0, len(lm.GPUs))
+		for _, gi := range lm.GPUs {
 			g, ok := byGPU[gi]
-			if !ok || i >= len(est.PerGPUMiB) {
+			if !ok {
 				fit.Error = "GPU placement estimate is incomplete"
 				break
 			}
-			need := s.models.correctedNeed(est.PerGPUMiB[i], g)
-			pool := g.TotalMiB - capacity.HeadroomMiB
+			selected = append(selected, g)
+		}
+		if fit.Error != "" {
+			result[m.ID] = fit
+			continue
+		}
+		checked := s.models.fitFor(selected, est.PerGPUMiB, split, lm.Cmd.Ctx, lm.Cmd.MMProj != "", false, library.FrameworkOf(lm.Cmd.Binary))
+		if checked.Error != "" {
+			fit.Error = checked.Error
+		}
+		for i, gi := range lm.GPUs {
+			g, ok := byGPU[gi]
+			if !ok || i >= len(checked.GPUs) {
+				fit.Error = "GPU placement estimate is incomplete"
+				break
+			}
+			row := checked.GPUs[i]
+			need := row.NeededMiB
+			pool := g.TotalMiB - s.lanes.headroom(g)
 			fit.Needs = append(fit.Needs, ProfileGPUFit{GPU: gi, NeedMiB: need, FreeMiB: free[gi], PoolMiB: pool, Known: freeKnown[gi]})
-			if freeKnown[gi] && fitOn(need, g, free, nil) == FitTooBig {
-				fit.Error = fmt.Sprintf("needs %.1f GiB on %s, beyond its model capacity", gib(need), g.Name)
+			if row.Verdict == fitcheck.WontFit {
+				fit.Error = fmt.Sprintf("%s", fitFailureMessage(checked))
 				break
 			}
 		}

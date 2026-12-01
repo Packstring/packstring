@@ -21,6 +21,7 @@ import (
 	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/devices"
 	"github.com/packstring/packstring/internal/estimator"
+	fitcheck "github.com/packstring/packstring/internal/fit"
 	flagcatalogue "github.com/packstring/packstring/internal/flags"
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/lanes"
@@ -39,12 +40,13 @@ const defaultCtx = 8192
 
 // Fit statuses, best first.
 const (
-	FitLoaded   = "loaded"         // already running there in llama-swap
-	FitNow      = "fits"           // fits in the GPU's free VRAM right now
+	FitLoaded   = "loaded"      // already running there in llama-swap
+	FitNow      = fitcheck.Fits // fits inside the configured reserve
+	FitTight    = fitcheck.Tight
 	FitWhenFree = "fits-when-free" // fits once other models on the card unload
 	FitOthers   = "other-apps"     // fits the card, but not beside other apps' VRAM
 	FitSplit    = "split"          // too big for any one GPU, fits across them
-	FitTooBig   = "too-big"        // doesn't fit even split
+	FitTooBig   = fitcheck.WontFit // doesn't fit even split
 )
 
 // ModelsService is the model library: find models and builds on disk, judge
@@ -114,24 +116,30 @@ type ModelDir struct {
 
 // GPUFit is how a model fits on one GPU at the default context.
 type GPUFit struct {
-	GPU     int    `json:"gpu"`
-	NeedMiB int    `json:"needMiB"`
-	Status  string `json:"status"` // FitNow | FitWhenFree | FitTooBig
+	GPU          int    `json:"gpu"`
+	NeedMiB      int    `json:"needMiB"`
+	AvailableMiB int    `json:"availableMiB"`
+	HeadroomMiB  int    `json:"headroomMiB"`
+	MarginMiB    int    `json:"marginMiB"`
+	Source       string `json:"source"`
+	Status       string `json:"status"`
 }
 
 // LibraryModel is one compatible model.
 type LibraryModel struct {
 	library.Entry
-	Arch     string   `json:"arch"`
-	Params   string   `json:"params"`
-	Quant    string   `json:"quant"`
-	MaxCtx   int      `json:"maxCtx"`
-	NeedMiB  int      `json:"needMiB"` // one GPU, defaultCtx, f16 KV, flash attention
-	Fits     []GPUFit `json:"fits"`
-	Overall  string   `json:"overall"`
-	InConfig []string `json:"inConfig"` // llama-swap model IDs already using this file
-	Layers   int      `json:"layers"`
-	Experts  int      `json:"experts"` // MoE expert count; 0 for dense models
+	Arch             string   `json:"arch"`
+	Params           string   `json:"params"`
+	Quant            string   `json:"quant"`
+	MaxCtx           int      `json:"maxCtx"`
+	NeedMiB          int      `json:"needMiB"` // one GPU, defaultCtx, f16 KV, flash attention
+	Fits             []GPUFit `json:"fits"`
+	RecommendedSplit []int    `json:"recommendedSplit,omitempty"`
+	SplitFits        []GPUFit `json:"splitFits,omitempty"`
+	Overall          string   `json:"overall"`
+	InConfig         []string `json:"inConfig"` // llama-swap model IDs already using this file
+	Layers           int      `json:"layers"`
+	Experts          int      `json:"experts"` // MoE expert count; 0 for dense models
 }
 
 // Hidden is a .gguf the library won't offer, and why.
@@ -357,7 +365,7 @@ func isDir(p string) bool {
 func (m *ModelsService) discrete() []gpu.GPU {
 	var out []gpu.GPU
 	for _, g := range m.lanes.gpuInfo() {
-		if !g.Integrated {
+		if m.lanes.placementAllowed(g) {
 			out = append(out, g)
 		}
 	}
@@ -414,6 +422,131 @@ func (m *ModelsService) freeMiB() map[int]int {
 	return out
 }
 
+// fitFor is the one bridge from live app state to the pure fitter. FreeMiB is
+// made independent of Packstring's own loaded models: llama-swap may unload
+// those, but it cannot unload other applications represented by otherMiB.
+func (m *ModelsService) fitFor(gpus []gpu.GPU, estimate []int, split []int, ctx int, vision, alreadyCalibrated bool, backend string) fitcheck.Result {
+	if m == nil || m.lanes == nil {
+		return fitcheck.Result{Overall: fitcheck.WontFit, Error: "GPU state is unavailable"}
+	}
+	all := m.lanes.gpuInfo()
+	other := map[int]int{}
+	if m.lanes.sup != nil {
+		other = m.lanes.otherMiB(all)
+	}
+	known := map[int]bool{}
+	if m.lanes.gpus != nil {
+		if samples, err := m.lanes.gpus.Sample(); err == nil {
+			for _, sample := range samples {
+				known[sample.Index] = sample.MemoryAvailable
+			}
+		}
+	}
+	targets := make([]fitcheck.Target, 0, len(gpus))
+	for _, g := range gpus {
+		p := m.lanes.gpuPreference(g)
+		targets = append(targets, fitcheck.Target{GPU: g.Index, Identity: gpu.IdentityOf(g), Name: g.Name,
+			FreeMiB: max(g.TotalMiB-other[g.Index], 0), HeadroomMiB: p.HeadroomMiB,
+			Integrated: g.Integrated, AllowIntegrated: p.AllowIntegrated, Known: known[g.Index]})
+	}
+	correction := calibration.Correction{}
+	if !alreadyCalibrated {
+		correction = m.lanes.correction(backend)
+	}
+	return fitcheck.Check(fitcheck.Input{EstimateMiB: estimate, Split: split, Context: ctx, Vision: vision, Correction: correction, Targets: targets})
+}
+
+// fitModel checks a configured model immediately before a load. It is kept
+// separate from the Wails method so profile switches and lane loads use the
+// same pure result without duplicating estimator or identity mapping code.
+func (m *ModelsService) fitModel(id string) (fitcheck.Result, error) {
+	d, err := m.loadConfig()
+	if err != nil {
+		return fitcheck.Result{}, err
+	}
+	models, err := configstore.Models(d.Text)
+	if err != nil {
+		return fitcheck.Result{}, err
+	}
+	var summary configstore.ModelSummary
+	found := false
+	for _, candidate := range models {
+		if candidate.ID == id {
+			summary, found = candidate, true
+			break
+		}
+	}
+	if !found {
+		return fitcheck.Result{}, fmt.Errorf("%s isn't in config.yaml", id)
+	}
+	c := lanes.Parse(lanes.Expand(summary.Cmd, summary.ID, summary.Macros, configstore.GlobalMacros(d.Text)))
+	if !c.LlamaServer || c.Model == "" {
+		return fitcheck.Result{}, fmt.Errorf("%s has no sizeable llama-server model", id)
+	}
+	view := m.lanes.Get()
+	var placed []int
+	var find func([]lanes.Model)
+	find = func(ms []lanes.Model) {
+		for _, model := range ms {
+			if model.ID == id {
+				placed = append([]int(nil), model.GPUs...)
+				return
+			}
+		}
+	}
+	for _, lane := range view.Lanes {
+		find(lane.Models)
+	}
+	if len(placed) == 0 {
+		find(view.Split)
+		find(view.Unpinned)
+	}
+	if len(placed) == 0 {
+		return fitcheck.Result{}, fmt.Errorf("%s's physical GPU placement is unavailable", id)
+	}
+	split, ok := profileSplit(c.TensorSplit)
+	if !ok {
+		return fitcheck.Result{}, fmt.Errorf("%s has an invalid tensor split", id)
+	}
+	ctx := c.Ctx
+	if ctx <= 0 {
+		ctx = defaultCtx
+	}
+	est, err := estimator.Estimate(estimator.Request{Model: c.Model, MMProj: c.MMProj, Ctx: ctx, KVTypeK: profileKV(c.KV), KVTypeV: profileKV(c.KVV), FlashAttn: c.FlashAttn != "off", Split: split})
+	if err != nil {
+		return fitcheck.Result{}, fmt.Errorf("estimate: %w", err)
+	}
+	all := m.lanes.gpuInfo()
+	byIndex := map[int]gpu.GPU{}
+	for _, g := range all {
+		byIndex[g.Index] = g
+	}
+	selected := make([]gpu.GPU, 0, len(placed))
+	for _, index := range placed {
+		g, ok := byIndex[index]
+		if !ok {
+			return fitcheck.Result{}, fmt.Errorf("GPU %d is no longer present", index)
+		}
+		selected = append(selected, g)
+	}
+	return m.fitFor(selected, est.PerGPUMiB, split, ctx, c.MMProj != "", false, library.FrameworkOf(c.Binary)), nil
+}
+
+func fitFailureMessage(r fitcheck.Result) string {
+	for _, g := range r.GPUs {
+		if g.Verdict == fitcheck.WontFit {
+			if g.Reason != "" {
+				return fmt.Sprintf("%s won't fit: %s. Try a smaller context, a split, or another GPU", g.Name, g.Reason)
+			}
+			return fmt.Sprintf("%s won't fit by %.1f GiB (needed %.1f GiB, available %.1f GiB after %.1f GiB headroom). Try a smaller context, a split, or another GPU", g.Name, gib(max(-g.MarginMiB, 0)), gib(g.NeededMiB), gib(g.AvailableMiB), gib(g.HeadroomMiB))
+		}
+		if g.Verdict == fitcheck.Tight {
+			return fmt.Sprintf("%s is tight: %.1f GiB needed, %.1f GiB margin after %.1f GiB headroom", g.Name, gib(g.NeededMiB), gib(g.MarginMiB), gib(g.HeadroomMiB))
+		}
+	}
+	return r.Error
+}
+
 // othersInTheWay explains a load that only other apps' VRAM prevents. It's a
 // warning, not an error: the user may close those apps first.
 func othersInTheWay(g gpu.GPU, need, other, pool int) string {
@@ -433,12 +566,6 @@ func (m *ModelsService) Library() LibraryView {
 	}
 	used := m.modelsInConfig()
 	loaded := m.loadedOn()
-	free := m.freeMiB()
-	other := m.lanes.otherMiB(v.GPUs)
-	totalPool := 0
-	for _, g := range v.GPUs {
-		totalPool += g.TotalMiB - headroomMiB
-	}
 	for _, e := range library.Scan(roots) {
 		ie := m.cachedInfo(e.Path)
 		switch {
@@ -458,21 +585,34 @@ func (m *ModelsService) Library() LibraryView {
 			Layers: ie.info.Layers, Experts: ie.info.ExpertCount,
 		}
 		best := FitTooBig
-		rank := map[string]int{FitNow: 0, FitWhenFree: 1, FitOthers: 2, FitSplit: 3, FitTooBig: 4}
-		// The whole model's need, with the largest of the GPUs' corrections
-		// (each GPU's need is the whole model, so they mustn't be summed).
-		splitNeed := 0
+		rank := map[string]int{FitNow: 0, FitTight: 1, FitWhenFree: 2, FitOthers: 3, FitSplit: 4, FitTooBig: 5}
 		for _, g := range v.GPUs {
-			need := m.correctedNeed(lm.NeedMiB, g)
-			splitNeed = max(splitNeed, need)
-			s := fitOn(need, g, free, other)
-			lm.Fits = append(lm.Fits, GPUFit{GPU: g.Index, NeedMiB: need, Status: s})
-			if rank[s] < rank[best] {
-				best = s
+			result := m.fitFor([]gpu.GPU{g}, []int{lm.NeedMiB}, nil, defaultCtx, e.MMProj != "", false, recommendationBackend(v.GPUs, []int{g.Index}))
+			row := GPUFit{GPU: g.Index, NeedMiB: lm.NeedMiB, Status: FitTooBig}
+			if len(result.GPUs) > 0 {
+				f := result.GPUs[0]
+				row.NeedMiB, row.AvailableMiB, row.HeadroomMiB, row.MarginMiB, row.Source, row.Status = f.NeededMiB, f.AvailableMiB, f.HeadroomMiB, f.MarginMiB, f.Source, f.Verdict
+			}
+			lm.Fits = append(lm.Fits, row)
+			if rank[row.Status] < rank[best] {
+				best = row.Status
 			}
 		}
-		if best == FitTooBig && len(v.GPUs) > 1 && splitNeed <= totalPool {
-			best = FitSplit
+		if best == FitTooBig && len(v.GPUs) > 1 {
+			first, second := v.GPUs[0], v.GPUs[1]
+			share := int(float64(first.TotalMiB) / float64(max(first.TotalMiB+second.TotalMiB, 1)) * 100)
+			share = min(max((share/5)*5, 5), 95)
+			split := []int{share, 100 - share}
+			if splitEst, err := estimator.Estimate(estimator.Request{Model: e.Path, MMProj: e.MMProj, Ctx: min(defaultCtx, max(ie.info.MaxCtx, 512)), FlashAttn: true, Split: split}); err == nil && len(splitEst.PerGPUMiB) == 2 {
+				splitResult := m.fitFor([]gpu.GPU{first, second}, splitEst.PerGPUMiB, split, defaultCtx, e.MMProj != "", false, recommendationBackend(v.GPUs, []int{first.Index, second.Index}))
+				lm.RecommendedSplit = split
+				for _, f := range splitResult.GPUs {
+					lm.SplitFits = append(lm.SplitFits, GPUFit{GPU: f.GPU, NeedMiB: f.NeededMiB, AvailableMiB: f.AvailableMiB, HeadroomMiB: f.HeadroomMiB, MarginMiB: f.MarginMiB, Source: f.Source, Status: f.Verdict})
+				}
+				if splitResult.Overall != fitcheck.WontFit {
+					best = FitSplit
+				}
+			}
 		}
 		// A running model's own VRAM would otherwise count against it
 		// ("fits when free"); say where it's loaded instead.
@@ -758,7 +898,7 @@ func (m *ModelsService) check(todo []*BackendView, source string) {
 			for _, d := range bv.Devices {
 				if d.GPU >= 0 && !slices.Contains(bv.GPUs, d.GPU) {
 					for _, g := range gpus {
-						if g.Index == d.GPU && !g.Integrated {
+						if g.Index == d.GPU && m.lanes.placementAllowed(g) {
 							bv.GPUs = append(bv.GPUs, d.GPU)
 						}
 					}
@@ -846,13 +986,17 @@ type PlaceRequest struct {
 
 // GPUNeed is the estimate for one GPU of a placement.
 type GPUNeed struct {
-	GPU      int    `json:"gpu"`
-	Device   string `json:"device"`
-	NeedMiB  int    `json:"needMiB"`
-	FreeMiB  int    `json:"freeMiB"`
-	PoolMiB  int    `json:"poolMiB"`
-	TotalMiB int    `json:"totalMiB"`
-	Status   string `json:"status"`
+	GPU          int    `json:"gpu"`
+	Device       string `json:"device"`
+	NeedMiB      int    `json:"needMiB"`
+	FreeMiB      int    `json:"freeMiB"`
+	AvailableMiB int    `json:"availableMiB"`
+	HeadroomMiB  int    `json:"headroomMiB"`
+	MarginMiB    int    `json:"marginMiB"`
+	PoolMiB      int    `json:"poolMiB"`
+	TotalMiB     int    `json:"totalMiB"`
+	Source       string `json:"source"`
+	Status       string `json:"status"`
 }
 
 // PlacePlan is what Add would write, shown live in the form.
@@ -926,6 +1070,17 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 	if r.CPUExpertLayers < 0 {
 		issue("error", "CPU expert layers can't be negative")
 		return p
+	}
+	for _, gi := range r.GPUs {
+		g, ok := byIdx[gi]
+		if !ok {
+			issue("error", fmt.Sprintf("unknown GPU %d", gi))
+			return p
+		}
+		if !m.lanes.placementAllowed(g) {
+			issue("error", fmt.Sprintf("%s is an integrated GPU; enable it in GPU settings before using it", g.Name))
+			return p
+		}
 	}
 	var bv BackendView
 	var ok bool
@@ -1075,17 +1230,21 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 	}
 	correction := m.lanes.correction(backend)
 	p.Correction = calibration.Note(correction)
+	selected := make([]gpu.GPU, 0, len(r.GPUs))
+	for _, gi := range r.GPUs {
+		selected = append(selected, byIdx[gi])
+	}
+	fitResult := m.fitFor(selected, est.PerGPUMiB, pl.TensorSplit, effectiveCtx, r.MMProj != "", false, backend)
 	p.MaxCtx = est.MaxCtx
 	if est.MaxCtx > 0 && effectiveCtx > est.MaxCtx {
 		issue("warning", fmt.Sprintf("context %d is over the model's trained %d", effectiveCtx, est.MaxCtx))
 	}
 
 	free := m.freeMiB()
-	other := m.lanes.otherMiB(all)
 	pools := map[string]int{}
 	for _, g := range all {
 		if !g.Integrated || slices.Contains(r.GPUs, g.Index) {
-			pools[lanes.PoolName(all, g)] = g.TotalMiB - headroomMiB
+			pools[lanes.PoolName(all, g)] = g.TotalMiB - m.lanes.headroom(g)
 		}
 	}
 	for k, v := range configstore.CapacityPools(d.Text) {
@@ -1101,18 +1260,23 @@ func (m *ModelsService) Plan(r PlaceRequest) PlacePlan {
 		pool := lanes.PoolName(all, g)
 		caps[pool] = need
 		n := GPUNeed{GPU: gi, Device: devs[i], NeedMiB: need, FreeMiB: free[gi], PoolMiB: pools[pool], TotalMiB: g.TotalMiB}
-		n.Status = fitOn(need, g, free, other)
+		n.Status = fitcheck.WontFit
+		if i < len(fitResult.GPUs) {
+			f := fitResult.GPUs[i]
+			n.AvailableMiB, n.HeadroomMiB, n.MarginMiB, n.Source, n.Status = f.AvailableMiB, f.HeadroomMiB, f.MarginMiB, f.Source, f.Verdict
+		}
 		if need > pools[pool] {
-			n.Status = FitTooBig
+			n.Status = fitcheck.WontFit
 		}
 		switch n.Status {
-		case FitTooBig:
-			issue("error", fmt.Sprintf("needs %.1f GiB on %s, more than its %.1f GiB pool; lower the context, use a smaller quant or split it", gib(need), g.Name, gib(pools[pool])))
-		case FitWhenFree:
-			issue("info", fmt.Sprintf("%s has %.1f GiB free now; llama-swap will unload its other models to make room (other apps' VRAM it can't free)", g.Name, gib(free[gi])))
-		}
-		if n.Status == FitOthers {
-			issue("warning", othersInTheWay(g, need, other[gi], pools[pool]))
+		case fitcheck.WontFit:
+			margin := 0
+			if i < len(fitResult.GPUs) {
+				margin = fitResult.GPUs[i].MarginMiB
+			}
+			issue("error", fmt.Sprintf("needs %.1f GiB on %s, which is %.1f GiB beyond its safe headroom (margin %.1f GiB); lower the context, split it, or choose another GPU", gib(need), g.Name, gib(max(-margin, 0)), gib(margin)))
+		case fitcheck.Tight:
+			issue("warning", fmt.Sprintf("%s is tight: needs %.1f GiB with %.1f GiB headroom (margin %.1f GiB); loading is allowed but may fail in a long session", g.Name, gib(need), gib(fitResult.GPUs[i].HeadroomMiB), gib(fitResult.GPUs[i].MarginMiB)))
 		}
 		p.Needs = append(p.Needs, n)
 	}
