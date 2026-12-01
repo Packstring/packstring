@@ -257,11 +257,11 @@ func setEnv(env []string, key, value string) []string {
 func frontendEntries(lockPath, modulesRoot string) ([]licenseEntry, error) {
 	data, err := os.ReadFile(lockPath)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", frontendLockfile, err)
+		return nil, fmt.Errorf("read %s: %w", lockPath, err)
 	}
 	var lock lockfile
 	if err := json.Unmarshal(data, &lock); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", frontendLockfile, err)
+		return nil, fmt.Errorf("parse %s: %w", lockPath, err)
 	}
 
 	keys := make([]string, 0, len(lock.Packages))
@@ -276,7 +276,7 @@ func frontendEntries(lockPath, modulesRoot string) ([]licenseEntry, error) {
 		pkg := lock.Packages[key]
 		name := packageName(key)
 		if pkg.Version == "" {
-			return nil, fmt.Errorf("runtime package %s has no version in %s", key, frontendLockfile)
+			return nil, fmt.Errorf("runtime package %s has no version in %s", key, lockPath)
 		}
 		dir := filepath.Join(modulesRoot, filepath.FromSlash(strings.TrimPrefix(key, "node_modules/")))
 		files, err := matchingLicenseFiles(dir)
@@ -456,7 +456,10 @@ func zipEntries(path string) ([]string, string, error) {
 	defer archive.Close()
 	names := make([]string, 0, len(archive.File))
 	for _, file := range archive.File {
-		names = append(names, file.Name)
+		// Archivers may prefix entries with "./"; the checks compare bare names.
+		if name := strings.TrimPrefix(file.Name, "./"); name != "" {
+			names = append(names, name)
+		}
 	}
 	return names, "", nil
 }
@@ -484,10 +487,15 @@ func tarEntries(path string) ([]string, string, error) {
 		if err != nil {
 			return nil, "", fmt.Errorf("read tarball %s: %w", path, err)
 		}
-		names = append(names, header.Name)
-		trimmed := strings.TrimSuffix(header.Name, "/")
+		// tar run from inside a directory writes "./" prefixed names.
+		name := strings.TrimPrefix(header.Name, "./")
+		if name == "" {
+			continue
+		}
+		names = append(names, name)
+		trimmed := strings.TrimSuffix(name, "/")
 		if header.Typeflag == tar.TypeDir && strings.Count(trimmed, "/") == 0 && root == "" {
-			root = header.Name
+			root = name
 			if !strings.HasSuffix(root, "/") {
 				root += "/"
 			}

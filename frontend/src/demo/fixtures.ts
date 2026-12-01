@@ -97,11 +97,11 @@ export const perf = (): M.PerfView => ({
   ],
 });
 
-const host = (id: string, label: string, local: boolean, url: string, count: number): M.CatalogHost => ({ id, label, local, state: 'ok', fetchedAt: ago(5), inferenceBaseUrl: url, modelCount: count });
+const host = (id: string, label: string, local: boolean, url: string, count: number): M.CatalogHost => ({ id, label, local, state: 'ok', fetchedAt: ago(5), inferenceBaseUrl: url, modelCount: count, source: local ? 'packstring-local' : 'packstring-agent' });
 export const catalog = (): M.Catalog => {
   const local = host('local', 'This PC', true, 'http://localhost:8080/v1', 5);
   const lab = host('workstation', 'Workstation', false, 'http://workstation.local:8080/v1', 2);
-  const cm = (h: M.CatalogHost, id: string, name: string, status: string, backend: string, gpu: string[]): M.CatalogModel => ({ hostId: h.id, hostLabel: h.label, local: h.local, id, name, aliases: null, status, available: true, backend, gpus: gpu, inferenceBaseUrl: h.inferenceBaseUrl });
+  const cm = (h: M.CatalogHost, id: string, name: string, status: string, backend: string, gpu: string[]): M.CatalogModel => ({ hostId: h.id, hostLabel: h.label, local: h.local, id, name, aliases: null, status, available: true, backend, gpus: gpu, inferenceBaseUrl: h.inferenceBaseUrl, source: h.source, targetId: id });
   return {
     fetchedAt: ago(5), hosts: [local, lab],
     models: [

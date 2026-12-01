@@ -112,7 +112,7 @@ func TestPackagingFilesHaveLF(t *testing.T) {
 }
 
 func TestRunRejectsBadVersion(t *testing.T) {
-	if err := run("v0.1.0", t.TempDir(), ""); err == nil {
+	if err := run("v0.1.0", t.TempDir(), "dummy"); err == nil {
 		t.Fatal("run accepted a version with a leading v")
 	}
 }
