@@ -24,6 +24,10 @@ func TestWriteTarballSetsModesAndLayout(t *testing.T) {
 		{src: write("bin", "\x7fELF..."), name: "packstring-agent", mode: 0o755},
 		{src: write("install.sh", "#!/usr/bin/env bash\necho hi\n"), name: "install.sh", mode: 0o755, text: true},
 		{src: write("agent.yaml", "a: 1\n"), name: "agent.yaml", mode: 0o644, text: true},
+		{src: write("LICENSE", "Apache\n"), name: "LICENSE", mode: 0o644, text: true},
+		{src: write("NOTICE", "Notice\n"), name: "NOTICE", mode: 0o644, text: true},
+		{src: write("THIRD_PARTY_NOTICES.md", "Third party\n"), name: "THIRD_PARTY_NOTICES.md", mode: 0o644, text: true},
+		{src: write("THIRD_PARTY_LICENSES.txt", "Licence\n"), name: "THIRD_PARTY_LICENSES.txt", mode: 0o644, text: true},
 	}
 	out := filepath.Join(dir, "pkg.tar.gz")
 	if err := writeTarball(out, "pkg", files, time.Unix(0, 0)); err != nil {
@@ -55,10 +59,14 @@ func TestWriteTarballSetsModesAndLayout(t *testing.T) {
 		bodies[h.Name] = string(b)
 	}
 	want := map[string]int64{
-		"pkg/":                 0o755,
-		"pkg/packstring-agent": 0o755,
-		"pkg/install.sh":       0o755,
-		"pkg/agent.yaml":       0o644,
+		"pkg/":                         0o755,
+		"pkg/packstring-agent":         0o755,
+		"pkg/install.sh":               0o755,
+		"pkg/agent.yaml":               0o644,
+		"pkg/LICENSE":                  0o644,
+		"pkg/NOTICE":                   0o644,
+		"pkg/THIRD_PARTY_NOTICES.md":   0o644,
+		"pkg/THIRD_PARTY_LICENSES.txt": 0o644,
 	}
 	for name, mode := range want {
 		if got[name] != mode {
@@ -104,7 +112,7 @@ func TestPackagingFilesHaveLF(t *testing.T) {
 }
 
 func TestRunRejectsBadVersion(t *testing.T) {
-	if err := run("v0.1.0", t.TempDir()); err == nil {
+	if err := run("v0.1.0", t.TempDir(), ""); err == nil {
 		t.Fatal("run accepted a version with a leading v")
 	}
 }

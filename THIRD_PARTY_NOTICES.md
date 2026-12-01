@@ -1,7 +1,20 @@
 # Third-party notices
 
-This file lists third-party components and their licences. Update it whenever a
-dependency is added. Run `go list -m all` and `npm ls --prod` to review.
+This file describes the third-party components distributed by Packstring. The
+release archives also contain `THIRD_PARTY_LICENSES.txt`, generated during the
+build from the linked Go modules, the production frontend dependency tree in
+`frontend/package-lock.json`, and the Inter font licence. The generated file
+contains the complete text of every matching `LICENSE*`, `LICENCE*`,
+`COPYING*`, `NOTICE*` and `COPYRIGHT*` file found at each dependency's root.
+If an npm package omits those files from its published archive, the generated
+bundle records its `package.json` licence declaration and metadata instead.
+
+The generator covers both compiled targets: the Windows app and the Linux
+agent. It fails if a Go module has no matching licence or notice file; npm
+packages without a standalone file must at least declare a licence in their
+package metadata.
+
+The main components, for a quick overview (the generated file is the complete list):
 
 | Component | Licence |
 |---|---|

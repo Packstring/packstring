@@ -1,2 +1,5 @@
 # Linux packaging runs under bash and systemd: keep LF on every checkout.
 packaging/linux/** text eol=lf
+LICENSE text eol=lf
+NOTICE text eol=lf
+THIRD_PARTY_NOTICES.md text eol=lf
