@@ -71,6 +71,7 @@ export const lanes = (): M.LanesView => ({
     model('llama-3.3-70b', 'Llama 3.3 70B', 'Llama-3.3-70B-Instruct-Q3_K_M.gguf', 'Vulkan0', 0, 'stopped', 32400, 36800, 8192, 58, { gpus: [0, 1], cmd: cmd('Llama-3.3-70B-Instruct-Q3_K_M.gguf', 'Vulkan0', 8192, { devices: ['Vulkan0', 'Vulkan1'], tensorSplit: '60,40' }) }),
   ],
   unpinned: [],
+  gpuSettings: gpus.map((gpu) => ({ gpu, identity: { name: gpu.name, pci: gpu.pci }, headroomMiB: gpu.integrated ? 256 : 1024, allowIntegrated: false })),
 });
 
 const win = (gen: number, pp: number, req: number): M.PerfWindow => ({

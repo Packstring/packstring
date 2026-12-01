@@ -8,8 +8,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/packstring/packstring/internal/companion"
+	"github.com/packstring/packstring/internal/metrics"
 	"github.com/packstring/packstring/internal/perf"
 	"github.com/packstring/packstring/internal/supervisor"
+	"github.com/packstring/packstring/internal/swapclient"
 )
 
 const (
@@ -88,7 +91,11 @@ const perfLiveMaxAge = 7 * time.Second
 // PerfView is returned by the Performance page's polling call.
 type PerfView struct {
 	Models []PerfModel `json:"models"`
-	Error  string      `json:"error"`
+	// LlamaSwapGPUs contains optional v278 GPU-only gauges. They remain
+	// separate from Packstring's own adapter samples because a stable PCI/UUID
+	// label is not available from every Windows adapter provider.
+	LlamaSwapGPUs []metrics.GPU `json:"llamaSwapGPUs,omitempty"`
+	Error         string        `json:"error"`
 	// Now is when this view was made. The charts measure "minutes ago" from
 	// it, so they agree with the request times whatever the page's clock says.
 	Now time.Time `json:"now"`
@@ -161,6 +168,15 @@ func (s *PerfService) Get() PerfView {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	var llamaSwapGPUs []metrics.GPU
+	metricInfo := s.sup.Info()
+	if metricInfo.State == supervisor.Running && metricInfo.URL != "" && companion.Supports(metricInfo.Version, companion.MetricsVersion) {
+		if raw, metricErr := swapclient.NewClient(metricInfo.URL, nil).Metrics(ctx); metricErr == nil {
+			if parsed, parseErr := metrics.Parse(raw); parseErr == nil {
+				llamaSwapGPUs = metrics.ByGPU(parsed)
+			}
+		}
+	}
 	seen := map[string]bool{}
 	out := PerfView{Now: now}
 	var wg sync.WaitGroup
@@ -178,6 +194,7 @@ func (s *PerfService) Get() PerfView {
 		item.FifteenMinutes = window(rows, item.Live, now, perfWindowSize)
 		out.Models = append(out.Models, item)
 	}
+	out.LlamaSwapGPUs = llamaSwapGPUs
 	// Ask each ready model for its slots at once, so one slow model doesn't
 	// add its wait to everyone else's. Each goroutine writes only its own item.
 	for i := range out.Models {

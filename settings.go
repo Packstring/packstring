@@ -64,6 +64,10 @@ type Settings struct {
 	// was placed. The nested keys are model ID, then llama.cpp device name.
 	DeviceIdentities map[string]map[string]gpu.Identity `json:"deviceIdentities,omitempty"`
 
+	// GPUPreferences is keyed by gpu.IdentityKey, never by the volatile
+	// adapter index. Missing entries use the safe defaults.
+	GPUPreferences map[string]GPUPreference `json:"gpuPreferences,omitempty"`
+
 	// Explore remembers the last search filters so returning to the tab is quick.
 	ExploreTask    string `json:"exploreTask"`
 	ExploreMoeOnly bool   `json:"exploreMoeOnly"`
@@ -75,6 +79,12 @@ type Settings struct {
 	// version only, so the next release asks again.
 	UpdateDismissedVersion string   `json:"updateDismissedVersion,omitempty"`
 	CreatedShortcuts       []string `json:"createdShortcuts,omitempty"`
+}
+
+// GPUPreference is the user's per-adapter placement policy.
+type GPUPreference struct {
+	HeadroomMiB     int  `json:"headroomMiB"`
+	AllowIntegrated bool `json:"allowIntegrated"`
 }
 
 // LANKeyInfo is metadata only. The key is encrypted outside settings.json.
@@ -145,11 +155,31 @@ func (st *settingsStore) update(fn func(*Settings)) (Settings, error) {
 	// them, so fn writing into them in place would race with readers (a
 	// fatal concurrent map read and write).
 	s.DeviceIdentities = cloneDeviceIdentities(s.DeviceIdentities)
+	s.GPUPreferences = maps.Clone(s.GPUPreferences)
 	fn(&s)
 	if err := st.writeLocked(s); err != nil {
 		return st.s, err
 	}
 	return s, nil
+}
+
+func defaultGPUPreference(_ gpu.GPU) GPUPreference {
+	return GPUPreference{HeadroomMiB: 1536, AllowIntegrated: false}
+}
+
+func (st *settingsStore) gpuPreference(g gpu.GPU) GPUPreference {
+	p := defaultGPUPreference(g)
+	if st == nil {
+		return p
+	}
+	set := st.get()
+	if saved, ok := set.GPUPreferences[gpu.IdentityKey(gpu.IdentityOf(g))]; ok {
+		if saved.HeadroomMiB > 0 {
+			p.HeadroomMiB = saved.HeadroomMiB
+		}
+		p.AllowIntegrated = saved.AllowIntegrated
+	}
+	return p
 }
 
 func cloneDeviceIdentities(m map[string]map[string]gpu.Identity) map[string]map[string]gpu.Identity {

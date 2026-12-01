@@ -8,9 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/packstring/packstring/internal/configstore"
 	"github.com/packstring/packstring/internal/gpu"
 	"github.com/packstring/packstring/internal/hostapi"
 	"github.com/packstring/packstring/internal/lanes"
+	"github.com/packstring/packstring/internal/swapclient"
 )
 
 var catalogNow = time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
@@ -219,6 +221,40 @@ func TestMergeCatalogOrder(t *testing.T) {
 	want := "aaa-cpu@local,big@local,broken@local,gemma4-12b@local,gemma4-12b@h1,qwen-split@h1"
 	if strings.Join(got, ",") != want {
 		t.Fatalf("order = %s", strings.Join(got, ","))
+	}
+}
+
+func TestMergeCatalogPeerDuplicateAgentWins(t *testing.T) {
+	agent := catalogPart{Host: CatalogHost{ID: "h1", Label: "GPU host", Source: "packstring-agent", InferenceBaseURL: "http://192.168.50.40:8080/v1"}, Models: []CatalogModel{
+		{HostID: "h1", ID: "chat", Source: "packstring-agent", InferenceBaseURL: "http://192.168.50.40:8080/v1"},
+	}}
+	peer := catalogPart{Host: CatalogHost{ID: "peer-1", Label: "llama peer", Source: "llama-swap-peer", InferenceBaseURL: "http://192.168.50.40:8080"}, Models: []CatalogModel{
+		{HostID: "peer-1", ID: "chat", Source: "llama-swap-peer", InferenceBaseURL: "http://192.168.50.40:8080/v1"},
+		{HostID: "peer-1", ID: "embed", Source: "llama-swap-peer", InferenceBaseURL: "http://192.168.50.40:8080/v1"},
+	}}
+	cat := mergeCatalog([]catalogPart{peer, agent}, catalogNow)
+	if len(cat.Models) != 2 {
+		t.Fatalf("models = %+v", cat.Models)
+	}
+	for _, model := range cat.Models {
+		if model.ID == "chat" && model.Source != "packstring-agent" {
+			t.Fatalf("agent row did not win: %+v", model)
+		}
+	}
+}
+
+func TestLocalPeerCatalogUsesConfiguredProxyAndQualifiedModels(t *testing.T) {
+	got := localPeerCatalog(
+		[]configstore.PeerSummary{{ID: "desk", Proxy: "http://192.168.50.40:8080"}},
+		[]swapclient.Peer{{ID: "desk", Models: 1, Catalog: &swapclient.PeerCatalog{Available: true, FetchedAt: catalogNow}}},
+		[]swapclient.Model{{ID: "desk/chat", Name: "Chat"}, {ID: "local", Name: "Local"}},
+		catalogNow,
+	)
+	if len(got) != 1 || got[0].Host.State != CatalogHostOnline || got[0].Host.ModelCount != 1 || got[0].Host.PeerLastFetchedAt.IsZero() {
+		t.Fatalf("peer host = %+v", got)
+	}
+	if len(got[0].Models) != 1 || got[0].Models[0].ID != "chat" || got[0].Models[0].TargetID != "desk/chat" || got[0].Models[0].InferenceBaseURL != "http://192.168.50.40:8080/v1" {
+		t.Fatalf("peer models = %+v", got[0].Models)
 	}
 }
 
