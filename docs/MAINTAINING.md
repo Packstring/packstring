@@ -17,7 +17,7 @@ This is for maintainers. Contributors should read [CONTRIBUTING.md](../CONTRIBUT
 - It never forces. If public `main` has diverged or a public tag has moved, the job fails, and a person has to look.
 - It never pushes other branches, and never runs on PRs.
 
-**Releases** still publish from the private repo. The public repo's `release.yml` stays skipped until the public repo sets `PUBLISH_RELEASES=true`. See private issues #160 and #163.
+**Releases** publish from both repos. A mirrored `v*` tag also runs the public repo's `release.yml`, because the public repo sets `PUBLISH_RELEASES=true` (since v0.1.32). It builds on GitHub-hosted Windows runners and attests the archives. See private issues #160 and #163.
 
 ## Issues: where they live and how to refer to them
 
