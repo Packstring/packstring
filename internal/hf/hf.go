@@ -188,9 +188,9 @@ type apiModel struct {
 	CardData     *struct {
 		License string `json:"license"`
 	} `json:"cardData"`
-	Pipeline     string          `json:"pipeline_tag"`
-	Tags         []string        `json:"tags"`
-	GGUF         *struct {
+	Pipeline string   `json:"pipeline_tag"`
+	Tags     []string `json:"tags"`
+	GGUF     *struct {
 		Total        int64  `json:"total"`
 		Architecture string `json:"architecture"`
 		ContextLen   int    `json:"context_length"`
