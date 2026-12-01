@@ -142,4 +142,4 @@ Please read [CONTRIBUTING.md](CONTRIBUTING.md) first. In short: open an issue be
 
 ## Licence
 
-[MIT](LICENSE)
+[Apache-2.0](LICENSE). See also [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

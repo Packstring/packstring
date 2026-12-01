@@ -20,7 +20,7 @@ The order matters: some steps unlock later ones. For the reasoning behind each c
 - [ ] Create a **GitHub Organization** (not a personal repo) and add a **second admin** straight away.
 - [ ] Require 2FA for org members (SignPath requires MFA anyway).
 - [ ] Create the repo with these files:
-  - [ ] `LICENSE` (MIT)
+  - [ ] `LICENSE` (Apache-2.0)
   - [ ] `README.md`: what it is and isn't, a screenshot/GIF (once one exists), install, how it relates to llama-swap, *"Not affiliated with llama-swap or LM Studio"*
   - [ ] `CONTRIBUTING.md`, mirroring upstream's rules: issue first; new contributors get one open PR; **AI-written code is fine, AI-written issues and PRs are not**; DCO sign-off (`git commit -s`)
   - [ ] `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1)

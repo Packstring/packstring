@@ -1,7 +1,7 @@
 # Packstring MVP Spec — Windows desktop GUI for llama-swap
 
 > **Status:** Draft v0.1 · 2026-11-20, updated 2026-11-23 · Name: **Packstring**
-> **Licence:** MIT · **Backend:** unmodified [llama-swap](https://github.com/mostlygeek/llama-swap) · **Platform:** Windows 10/11 x64, NVIDIA and AMD
+> **Licence:** Apache-2.0 · **Backend:** unmodified [llama-swap](https://github.com/mostlygeek/llama-swap) · **Platform:** Windows 10/11 x64, NVIDIA and AMD
 >
 > This is the original design. What's built and what's next now live in [ROADMAP.md](ROADMAP.md) and its GitHub issues. Where the build went beyond this spec (Hugging Face downloads, llama.cpp build downloads, a backend per GPU), the sections below are updated or marked.
 
