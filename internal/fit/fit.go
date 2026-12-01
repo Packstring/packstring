@@ -130,7 +130,11 @@ func Check(in Input) Result {
 			row.Verdict = Fits
 		case margin >= -2*headroom:
 			row.Verdict = Tight
-			row.Reason = fmt.Sprintf("only %d MiB remains inside the 2× headroom warning band", max(margin, -2*headroom))
+			if left := target.FreeMiB - need; left >= 0 {
+				row.Reason = fmt.Sprintf("leaves %d MiB free, less than the %d MiB headroom", left, headroom)
+			} else {
+				row.Reason = fmt.Sprintf("needs %d MiB more than is free now", -left)
+			}
 		default:
 			row.Verdict = WontFit
 		}

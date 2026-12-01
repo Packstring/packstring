@@ -48,3 +48,16 @@ func TestCheckRejectsBadSplit(t *testing.T) {
 		t.Fatalf("bad split result = %+v", r)
 	}
 }
+
+func TestTightReasonShowsSpaceLeft(t *testing.T) {
+	in := Input{EstimateMiB: []int{9000}, Targets: []Target{{GPU: 0, Name: "card", FreeMiB: 10000, HeadroomMiB: 1536, Known: true}}}
+	got := Check(in).GPUs[0]
+	if got.Verdict != Tight || got.Reason != "leaves 1000 MiB free, less than the 1536 MiB headroom" {
+		t.Fatalf("got %s %q", got.Verdict, got.Reason)
+	}
+	in.EstimateMiB[0] = 11000
+	got = Check(in).GPUs[0]
+	if got.Verdict != Tight || got.Reason != "needs 1000 MiB more than is free now" {
+		t.Fatalf("got %s %q", got.Verdict, got.Reason)
+	}
+}

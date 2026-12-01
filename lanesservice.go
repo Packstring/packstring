@@ -249,7 +249,7 @@ func (s *LanesService) Get() LanesView {
 }
 
 func (s *LanesService) gpuPreference(g gpu.GPU) GPUPreference {
-	if s.settings == nil {
+	if s == nil || s.settings == nil {
 		return defaultGPUPreference(g)
 	}
 	return s.settings.gpuPreference(g)
