@@ -28,7 +28,7 @@ jobs:
   mirror:
     # Only the private working repo mirrors; the public copy never runs this.
     if: github.repository == 'fredheathcote007/packstring'
-    runs-on: ${{ inputs.runner == 'github' && 'windows-latest' || fromJSON('["self-hosted","Windows"]') }}
+    runs-on: ${{ (inputs.runner == 'github' || vars.RUNNER != 'self-hosted') && 'windows-latest' || fromJSON('["self-hosted","Windows"]') }}
     defaults:
       run:
         shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; & '{0}'; exit $LASTEXITCODE"
