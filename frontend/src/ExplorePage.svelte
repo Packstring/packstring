@@ -384,7 +384,7 @@
               </select>
             </label>
             {#if detail.inLibrary?.[quant.id]}
-              <p class="ok small">Already downloaded: {detail.inLibrary[quant.id]}. <button class="link" onclick={() => onOpenModels?.()}>Load it from the Library</button></p>
+              <p class="ok small">Already downloaded: {detail.inLibrary?.[quant.id]}. <button class="link" onclick={() => onOpenModels?.()}>Load it from the Library</button></p>
             {:else}
               <button class="primary" disabled={jobFor(quant.id)?.state === 'running' || !folder} onclick={() => jobFor(quant.id)?.state === 'paused' ? resumeDownload(jobFor(quant.id)!.key) : download()}>
                 {jobFor(quant.id)?.state === 'running' ? 'Downloading…' : jobFor(quant.id)?.state === 'paused' ? 'Resume download' : `Download ${quant.label} · ${gb(quant.bytes + (withVision && detail.mmproj?.length ? detail.mmproj[0].size : 0))} GB`}
