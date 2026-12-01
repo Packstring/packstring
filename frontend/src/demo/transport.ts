@@ -45,7 +45,15 @@ const fixtures: Record<string, (...args: any[]) => unknown> = {
   'UIService.Version': () => 'v0.9.0-demo',
   'UIService.ReadmeImages': () => true,
   'LANService.Status': () => ({ running: false, url: '', error: '' }),
-  'LANService.ListKeys': () => [],
+  'LANService.ListKeys': () => [{ id: 'k1', label: 'Laptop', last4: 'q7Rz', priority: 'normal', maxInFlight: 2 }],
+  'LANService.FirewallStatus': () => true,
+  'LANService.FirewallInfo': () => ({ thirdParty: [], program: 'Packstring.exe' }),
+  // Sharing stays off so no network addresses show in demo screenshots.
+  'SupervisorService.GetSettings': () => ({
+    llamaSwapPath: '', configPath: '', listen: '', autoStart: true, restoreLastModels: true,
+    lanShare: false, lanAddress: '', lanPort: 8081, lanKeys: [], lanBatchSwaps: true, lanSwapDwellSeconds: 30, lanQueueTimeoutSeconds: 120,
+    modelDirs: [], backends: [], skipLMStudio: false, pinnedModels: [], useBenchmarkSelection: true, zoom: 1, showHistoryBodies: false, hfUser: '', hideReadmeImages: false,
+  }),
   'LANService.Interfaces': () => [],
   'PresetsService.List': () => [],
   'ProfilesService.List': () => [],

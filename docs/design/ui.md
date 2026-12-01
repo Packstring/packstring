@@ -13,14 +13,14 @@ A sidebar on the left groups the pages by task:
 | Run | GPU lanes (home), llama-swap |
 | Models | Library, Explore, Catalog |
 | Monitor | Performance, History, Logs |
-| Configure | Config |
+| Configure | Config, Settings |
 | Hosts | This PC and each paired host (shown once a host is paired) |
 
 Text size controls sit at the bottom. Below 900px wide the sidebar becomes
 an icon rail, with each page's name as its tooltip. Choosing a page always
 shows this PC; choosing a paired host shows its read-only view. `#lanes`,
 `#models`, `#performance` and the other page names in the URL open that page
-at start; `#host:<id>` opens a paired host (`#host:workstation` in demo mode).
+at start; `#settings` opens Settings; `#host:<id>` opens a paired host (`#host:workstation` in demo mode).
 
 ## Look
 
