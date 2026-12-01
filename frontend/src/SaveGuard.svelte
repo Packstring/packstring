@@ -41,16 +41,13 @@
 {/if}
 
 <style>
-  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 50; padding: 16px; }
-  .dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; max-width: 520px; width: 100%; display: grid; gap: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.25); }
-  h2 { font-size: 16px; margin: 0; }
-  ul { margin: 0; padding-left: 18px; font-size: 13px; }
-  p { margin: 8px 0 0; font-size: 13px; color: var(--muted); line-height: 1.45; }
-  .buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 6px; }
-  button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); cursor: pointer; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button.danger { color: var(--err); border-color: currentColor; }
-  .banner { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 10px; background: var(--panel); color: var(--text); border: 1px solid var(--warn); border-radius: 10px; padding: 8px 12px; font-size: 13px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.2); max-width: calc(100vw - 32px); }
+  .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.35); display: grid; place-items: center; z-index: 50; padding: var(--sp-4); }
+  .dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-4) var(--sp-5); max-width: 520px; width: 100%; display: grid; gap: 10px; box-shadow: var(--shadow-lg); }
+  h2 { margin: 0; }
+  ul { margin: 0; padding-left: 18px; }
+  p { margin: var(--sp-2) 0 0; color: var(--muted); line-height: 1.45; }
+  .buttons { display: flex; gap: var(--sp-2); justify-content: flex-end; flex-wrap: wrap; margin-top: 6px; }
+  .banner { position: fixed; left: 50%; bottom: var(--sp-4); transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 10px; background: var(--surface); color: var(--text); border: 1px solid var(--warn); border-radius: var(--r-lg); padding: var(--sp-2) var(--sp-3); box-shadow: var(--shadow-lg); max-width: calc(100vw - 32px); }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); animation: pulse 1.2s infinite; flex: none; }
   @keyframes pulse { 50% { opacity: 0.3; } }
 </style>
