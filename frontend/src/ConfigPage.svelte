@@ -394,7 +394,7 @@
     <div class="dialog history-dialog" role="dialog" aria-modal="true" aria-labelledby="history-title">
       <div class="row between">
         <h2 id="history-title">History</h2>
-        <button class="ghost sm" aria-label="Close history" onclick={() => (historyOpen = false)}>Close</button>
+        <button class="ghost sm" aria-label="Close history" onclick={() => (historyOpen = false)}>&times;</button>
       </div>
       {#if historyError}<p class="err">{historyError}</p>{/if}
       {#if historyBusy && history.length === 0}
@@ -437,16 +437,18 @@
 {/if}
 
 <style>
-  .page { display: grid; gap: var(--sp-2); min-height: 0; }
+  /* The page fills the window below the header; the editor takes what the
+     banner, errors and status line leave. */
+  .page { display: flex; flex-direction: column; gap: var(--sp-2); height: calc(100vh - 124px); min-height: 0; }
   h1 { display: flex; align-items: center; gap: var(--sp-2); }
   h3 { font-size: var(--fs-md); margin: var(--sp-3) 0 6px; }
   h3.first { margin-top: 0; }
   p { margin: 0; }
   .err { margin: 0; }
-  .path { display: inline-block; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+  .path { display: inline-block; max-width: min(420px, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: text-bottom; }
   code { font-size: var(--fs-sm); }
   .banner { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; }
-  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: var(--sp-3); height: calc(100vh - 150px); min-height: 360px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: var(--sp-3); flex: 1; min-height: 360px; }
   .editor { border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; min-height: 0; background: var(--surface); box-shadow: var(--shadow-sm); }
   aside { overflow: auto; min-height: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-3); box-shadow: var(--shadow-sm); }
   ul { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--sp-2); }
@@ -467,9 +469,11 @@
   .history-item { border: none; background: none; text-align: left; padding: 3px 6px; display: grid; gap: 2px; flex: 1; min-width: 0; cursor: pointer; }
   .history-action { white-space: nowrap; }
   .history-action.del { color: var(--err); }
+  .history-action.del:hover:not(:disabled) { background: var(--err-soft); }
   .buttons { display: flex; gap: var(--sp-2); justify-content: flex-end; flex-wrap: wrap; margin-top: var(--sp-1); }
   @media (max-width: 900px) {
-    .layout { grid-template-columns: 1fr; height: auto; }
+    .page { height: auto; }
+    .layout { grid-template-columns: 1fr; flex: none; }
     .editor { height: 60vh; }
   }
 </style>
