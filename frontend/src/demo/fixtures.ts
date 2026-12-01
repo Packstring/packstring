@@ -216,3 +216,48 @@ export const configView = (): M.ConfigView => ({
     { id: 'gemma-3-12b', name: 'Gemma 3 12B', description: '', cmd: '', env: null, ttl: 0, aliases: null, unlisted: false, capacities: null, macros: null, line: 9 },
   ],
 });
+
+// A made-up paired Linux host for the host page (#host:workstation).
+const rgpu = (id: string, name: string, vendor: string, totalMiB: number, usedMiB: number, util: number, temp: number, power: number) => ({
+  id, name, vendor, totalMiB, integrated: false, available: true,
+  sample: { memoryAvailable: true, usedMiB, freeMiB: totalMiB - usedMiB, utilAvailable: true, utilPct: util, tempAvailable: true, tempC: temp, powerAvailable: true, powerW: power },
+});
+const rmodel = (id: string, name: string, gpu: string, state: string, measured: number, estimated = 0) => ({
+  id, name, gpuIds: [gpu], backend: 'llama.cpp Vulkan', state, notes: [], loadStage: '', estimatedMiB: estimated, measuredMiB: measured,
+});
+export const remoteSnapshot = (hostId: string): M.RemoteSnapshot => {
+  const meta = { hostId, agentVersion: '0.6.0', observedAt: ago(2), snapshotGeneration: 42 };
+  const g0 = rgpu('gpu0', 'NVIDIA GeForce RTX 3090', 'nvidia', 24576, 18900, 37, 61, 212);
+  const g1 = rgpu('gpu1', 'NVIDIA GeForce RTX 3060', 'nvidia', 12288, 2100, 0, 38, 19);
+  return {
+    hostId, fetchedAt: ago(1),
+    info: { ...meta, displayName: 'Workstation', os: 'Ubuntu 24.04', apiMin: 1, apiMax: 1, capabilities: ['lanes', 'models', 'logs'] },
+    health: { ...meta, agent: 'healthy', llamaSwap: 'healthy', gateway: 'healthy' },
+    gpus: { ...meta, gpus: [g0, g1] },
+    lanes: {
+      ...meta,
+      lanes: [
+        { gpu: { id: 'gpu0', name: g0.name }, models: [rmodel('qwen3-32b', 'Qwen3 32B', 'gpu0', 'ready', 18400), rmodel('mistral-small-24b', 'Mistral Small 3.2 24B', 'gpu0', 'stopped', 0, 16200)], poolMiB: 24000, plannedMiB: 18400, realFreeMiB: 5676 },
+        { gpu: { id: 'gpu1', name: g1.name }, models: [rmodel('gemma-3-4b', 'Gemma 3 4B', 'gpu1', 'stopped', 0, 4100)], poolMiB: 12000, plannedMiB: 0, realFreeMiB: 10188 },
+      ],
+      split: [], unpinned: [],
+    },
+    models: {
+      ...meta,
+      models: [
+        { id: 'qwen3-32b', name: 'Qwen3 32B', aliases: ['chat'], status: 'ready', ready: true, inferenceBaseUrl: 'http://workstation.local:8080/v1' },
+        { id: 'mistral-small-24b', name: 'Mistral Small 3.2 24B', aliases: [], status: 'stopped', ready: false, inferenceBaseUrl: 'http://workstation.local:8080/v1' },
+        { id: 'gemma-3-4b', name: 'Gemma 3 4B', aliases: [], status: 'stopped', ready: false, inferenceBaseUrl: 'http://workstation.local:8080/v1' },
+      ],
+    },
+    logs: {
+      ...meta, truncated: false,
+      entries: [
+        { time: ago(900), source: 'llama-swap', level: 'info', text: 'Loaded config with 3 models' },
+        { time: ago(600), source: 'model', model: 'qwen3-32b', level: 'info', text: 'srv  init: server is listening on http://127.0.0.1:5800' },
+        { time: ago(30), source: 'model', model: 'qwen3-32b', level: 'info', text: 'prompt eval time = 812.40 ms / 1210 tokens' },
+      ],
+    },
+    session: { deviceId: 'demo-device', label: 'This PC', scope: 'control', actions: ['load', 'unload', 'swap'] },
+  } as unknown as M.RemoteSnapshot;
+};
