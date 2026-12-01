@@ -4,14 +4,14 @@
 
 Packstring manages llama-swap and llama.cpp. It doesn't replace them. It isn't a chat, RAG or agent app either: clients such as OpenCode or Open WebUI connect to its API.
 
-Each item below is an issue in the private working repo, so the numbers aren't links; the stages are its milestones. New issues go to the public repo. Priority labels:
+Open work is tracked in the [public issues](https://github.com/Packstring/packstring/issues), and the stages are [milestones](https://github.com/Packstring/packstring/milestones). Linked numbers are public issues. "Old #" numbers refer to the maintainer's earlier private tracker and have no public page. Priority labels:
 - **P0**: needed before Packstring can replace LM Studio.
 - **P1**: makes it better than the current setup.
 - **P2**: later.
 
 ## Where things stand (2026-12-01)
 
-Stages 1 to 4 are done. The only item still open is Intel GPU support (#35). The latest release is **v0.1.31** (2026-12-01).
+Stages 1 to 4 are done. The only item still open is Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)). The latest release is **v0.1.31** (2026-12-01).
 
 **Built and tested on the dev machine:**
 - **GPU lanes.**
@@ -49,7 +49,8 @@ Stages 1 to 4 are done. The only item still open is Intel GPU support (#35). The
 - **Releases.** Versioned GitHub Releases with a Windows zip and a Linux agent tarball, and CI required on `main`.
 
 **Not done yet:**
-- Intel GPU support (#35).
+- Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)).
+- An "Update service" button when the Windows service runs an older version than the app ([#9](https://github.com/Packstring/packstring/issues/9)).
 - Public release: see [Public release](#public-release).
 - The auto-tuner, headroom fitter and llama-swap companion work in [Stage 5](#stage-5-tuner-and-companion-next).
 - Deep tuning, power profiles, backend A/B, templates and quotas in [Stage 6](#stage-6-deep-tuning-and-power-later).
@@ -58,7 +59,7 @@ Stages 1 to 4 are done. The only item still open is Intel GPU support (#35). The
 
 Docs that match the code, real releases, CI enforced, and the core promise proven on real hardware.
 
-| # | Issue | Priority | Status |
+| Old # | Issue | Priority | Status |
 |---|---|---|---|
 | #1 | Update README and MVP-SPEC to match what is built | P0 | Done 2026-11-23 |
 | #2 | Versioned releases: tag to GitHub Release with the exe | P0 | Done 2026-11-25 |
@@ -72,7 +73,7 @@ Docs that match the code, real releases, CI enforced, and the core promise prove
 
 Inference that keeps running without the GUI and explains itself when something fails. **Exit:** LM Studio can be retired.
 
-| # | Issue | Priority | Status |
+| Old # | Issue | Priority | Status |
 |---|---|---|---|
 | #6 | Persistent, searchable logs | P0 | Done 2026-11-23 |
 | #7 | Model failure diagnostics | P0 | Done 2026-11-23 |
@@ -91,7 +92,7 @@ Inference that keeps running without the GUI and explains itself when something 
 
 Decisions based on measurements, not assumptions.
 
-| # | Issue | Priority | Status |
+| Old # | Issue | Priority | Status |
 |---|---|---|---|
 | #15 | Live performance dashboard | P1 | Done 2026-11-25 |
 | #16 | Request history | P1 | Done 2026-11-26 |
@@ -107,15 +108,15 @@ Decisions based on measurements, not assumptions.
 
 ## Stage 4: Beyond one machine (done except Intel)
 
-| # | Issue | Priority | Status |
+| Old # | Issue | Priority | Status |
 |---|---|---|---|
 | #25 | Multiple inference hosts | P2 | Done 2026-12-01 |
 | #26 | Automatic backend selection | P2 | Done 2026-11-25 |
-| #27 | Split-ratio auto-tuning | P2 | Closed 2026-11-25; continued in #172 |
+| #27 | Split-ratio auto-tuning | P2 | Closed 2026-11-25; continued in [#1](https://github.com/Packstring/packstring/issues/1) |
 | #28 | Agent-aware workload scheduling | P2 | Done 2026-11-26 |
 | #29 | Time-based profile scheduling | P2 | Done 2026-11-25 |
 | #30 | Remote administration UI | P2 | Done 2026-12-01 |
-| #35 | Intel GPU support (SYCL and Vulkan builds) | P2 | Open |
+| [#10](https://github.com/Packstring/packstring/issues/10) | Intel GPU support (SYCL and Vulkan builds) | P2 | Open |
 
 **Also shipped outside the milestones:**
 - **Tuning:**
@@ -132,11 +133,11 @@ These are the "Now" items from the must-have research (2026-12-01). The aim is t
 
 | # | Issue | Size | Priority | Status |
 |---|---|---|---|---|
-| #172 | Quick auto-tuner with versioned apply and rollback to llama-swap | M | P1 (highest value) | Open |
-| #173 | Per-GPU headroom fitter and "will it fit on GPU X" check before load; iGPU excluded by default | S–M | P1 | Open |
-| #174 | Companion integration: read llama-swap peers and metrics, emit `fit` selectors and profiles | M | P1 | Open |
+| [#1](https://github.com/Packstring/packstring/issues/1) | Quick auto-tuner with versioned apply and rollback to llama-swap | M | P1 (highest value) | Open |
+| [#2](https://github.com/Packstring/packstring/issues/2) | Per-GPU headroom fitter and "will it fit on GPU X" check before load; iGPU excluded by default | S–M | P1 | Open |
+| [#3](https://github.com/Packstring/packstring/issues/3) | Companion integration: read llama-swap peers and metrics, emit `fit` selectors and profiles | M | P1 | Open |
 
-Suggested order: #173 first, because the tuner's seed stage uses it. Then #172, then #174.
+Suggested order: [#2](https://github.com/Packstring/packstring/issues/2) first, because the tuner's seed stage uses it. Then [#1](https://github.com/Packstring/packstring/issues/1), then [#3](https://github.com/Packstring/packstring/issues/3).
 
 ## Stage 6: Deep tuning and power (later)
 
@@ -144,17 +145,17 @@ These are the "Next" items from the same research. They build on Stage 5.
 
 | # | Issue | Size | Priority | Status |
 |---|---|---|---|---|
-| #175 | Deep tuner: screening, Bayesian search, speculative decoding and KV knobs, workload replay from request history, KLD/needle/tool-call gate, soak, router-mode INI export | L | P2 (high value) | Open |
-| #176 | Power profiles: NVML caps (Windows and Linux agent), ADLX on AMD, energy-counter scoring, watchdog revert | M | P2 (high value: 16–45% more tok/W) | Open |
-| #177 | Backend A/B per lane (Vulkan vs ROCm vs CUDA), build pinning per model, re-validation on build change | M | P2 (high value) | Open |
-| #178 | Per-model chat-template override with a tool-call test; one-click "Gaming mode" | S | P2 (medium–high) | Open |
-| #179 | Per-key usage accounting and quotas on the LAN API | M | P2 (medium) | Open |
+| [#4](https://github.com/Packstring/packstring/issues/4) | Deep tuner: screening, Bayesian search, speculative decoding and KV knobs, workload replay from request history, KLD/needle/tool-call gate, soak, router-mode INI export | L | P2 (high value) | Open |
+| [#5](https://github.com/Packstring/packstring/issues/5) | Power profiles: NVML caps (Windows and Linux agent), ADLX on AMD, energy-counter scoring, watchdog revert | M | P2 (high value: 16–45% more tok/W) | Open |
+| [#6](https://github.com/Packstring/packstring/issues/6) | Backend A/B per lane (Vulkan vs ROCm vs CUDA), build pinning per model, re-validation on build change | M | P2 (high value) | Open |
+| [#7](https://github.com/Packstring/packstring/issues/7) | Per-model chat-template override with a tool-call test; one-click "Gaming mode" | S | P2 (medium–high) | Open |
+| [#8](https://github.com/Packstring/packstring/issues/8) | Per-key usage accounting and quotas on the LAN API | M | P2 (medium) | Open |
 
 ## Public release
 
-Tracked in #168. This private repo stays the working repo. `main` and the `v*` tags mirror automatically to the public repo, [Packstring/packstring](https://github.com/Packstring/packstring).
+The maintainer's private repo stays the working repo. `main` and the `v*` tags mirror automatically to the public repo, [Packstring/packstring](https://github.com/Packstring/packstring).
 
-| # | Issue | Status |
+| Old # | Issue | Status |
 |---|---|---|
 | #156 | Relicense under Apache-2.0 | Done 2026-12-01 |
 | #157 | Claim the org and create the public repo | Done 2026-12-01 |
@@ -163,10 +164,10 @@ Tracked in #168. This private repo stays the working repo. `main` and the `v*` t
 | #160 | One workflow set for both repos via a `RUNNER` variable | In progress |
 | #161 | Ship LICENSE, NOTICE and third-party licence texts in both archives | Open |
 | #162 | Build attestations and verification instructions | Open |
-| #163 | Unsigned first release: SmartScreen guidance and a one-command build | Open |
+| #163 | Unsigned first release: SmartScreen guidance and a one-command build | Done 2026-12-01 |
 | #164 | SignPath Foundation code signing | Open |
 | #165 | Security pass before going public | Open |
-| #166 | Public README, disclaimers and positioning | Open |
+| #166 | Public README, disclaimers and positioning | Done 2026-12-01 |
 | #167 | PR review without Gemini on the public repo | Open |
 
 ## Principles

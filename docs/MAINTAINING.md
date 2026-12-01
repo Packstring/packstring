@@ -17,7 +17,17 @@ This is for maintainers. Contributors should read [CONTRIBUTING.md](../CONTRIBUT
 - It never forces. If public `main` has diverged or a public tag has moved, the job fails, and a person has to look.
 - It never pushes other branches, and never runs on PRs.
 
-**Releases** still publish from the private repo. The public repo's `release.yml` stays skipped until the public repo sets `PUBLISH_RELEASES=true`. See #160 and #163.
+**Releases** still publish from the private repo. The public repo's `release.yml` stays skipped until the public repo sets `PUBLISH_RELEASES=true`. See private issues #160 and #163.
+
+## Issues: where they live and how to refer to them
+
+- **Feature work and bugs live in the public repo.** Anything a contributor could comment on or pick up is a public issue, with the same labels and milestones as before. The ten open feature issues were copied there on 2026-12-01 (public #1 to #10); each private original has a comment pointing to its copy.
+- **The private repo keeps maintainer-only issues:** release checklists, runner and secret setup, anything that names machines or addresses.
+- **The two repos number issues separately.** Public #5 and private #5 are different issues, and every commit on `main` is mirrored to the public repo. So:
+  - **In commit messages, never write a bare `#N`**, and never `Fixes #N`. Mirrored to the public repo, it would link (or close) the public issue with that number. Put issue links in the PR description instead; it isn't mirrored.
+  - **To close a public issue from a private PR,** write `Fixes Packstring/packstring#N` in the PR description. If it doesn't close when the PR merges, close it by hand with a link to the release.
+  - **Keep issue numbers out of private PR titles.** The merge commit's message includes the title, and that message is mirrored.
+  - Merge commits always say `Merge pull request #N` with the private PR number. These only add a "mentioned" note to a public issue with the same number; they never close it.
 
 ## Never do these
 
