@@ -51,8 +51,8 @@ Stages 1 to 4 are done. The only item still open is Intel GPU support ([#35](htt
 **Not done yet:**
 - Intel GPU support ([#35](https://github.com/fredheathcote007/packstring/issues/35)).
 - Public release: see [Public release](#public-release).
-- The auto-tuner, headroom fitter and llama-swap companion work in Stage 5.
-- Deep tuning, power profiles, backend A/B, templates and quotas in Stage 6.
+- The auto-tuner, headroom fitter and llama-swap companion work in [Stage 5](#stage-5-tuner-and-companion-next).
+- Deep tuning, power profiles, backend A/B, templates and quotas in [Stage 6](#stage-6-deep-tuning-and-power-later).
 
 ## Stage 1: Stabilise (done)
 
