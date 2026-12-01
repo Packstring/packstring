@@ -5,7 +5,8 @@
   import type { FirewallInfo, InstallInfo, LANInterface, LANKeyInfo, LANStatus, Settings, SupervisorInfo } from '../bindings/github.com/packstring/packstring/models';
   import { SupervisorStatus } from '../bindings/events';
 
-  let { onInstallSetup, active = false }: { onInstallSetup?: () => void; active?: boolean } = $props();
+  // installInfo is App's copy; onInstallChange asks App to reload it after a change here.
+  let { installInfo = null, onInstallChange, active = false }: { installInfo?: InstallInfo | null; onInstallChange?: () => Promise<void> | void; active?: boolean } = $props();
 
   let info = $state<SupervisorInfo | null>(null);
   let busy = $state(false);
@@ -22,7 +23,6 @@
   let generatedKeyStatus = $state('');
   let lanNotice = $state(''); // e.g. sharing turned off by revoking the last key
   let version = $state('dev');
-  let installInfo = $state<InstallInfo | null>(null);
   let installError = $state('');
 
   const serviceInstalled = $derived(info?.serviceInstalled ?? false);
@@ -34,7 +34,6 @@
       refreshLAN();
     });
     UIService.Version().then((v) => (version = v));
-    InstallerService.Info().then((v) => (installInfo = v)).catch((e) => (installError = String(e)));
     const off = Events.On(SupervisorStatus, (e) => (info = e.data));
     const t = setInterval(() => {
       if (active) refreshQueue();
@@ -111,7 +110,7 @@
   async function reopenInstallSetup() {
     try {
       await InstallerService.Reopen();
-      onInstallSetup?.();
+      await onInstallChange?.();
     } catch (e) {
       installError = String(e);
     }
@@ -121,7 +120,7 @@
     if (!window.confirm('Remove the Packstring shortcuts created by this app?')) return;
     try {
       await InstallerService.RemoveShortcuts();
-      installInfo = await InstallerService.Info();
+      await onInstallChange?.();
     } catch (e) {
       installError = String(e);
     }
