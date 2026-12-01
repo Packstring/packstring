@@ -93,11 +93,14 @@ type GPUPreference struct {
 
 // LANKeyInfo is metadata only. The key is encrypted outside settings.json.
 type LANKeyInfo struct {
-	ID          string `json:"id"`
-	Label       string `json:"label"`
-	Last4       string `json:"last4"`
-	Priority    string `json:"priority"`
-	MaxInFlight int    `json:"maxInFlight"`
+	ID                 string `json:"id"`
+	Label              string `json:"label"`
+	Last4              string `json:"last4"`
+	Priority           string `json:"priority"`
+	MaxInFlight        int    `json:"maxInFlight"`
+	TokensPerDay       int64  `json:"tokensPerDay,omitempty"`
+	RequestsPerMinute  int    `json:"requestsPerMinute,omitempty"`
+	ConcurrentRequests int    `json:"concurrentRequests,omitempty"`
 }
 
 func defaultSettings() Settings {

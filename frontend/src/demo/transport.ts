@@ -44,8 +44,8 @@ const fixtures: Record<string, (...args: any[]) => unknown> = {
   'UIService.ZoomBy': () => 1,
   'UIService.Version': () => 'v0.9.0-demo',
   'UIService.ReadmeImages': () => true,
-  'LANService.Status': () => ({ running: false, url: '', error: '' }),
-  'LANService.ListKeys': () => [{ id: 'k1', label: 'Laptop', last4: 'q7Rz', priority: 'normal', maxInFlight: 2 }],
+  'LANService.Status': () => ({ running: false, url: '', error: '', usage: [{ keyId: 'k1', label: 'Laptop', day: '2026-12-01', requests: 12, promptTokens: 1200, generatedTokens: 800, models: [{ model: 'qwen', requests: 8, promptTokens: 900, generatedTokens: 600 }, { model: 'embed', requests: 4, promptTokens: 300, generatedTokens: 200 }] }] }),
+  'LANService.ListKeys': () => [{ id: 'k1', label: 'Laptop', last4: 'q7Rz', priority: 'normal', maxInFlight: 2, tokensPerDay: 0, requestsPerMinute: 0, concurrentRequests: 0 }],
   'LANService.FirewallStatus': () => true,
   'LANService.FirewallInfo': () => ({ thirdParty: [], program: 'Packstring.exe' }),
   // Sharing stays off so no network addresses show in demo screenshots.

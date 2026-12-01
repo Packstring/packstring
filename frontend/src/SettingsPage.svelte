@@ -136,6 +136,12 @@
   let newKeyLabel = $state('');
   let confirmRevoke = $state('');
   let lanBusy = $state(false);
+  let expandedKeys = $state<Record<string, boolean>>({});
+
+  const keyUsage = (id: string) => lanStatus?.usage?.find((item) => item.keyId === id);
+  // "at least" when some replies reported no token usage.
+  const tokenText = (u: { promptTokens?: number | null; generatedTokens?: number | null; tokensPartial?: boolean } | undefined) =>
+    `${u?.tokensPartial ? 'at least ' : ''}${((u?.promptTokens ?? 0) + (u?.generatedTokens ?? 0)).toLocaleString()}`;
 
   async function saveSharing() {
     if (!settings) return;
@@ -226,7 +232,7 @@
   async function saveKeySettings(key: LANKeyInfo) {
     lanError = '';
     try {
-      await LANService.SaveKeySettings(key.id, key.priority || 'normal', Number(key.maxInFlight) || 4);
+      await LANService.SaveKeySettings(key.id, key.priority || 'normal', Number(key.maxInFlight) || 4, Number(key.tokensPerDay) || 0, Number(key.requestsPerMinute) || 0, Number(key.concurrentRequests) || 0);
       await refreshLAN();
     } catch (e) {
       lanError = String(e);
@@ -394,12 +400,27 @@
     {:else}
       <div class="key-list">
         {#each lanKeys as key (key.id)}
+          {@const usage = keyUsage(key.id)}
           <div class="key-row">
             <span><strong>{key.label}</strong> <span class="muted">· ends …{key.last4}</span></span>
+            <span class="key-usage">Today: {usage?.requests ?? 0} requests · {tokenText(usage)} tokens
+              {#if usage?.models?.length}<button class="link small" aria-expanded={expandedKeys[key.id] ?? false} onclick={() => (expandedKeys[key.id] = !expandedKeys[key.id])}>{expandedKeys[key.id] ? 'Hide models' : 'By model'}</button>{/if}
+            </span>
             <span class="key-options">
               <label>Priority <select bind:value={key.priority} onchange={() => saveKeySettings(key)}><option value="high">high</option><option value="normal">normal</option><option value="low">low</option></select></label>
-              <label>Concurrent <input type="number" min="1" max="100" bind:value={key.maxInFlight} onchange={() => saveKeySettings(key)} /></label>
+              <label>Scheduler slots <input type="number" min="1" max="100" bind:value={key.maxInFlight} onchange={() => saveKeySettings(key)} /></label>
+              <label>Tokens/day <input type="number" min="0" bind:value={key.tokensPerDay} onchange={() => saveKeySettings(key)} /></label>
+              <label>Requests/min <input type="number" min="0" bind:value={key.requestsPerMinute} onchange={() => saveKeySettings(key)} /></label>
+              <label>Concurrent limit <input type="number" min="0" bind:value={key.concurrentRequests} onchange={() => saveKeySettings(key)} /></label>
+              <span class="muted small">0 = no limit</span>
             </span>
+            {#if expandedKeys[key.id] && usage?.models?.length}
+              <div class="model-usage">
+                {#each usage.models as model}
+                  <span><strong>{model.model}</strong> · {model.requests} requests · {tokenText(model)} tokens</span>
+                {/each}
+              </div>
+            {/if}
             {#if confirmRevoke === key.id}<span class="row">Revoke? Apps using it lose access. <button class="danger" onclick={() => revokeKey(key)}>Revoke</button> <button onclick={() => (confirmRevoke = '')}>Cancel</button></span>{:else}<button class="danger" onclick={() => (confirmRevoke = key.id)}>Revoke</button>{/if}
           </div>
         {/each}
@@ -482,6 +503,8 @@
   .key-options { display: flex; gap: var(--sp-2); align-items: center; }
   .key-options label { display: flex; align-items: center; gap: var(--sp-1); color: var(--muted); font-size: var(--fs-sm); }
   .key-options input, .key-options select { width: 88px; }
+  .key-usage { color: var(--muted); font-size: var(--fs-sm); }
+  .model-usage { display: grid; grid-column: 1 / -1; gap: var(--sp-1); padding: var(--sp-2); background: var(--surface-2); color: var(--muted); font-size: var(--fs-sm); }
   .firewall { gap: var(--sp-3); }
   .fw-note code { word-break: break-all; color: inherit; }
   .err { margin: 0; }

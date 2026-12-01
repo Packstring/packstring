@@ -999,6 +999,7 @@ func (r *runtime) newGateway(cfg GatewayConfig) (*langateway.Gateway, error) {
 		ListenAddress: cfg.Listen,
 		Upstream:      upstream,
 		KeyHashes:     cfg.KeyHashes,
+		UsagePath:     serviceUsagePath(),
 		Gaming:        r.isGaming(),
 		Scheduling: &langateway.SchedulerConfig{
 			Source:       &langateway.HTTPConfigSource{Upstream: upstream, ConfigPath: r.cfg.Config},
@@ -1228,6 +1229,9 @@ func (r *runtime) gatewayStatus() GatewayStatus {
 		status.Queue = r.gateway.Queue()
 	}
 	status.Hits = append([]GatewayHit(nil), r.gatewayHits...)
+	if r.gateway != nil {
+		status.Usage = r.gateway.Usage()
+	}
 	r.restoreMu.Lock()
 	status.Gaming, status.ChangingGaming, status.RestoringGaming = r.gaming, r.gamingChanging, r.gamingRestoring
 	status.GamingModels = append([]string(nil), r.gamingModels...)

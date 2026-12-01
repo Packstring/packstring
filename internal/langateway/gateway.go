@@ -34,13 +34,16 @@ const (
 // KeyHash is the service-safe representation of one LAN key. It contains no
 // secret material: the salt and derived value are enough to verify a key.
 type KeyHash struct {
-	ID          string   `json:"id"`
-	Salt        string   `json:"salt"`
-	Hash        string   `json:"hash"`
-	Label       string   `json:"label"`
-	Last4       string   `json:"last4"`
-	Priority    Priority `json:"priority,omitempty"`
-	MaxInFlight int      `json:"maxInFlight,omitempty"`
+	ID                 string   `json:"id"`
+	Salt               string   `json:"salt"`
+	Hash               string   `json:"hash"`
+	Label              string   `json:"label"`
+	Last4              string   `json:"last4"`
+	Priority           Priority `json:"priority,omitempty"`
+	MaxInFlight        int      `json:"maxInFlight,omitempty"`
+	TokensPerDay       int64    `json:"tokensPerDay,omitempty"`
+	RequestsPerMinute  int      `json:"requestsPerMinute,omitempty"`
+	ConcurrentRequests int      `json:"concurrentRequests,omitempty"`
 }
 
 // HashKey creates a salted verifier for a LAN key. The plaintext key is only
@@ -90,7 +93,17 @@ func verifyKeyInfo(key string, hashes []KeyHash) (bool, authInfo) {
 		}
 		matched |= match
 		if match == 1 {
-			info = authInfo{ID: verifier.ID, Label: safeLabel(verifier.Label), Settings: normalizeKeySettings(KeySettings{Priority: verifier.Priority, MaxInFlight: verifier.MaxInFlight})}
+			id := verifier.ID
+			if id == "" {
+				fallback := sha256.Sum256([]byte(key))
+				id = hex.EncodeToString(fallback[:8])
+			}
+			info = authInfo{ID: verifier.ID, Label: safeLabel(verifier.Label), Settings: normalizeKeySettings(KeySettings{
+				Priority: verifier.Priority, MaxInFlight: verifier.MaxInFlight,
+				TokensPerDay: verifier.TokensPerDay, RequestsPerMinute: verifier.RequestsPerMinute,
+				ConcurrentRequests: verifier.ConcurrentRequests,
+			})}
+			info.ID = id
 		}
 	}
 	return matched == 1, info
@@ -127,6 +140,8 @@ type Config struct {
 	KeyHashes     []KeyHash
 	KeyLabels     map[string]string      // key material stays in memory; labels are safe metadata
 	KeySettings   map[string]KeySettings // local-only settings keyed by plaintext
+	KeyIDs        map[string]string      // local-only stable IDs keyed by plaintext
+	UsagePath     string                 // body-free daily counters; empty keeps them in memory
 	MaxBodyBytes  int64
 	Log           func(RequestLog)
 	Scheduling    *SchedulerConfig
@@ -142,6 +157,9 @@ type Gateway struct {
 	keyHashes    []KeyHash
 	keyLabels    map[string]string
 	keySettings  map[string]KeySettings
+	keyIDs       map[string]string
+	usage        *UsageStore
+	quota        quotaState
 	maxBodyBytes int64
 	address      string
 	scheduler    *Scheduler
@@ -197,7 +215,16 @@ func New(cfg Config) (*Gateway, error) {
 	for key, value := range cfg.KeySettings {
 		settings[key] = normalizeKeySettings(value)
 	}
-	g := &Gateway{proxy: p, log: cfg.Log, address: cfg.ListenAddress, keyLabels: labels, keyHashes: hashes, keySettings: settings, gaming: cfg.Gaming}
+	ids := make(map[string]string, len(cfg.KeyIDs))
+	for key, id := range cfg.KeyIDs {
+		ids[key] = strings.TrimSpace(id)
+	}
+	usage, err := NewUsageStore(cfg.UsagePath)
+	if err != nil {
+		return nil, err
+	}
+	g := &Gateway{proxy: p, log: cfg.Log, address: cfg.ListenAddress, keyLabels: labels, keyHashes: hashes, keySettings: settings, keyIDs: ids, usage: usage, gaming: cfg.Gaming}
+	p.ModifyResponse = g.modifyResponse
 	if cfg.Scheduling != nil {
 		g.scheduler = NewScheduler(*cfg.Scheduling)
 	}
@@ -282,6 +309,14 @@ func (g *Gateway) Queue() []QueueEntry {
 	return g.scheduler.Queue()
 }
 
+// Usage returns only today's request and token counters.
+func (g *Gateway) Usage() []KeyUsage {
+	if g.usage == nil {
+		return nil
+	}
+	return g.usage.Snapshot(time.Now())
+}
+
 // SetGaming changes the inference hold without replacing the listener.
 func (g *Gateway) SetGaming(enabled bool) {
 	g.mu.Lock()
@@ -343,7 +378,46 @@ func (g *Gateway) handler(w http.ResponseWriter, r *http.Request) {
 	// deadline: a server-wide ReadTimeout would stay on the connection and
 	// cancel chat streams that run longer than it.
 	r.Body = withBodyDeadline(w, r.Body, bodyReadTimeout)
+	var model string
+	var err error
+	var quotaRelease func()
+	if r.Method == http.MethodPost {
+		model, err = requestModel(r)
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				http.Error(rec, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			if g.scheduler == nil {
+				// Keep the gateway's original proxy behaviour for callers that
+				// send a body llama-swap itself will validate. There is no model
+				// to attach to usage in this case.
+				model = ""
+			} else {
+				http.Error(rec, "request body must contain a model", http.StatusBadRequest)
+				return
+			}
+		}
+	}
+	quotaRelease, err = g.admitQuota(r.Context(), matched, model)
+	if err != nil {
+		writeQuotaError(rec, matched.Label, err)
+		return
+	}
+	defer quotaRelease()
+	if model != "" {
+		// The count is kept in memory even if saving fails (for example the
+		// file is briefly locked); accounting must not take the LAN API down.
+		ticket, _ := g.usage.RecordRequest(matched.ID, matched.Label, model, time.Now())
+		observation := &usageObservation{store: g.usage, ticket: ticket}
+		defer observation.finish(nil)
+		r = r.WithContext(context.WithValue(r.Context(), usageTicketContextKey{}, observation))
+	}
 	r.Header.Del("Authorization")
+	// Ask llama-swap for an uncompressed reply so the usage object can be
+	// read; Go's transport still negotiates and decodes gzip on its own.
+	r.Header.Del("Accept-Encoding")
 	// Forward exactly the path that was checked: an escaped form such as
 	// "/v1/chat%2Fcompletions" must not reach llama-swap as something else.
 	r.URL.RawPath = ""
@@ -353,16 +427,6 @@ func (g *Gateway) handler(w http.ResponseWriter, r *http.Request) {
 	// to match the request to this log entry's key label.
 	r.Header.Del("X-Forwarded-For")
 	if g.scheduler != nil && r.Method == http.MethodPost {
-		model, err := requestModel(r)
-		if err != nil {
-			var maxErr *http.MaxBytesError
-			if errors.As(err, &maxErr) {
-				http.Error(rec, "request body too large", http.StatusRequestEntityTooLarge)
-				return
-			}
-			http.Error(rec, "request body must contain a model", http.StatusBadRequest)
-			return
-		}
 		release, err := g.scheduler.Admit(r.Context(), matched.ID, matched.Label, model, matched.Settings)
 		if err != nil {
 			if errors.Is(err, ErrClientCanceled) {
@@ -394,9 +458,129 @@ func (g *Gateway) authorize(header string) (bool, authInfo) {
 		// Count in-flight requests per key without keeping the key itself as
 		// the scheduler's identifier.
 		id := sha256.Sum256([]byte(key))
-		return true, authInfo{ID: hex.EncodeToString(id[:8]), Label: label, Settings: g.keySettings[key]}
+		keyID := g.keyIDs[key]
+		if keyID == "" {
+			keyID = hex.EncodeToString(id[:8])
+		}
+		return true, authInfo{ID: keyID, Label: label, Settings: normalizeKeySettings(g.keySettings[key])}
 	}
 	return verifyKeyInfo(key, g.keyHashes)
+}
+
+type usageTicketContextKey struct{}
+
+type usageObservation struct {
+	store  *UsageStore
+	ticket usageTicket
+	once   sync.Once
+}
+
+func (o *usageObservation) finish(usage *Usage) {
+	o.once.Do(func() { o.store.Finish(o.ticket, usage) })
+}
+
+func (g *Gateway) modifyResponse(resp *http.Response) error {
+	if resp.Request == nil || resp.Body == nil {
+		return nil
+	}
+	observation, ok := resp.Request.Context().Value(usageTicketContextKey{}).(*usageObservation)
+	if !ok || observation == nil || g.usage == nil {
+		return nil
+	}
+	resp.Body = &usageReader{
+		ReadCloser: resp.Body,
+		parser:     newResponseUsageParser(resp.Header.Get("Content-Type")),
+		finish:     observation.finish,
+	}
+	return nil
+}
+
+type quotaError struct {
+	limit      string
+	retryAfter time.Duration
+}
+
+func (e *quotaError) Error() string { return e.limit }
+
+type quotaState struct {
+	mu     sync.Mutex
+	active map[string]int
+	minute map[string][]time.Time
+}
+
+func (g *Gateway) admitQuota(_ context.Context, auth authInfo, _ string) (func(), error) {
+	settings := auth.Settings
+	now := time.Now()
+	g.quota.mu.Lock()
+	if g.quota.active == nil {
+		g.quota.active = map[string]int{}
+		g.quota.minute = map[string][]time.Time{}
+	}
+	if settings.RequestsPerMinute > 0 {
+		window := now.Add(-time.Minute)
+		times := g.quota.minute[auth.ID]
+		kept := times[:0]
+		for _, at := range times {
+			if at.After(window) {
+				kept = append(kept, at)
+			}
+		}
+		g.quota.minute[auth.ID] = kept
+		if len(kept) >= settings.RequestsPerMinute {
+			retry := time.Second
+			if len(kept) > 0 {
+				retry = time.Until(kept[0].Add(time.Minute))
+			}
+			g.quota.mu.Unlock()
+			return nil, &quotaError{limit: "requests per minute", retryAfter: retry}
+		}
+	}
+	if settings.TokensPerDay > 0 && g.usage != nil {
+		if g.usage.TotalTokens(auth.ID, now) >= settings.TokensPerDay {
+			g.quota.mu.Unlock()
+			return nil, &quotaError{limit: "tokens per day", retryAfter: time.Until(nextLocalDay(now))}
+		}
+	}
+	if settings.ConcurrentRequests > 0 && g.quota.active[auth.ID] >= settings.ConcurrentRequests {
+		g.quota.mu.Unlock()
+		return nil, &quotaError{limit: "concurrent requests", retryAfter: time.Second}
+	}
+	if settings.RequestsPerMinute > 0 {
+		g.quota.minute[auth.ID] = append(g.quota.minute[auth.ID], now)
+	}
+	g.quota.active[auth.ID]++
+	g.quota.mu.Unlock()
+	return func() {
+		g.quota.mu.Lock()
+		if g.quota.active[auth.ID] > 0 {
+			g.quota.active[auth.ID]--
+		}
+		g.quota.mu.Unlock()
+	}, nil
+}
+
+func nextLocalDay(now time.Time) time.Time {
+	local := now.Local()
+	return time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, local.Location())
+}
+
+func writeQuotaError(w http.ResponseWriter, label string, err error) {
+	q, ok := err.(*quotaError)
+	if !ok {
+		http.Error(w, "quota unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if q.retryAfter <= 0 {
+		q.retryAfter = time.Second
+	}
+	w.Header().Set("Retry-After", retryAfter(q.retryAfter))
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusTooManyRequests)
+	body, _ := json.Marshal(map[string]any{"error": map[string]string{
+		"message": fmt.Sprintf("Key '%s' reached its %s limit", safeLabel(label), q.limit),
+		"type":    "rate_limit_error",
+	}})
+	_, _ = w.Write(body)
 }
 
 func retryAfter(d time.Duration) string {

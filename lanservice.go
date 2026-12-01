@@ -41,6 +41,7 @@ type LANStatus struct {
 	URL     string                  `json:"url"`
 	Error   string                  `json:"error"`
 	Queue   []langateway.QueueEntry `json:"queue,omitempty"`
+	Usage   []langateway.KeyUsage   `json:"usage,omitempty"`
 }
 
 type LANService struct {
@@ -125,6 +126,14 @@ func lanKeysFile() secret.File {
 		dir = "."
 	}
 	return secret.File{Path: filepath.Join(dir, "lan-api-keys.bin"), Purpose: lanKeysPurpose}
+}
+
+func lanUsagePath() string {
+	dir, err := appDataDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "lan-api-usage.json")
 }
 
 func NewLANService(settings *settingsStore, sup *SupervisorService) *LANService {
@@ -307,9 +316,11 @@ func (s *LANService) startLocked() error {
 	address := net.JoinHostPort(set.LANAddress, fmt.Sprintf("%d", port))
 	upstream := s.sup.info()
 	keySettings := make(map[string]langateway.KeySettings, len(set.LANKeys))
+	keyIDs := make(map[string]string, len(set.LANKeys))
 	for _, info := range set.LANKeys {
 		if key := s.keys[info.ID]; key != "" {
-			keySettings[key] = langateway.KeySettings{Priority: langateway.Priority(info.Priority), MaxInFlight: info.MaxInFlight}
+			keySettings[key] = langateway.KeySettings{Priority: langateway.Priority(info.Priority), MaxInFlight: info.MaxInFlight, TokensPerDay: info.TokensPerDay, RequestsPerMinute: info.RequestsPerMinute, ConcurrentRequests: info.ConcurrentRequests}
+			keyIDs[key] = info.ID
 		}
 	}
 	g, err := langateway.New(langateway.Config{
@@ -319,6 +330,8 @@ func (s *LANService) startLocked() error {
 		Keys:          keys,
 		KeyLabels:     labels,
 		KeySettings:   keySettings,
+		KeyIDs:        keyIDs,
+		UsagePath:     lanUsagePath(),
 		Scheduling:    s.schedulerConfig(set, &langateway.HTTPConfigSource{Upstream: upstream.URL, ConfigPath: upstream.Config}),
 		Log: func(entry langateway.RequestLog) {
 			logEvent("", logstore.Info, "LAN request %s %s %d in %s", entry.ClientIP, entry.Path, entry.Status, entry.Duration.Round(time.Millisecond))
@@ -427,6 +440,7 @@ func (s *LANService) gatewayConfigLocked(set Settings) (service.GatewayConfig, e
 		hash.ID = id
 		hash.Priority = langateway.Priority(info.Priority)
 		hash.MaxInFlight = info.MaxInFlight
+		hash.TokensPerDay, hash.RequestsPerMinute, hash.ConcurrentRequests = info.TokensPerDay, info.RequestsPerMinute, info.ConcurrentRequests
 		cfg.KeyHashes = append(cfg.KeyHashes, hash)
 	}
 	return cfg, nil
@@ -486,6 +500,7 @@ func (s *LANService) Status() LANStatus {
 		s.addGatewayHits(remote.Hits)
 		status.Running, status.Error = remote.Running, remote.Error
 		status.Queue = append([]langateway.QueueEntry(nil), remote.Queue...)
+		status.Usage = append([]langateway.KeyUsage(nil), remote.Usage...)
 		if remote.URL != "" {
 			status.URL = remote.URL
 		}
@@ -502,6 +517,7 @@ func (s *LANService) Status() LANStatus {
 	if s.gateway != nil {
 		status.Running = true
 		status.Queue = s.gateway.Queue()
+		status.Usage = s.gateway.Usage()
 	} else if set.LANShare && status.Error == "" {
 		status.Error = "LAN sharing is not running"
 		if s.lastErr != nil {
@@ -718,9 +734,9 @@ func validateLANKeyForFile(key string) error {
 
 // SaveKeySettings changes scheduling metadata only; the encrypted key does
 // not need to be rewritten.
-func (s *LANService) SaveKeySettings(id, priority string, maxInFlight int) error {
+func (s *LANService) SaveKeySettings(id, priority string, maxInFlight int, tokensPerDay int64, requestsPerMinute, concurrentRequests int) error {
 	priority = string(langateway.Priority(priority))
-	settings := langateway.KeySettings{Priority: langateway.Priority(priority), MaxInFlight: maxInFlight}
+	settings := langateway.KeySettings{Priority: langateway.Priority(priority), MaxInFlight: maxInFlight, TokensPerDay: tokensPerDay, RequestsPerMinute: requestsPerMinute, ConcurrentRequests: concurrentRequests}
 	settings = normalizeLANKeySettings(settings)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -731,6 +747,9 @@ func (s *LANService) SaveKeySettings(id, priority string, maxInFlight int) error
 				found = true
 				cur.LANKeys[i].Priority = string(settings.Priority)
 				cur.LANKeys[i].MaxInFlight = settings.MaxInFlight
+				cur.LANKeys[i].TokensPerDay = settings.TokensPerDay
+				cur.LANKeys[i].RequestsPerMinute = settings.RequestsPerMinute
+				cur.LANKeys[i].ConcurrentRequests = settings.ConcurrentRequests
 			}
 		}
 	})
@@ -755,6 +774,21 @@ func normalizeLANKeySettings(settings langateway.KeySettings) langateway.KeySett
 	}
 	if settings.MaxInFlight > 100 {
 		settings.MaxInFlight = 100
+	}
+	if settings.TokensPerDay < 0 {
+		settings.TokensPerDay = 0
+	}
+	if settings.RequestsPerMinute < 0 {
+		settings.RequestsPerMinute = 0
+	}
+	if settings.ConcurrentRequests < 0 {
+		settings.ConcurrentRequests = 0
+	}
+	if settings.RequestsPerMinute > 100000 {
+		settings.RequestsPerMinute = 100000
+	}
+	if settings.ConcurrentRequests > 1000 {
+		settings.ConcurrentRequests = 1000
 	}
 	return settings
 }
