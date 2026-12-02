@@ -311,7 +311,7 @@ func Rewrite(raw string, s Tuning) (string, error) {
 	wanted := map[string]string{
 		"-c": s.Ctx, "-b": s.Batch, "-ub": s.UBatch,
 		"-ctk": s.KV, "-ctv": s.KVV, "-fa": s.FlashAttn,
-		"-ngl": s.GPULayers, "-ncmoe": s.CPUMoE, "-t": s.Threads,
+		"-ngl": s.GPULayers, "-ncmoe": s.CPUMoE, "-t": s.Threads, "--cache-ram": s.CacheRam,
 		"-np": s.Parallel, "--temp": s.Temp, "--top-p": s.TopP,
 		"--repeat-penalty": s.RepeatPenalty,
 	}
@@ -380,7 +380,7 @@ func Rewrite(raw string, s Tuning) (string, error) {
 	// trailing newline. This keeps a final comment on its own line.
 	insert := sp[len(sp)-1].end
 	var additions strings.Builder
-	for _, flag := range []string{"-c", "-b", "-ub", "-ctk", "-ctv", "-fa", "-ngl", "-ncmoe", "-t", "-np", "--temp", "--top-p", "--repeat-penalty"} {
+	for _, flag := range []string{"-c", "-b", "-ub", "-ctk", "-ctv", "-fa", "-ngl", "-ncmoe", "-t", "--cache-ram", "-np", "--temp", "--top-p", "--repeat-penalty"} {
 		if wanted[flag] != "" && !found[flag] {
 			additions.WriteString(" ")
 			additions.WriteString(flag)

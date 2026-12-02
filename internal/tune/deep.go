@@ -2,6 +2,7 @@ package tune
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"math"
@@ -9,6 +10,14 @@ import (
 	"strings"
 	"time"
 )
+
+// deepCorpus is fixed so a quality comparison is about settings, not changing
+// prompt content.
+//
+//go:embed testdata/deep_corpus.txt
+var deepCorpus string
+
+func DeepCorpus() string { return deepCorpus }
 
 // Knob names are kept as data so the UI can explain what screening removed.
 type Knob string
@@ -20,6 +29,7 @@ const (
 	KnobBatch       Knob = "batch"
 	KnobUBatch      Knob = "ubatch"
 	KnobThreads     Knob = "threads"
+	KnobCacheRAM    Knob = "prompt cache RAM"
 	KnobKV          Knob = "KV cache"
 	KnobFlash       Knob = "flash attention"
 	KnobDraftType   Knob = "speculative type"
@@ -290,6 +300,9 @@ func FindMaxContext(ctx context.Context, upper, trained int, load ContextLoader)
 			best = mid
 			low = mid + 1
 		} else {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return 0, ctxErr
+			}
 			high = mid - 1
 		}
 	}

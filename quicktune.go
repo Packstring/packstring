@@ -562,7 +562,7 @@ func mainGPU(c lanes.Cmd) int {
 }
 
 func tuneCandidate(c lanes.Cmd) tune.Candidate {
-	return tune.Candidate{TensorSplit: parseTuneSplit(c.TensorSplit), Context: c.Ctx, Batch: c.Batch, Ubatch: c.UBatch, CPUMoE: c.CPUMoE, Threads: c.Threads, KV: c.KV, KVV: c.KVV, FlashAttn: c.FlashAttn, MainGPU: mainGPU(c), OverrideTensor: append([]string(nil), c.OverrideTensor...), DraftType: firstTuneArgValue(c.Args, "--spec-type", "--draft-type"), DraftMax: firstTuneArgInt(c.Args, "--spec-draft-n-max", "--draft-max")}
+	return tune.Candidate{TensorSplit: parseTuneSplit(c.TensorSplit), Context: c.Ctx, Batch: c.Batch, Ubatch: c.UBatch, CPUMoE: c.CPUMoE, Threads: c.Threads, CacheRAM: c.CacheRam, CacheRAMSet: c.HasCacheRam(), KV: c.KV, KVV: c.KVV, FlashAttn: c.FlashAttn, MainGPU: mainGPU(c), OverrideTensor: append([]string(nil), c.OverrideTensor...), DraftType: firstTuneArgValue(c.Args, "--spec-type", "--draft-type"), DraftMax: firstTuneArgInt(c.Args, "--spec-draft-n-max", "--draft-max")}
 }
 
 func firstTuneArgValue(args []string, flags ...string) string {
@@ -744,6 +744,10 @@ func rewriteQuickCmd(raw string, c lanes.Cmd, candidate tune.Candidate) (string,
 	if candidate.Threads <= 0 {
 		candidate.Threads = current.Threads
 	}
+	if candidate.CacheRAM <= 0 && !candidate.CacheRAMSet {
+		candidate.CacheRAM = current.CacheRAM
+		candidate.CacheRAMSet = current.CacheRAMSet
+	}
 	if candidate.KV == "" {
 		candidate.KV = current.KV
 	}
@@ -767,7 +771,7 @@ func rewriteQuickCmd(raw string, c lanes.Cmd, candidate tune.Candidate) (string,
 // tunedFlags are the flags Quick tune owns. They are removed from the base
 // command before the candidate's values are added, so a flag is never given
 // twice (a repeated -ot would add to the first instead of replacing it).
-var tunedFlags = map[string]bool{"-c": true, "--ctx-size": true, "-ts": true, "--tensor-split": true, "-mg": true, "--main-gpu": true, "-ot": true, "--override-tensor": true, "-b": true, "--batch-size": true, "-ub": true, "--ubatch-size": true, "-ncmoe": true, "--n-cpu-moe": true, "-t": true, "--threads": true, "-ctk": true, "--cache-type-k": true, "-ctv": true, "--cache-type-v": true, "-fa": true, "--flash-attn": true, "--spec-type": true, "--draft-type": true, "--spec-draft-n-max": true, "--draft-max": true}
+var tunedFlags = map[string]bool{"-c": true, "--ctx-size": true, "-ts": true, "--tensor-split": true, "-mg": true, "--main-gpu": true, "-ot": true, "--override-tensor": true, "-b": true, "--batch-size": true, "-ub": true, "--ubatch-size": true, "-ncmoe": true, "--n-cpu-moe": true, "-t": true, "--threads": true, "--cache-ram": true, "-ctk": true, "--cache-type-k": true, "-ctv": true, "--cache-type-v": true, "-fa": true, "--flash-attn": true, "--spec-type": true, "--draft-type": true, "--spec-draft-n-max": true, "--draft-max": true}
 
 var tuneCompletionClient = &http.Client{Timeout: 2 * time.Minute}
 
@@ -813,6 +817,7 @@ type llamaTuneRunner struct {
 	cmd  *exec.Cmd
 	key  string
 	base string
+	fit  string
 }
 
 // tunePrompt is long enough (roughly 400 tokens) to give a usable prompt
@@ -830,12 +835,16 @@ func (r *llamaTuneRunner) Close() {
 		}
 	}
 	_ = r.cmd.Wait()
-	r.cmd, r.key, r.base = nil, "", ""
+	r.cmd, r.key, r.base, r.fit = nil, "", "", ""
 }
 
 func (r *llamaTuneRunner) start(ctx context.Context, candidate tune.Candidate) error {
-	key := fmt.Sprintf("%q|ctx=%d", tune.RenderSupported(candidate, r.supports), r.ctxSize)
-	if r.cmd != nil && r.key == key {
+	return r.startMode(ctx, candidate, "off")
+}
+
+func (r *llamaTuneRunner) startMode(ctx context.Context, candidate tune.Candidate, fit string) error {
+	key := fmt.Sprintf("%q|ctx=%d|fit=%s", tune.RenderSupported(candidate, r.supports), r.ctxSize, fit)
+	if r.cmd != nil && r.key == key && r.fit == fit {
 		return nil
 	}
 	r.Close()
@@ -843,7 +852,7 @@ func (r *llamaTuneRunner) start(ctx context.Context, candidate tune.Candidate) e
 	if err != nil {
 		return err
 	}
-	args := tuneServerArgs(r.baseCmd, candidate, port, r.ctxSize, r.supports)
+	args := tuneServerArgsWithFit(r.baseCmd, candidate, port, r.ctxSize, r.supports, fit)
 	// Not CommandContext: Close owns the process tree, and a cancel must
 	// still go through KillTree.
 	cmd := exec.Command(r.binary, args...)
@@ -854,7 +863,7 @@ func (r *llamaTuneRunner) start(ctx context.Context, candidate tune.Candidate) e
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	r.cmd, r.key, r.base = cmd, key, fmt.Sprintf("http://127.0.0.1:%d", port)
+	r.cmd, r.key, r.base, r.fit = cmd, key, fmt.Sprintf("http://127.0.0.1:%d", port), fit
 	if err := waitTuneHealth(ctx, r.base); err != nil {
 		r.Close()
 		return err
@@ -889,7 +898,11 @@ func (r *llamaTuneRunner) runWorkload(ctx context.Context, candidate tune.Candid
 // prepare starts (or reuses) the candidate's server and checks VRAM
 // headroom. It changes runner state, so only one goroutine may call it.
 func (r *llamaTuneRunner) prepare(ctx context.Context, candidate tune.Candidate) (string, []int, error) {
-	if err := r.start(ctx, candidate); err != nil {
+	return r.prepareMode(ctx, candidate, "off")
+}
+
+func (r *llamaTuneRunner) prepareMode(ctx context.Context, candidate tune.Candidate, fit string) (string, []int, error) {
+	if err := r.startMode(ctx, candidate, fit); err != nil {
 		return "", nil, err
 	}
 	base := r.base
@@ -964,6 +977,10 @@ func (r *llamaTuneRunner) RunProfile(ctx context.Context, candidate tune.Candida
 	if err != nil {
 		return tune.Run{}, err
 	}
+	return completeTuneProfile(ctx, base, remaining, profile)
+}
+
+func completeTuneProfile(ctx context.Context, base string, remaining []int, profile tune.WorkloadProfile) (tune.Run, error) {
 	prompt := tune.BuildLongPrompt(profile.Prompt)
 	if profile.Slots <= 1 {
 		return completeTuneRun(ctx, base, remaining, prompt, profile.Generated, true)
@@ -999,6 +1016,14 @@ func (r *llamaTuneRunner) RunProfile(ctx context.Context, candidate tune.Candida
 	return combined, nil
 }
 
+func (r *llamaTuneRunner) RunFitProfile(ctx context.Context, candidate tune.Candidate, profile tune.WorkloadProfile) (tune.Run, error) {
+	base, remaining, err := r.prepareMode(ctx, candidate, "on")
+	if err != nil {
+		return tune.Run{}, err
+	}
+	return completeTuneProfile(ctx, base, remaining, profile)
+}
+
 func (r *llamaTuneRunner) ProbeContext(ctx context.Context, candidate tune.Candidate, contextSize int) error {
 	old := r.ctxSize
 	r.ctxSize = contextSize
@@ -1010,6 +1035,18 @@ func (r *llamaTuneRunner) ProbeContext(ctx context.Context, candidate tune.Candi
 		return errors.New("context probe returned an empty answer")
 	}
 	return err
+}
+
+func (r *llamaTuneRunner) Needle(ctx context.Context, candidate tune.Candidate, contextSize int, needle string, depth float64) (string, error) {
+	old := r.ctxSize
+	r.ctxSize = contextSize
+	defer func() { r.ctxSize = old }()
+	candidate.Context = contextSize
+	run, err := r.runWorkload(ctx, candidate, 1, tune.BuildNeedlePrompt(contextSize*9/10, needle, depth), 32)
+	if err != nil {
+		return "", err
+	}
+	return run.Output, nil
 }
 
 // ToolCall checks the candidate's temporary server, so the gate measures the
@@ -1050,6 +1087,10 @@ func (r *llamaTuneRunner) ToolCall(ctx context.Context, candidate tune.Candidate
 }
 
 func tuneServerArgs(base lanes.Cmd, candidate tune.Candidate, port, ctxSize int, supports map[string]bool) []string {
+	return tuneServerArgsWithFit(base, candidate, port, ctxSize, supports, "off")
+}
+
+func tuneServerArgsWithFit(base lanes.Cmd, candidate tune.Candidate, port, ctxSize int, supports map[string]bool, fit string) []string {
 	drop := map[string]bool{"--port": true, "-p": true, "-c": true, "--ctx-size": true, "--fit": true, "-fit": true}
 	for flag := range tunedFlags {
 		drop[flag] = true
@@ -1060,7 +1101,11 @@ func tuneServerArgs(base lanes.Cmd, candidate tune.Candidate, port, ctxSize int,
 	}
 	out = append(out, "--port", strconv.Itoa(port), "-c", strconv.Itoa(ctxSize))
 	if len(supports) == 0 || supports["--fit"] || supports["-fit"] {
-		out = append(out, "--fit", "off")
+		flag := "--fit"
+		if len(supports) > 0 && !supports["--fit"] && supports["-fit"] {
+			flag = "-fit"
+		}
+		out = append(out, flag, fit)
 	}
 	serverCandidate := candidate
 	serverCandidate.Context = 0 // context is already appended above

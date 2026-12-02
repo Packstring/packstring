@@ -141,7 +141,7 @@ Quick tune skips an individual candidate that fails to load, answer or finish in
 time, and reports it as a warning; default-run failures and cancellation still
 fail or cancel the tune.
 
-Quick tune deliberately defers power profiles and the Part 2 quality gates. Deep tune Part 1 now covers screening, grid search, workload replay, maximum context, tool-call quality checks and router-mode INI export.
+Quick tune deliberately defers power profiles. Deep tune covers screening, grid search, workload replay, maximum context, cache and output-quality gates, soak/confirmation, tool-call checks and router-mode INI export.
 
 ## Stage 6: Deep tuning and power (later)
 
@@ -149,7 +149,7 @@ These are the "Next" items from the same research. They build on Stage 5.
 
 | # | Issue | Size | Priority | Status |
 |---|---|---|---|---|
-| [#4](https://github.com/Packstring/packstring/issues/4) | Deep tuner: screening, grid search, speculative decoding and KV knobs, workload replay from request history, KLD/needle/tool-call gate, soak, router-mode INI export | L | P2 (high value) | Part 1 done |
+| [#4](https://github.com/Packstring/packstring/issues/4) | Deep tuner: screening, grid search, speculative decoding and KV knobs, workload replay from request history, KLD/needle/tool-call gate, soak, router-mode INI export | L | P2 (high value) | Done 2026-12-02 |
 | [#5](https://github.com/Packstring/packstring/issues/5) | Power profiles: NVML caps (Windows and Linux agent), ADLX on AMD, energy-counter scoring, watchdog revert | M | P2 (high value: 16–45% more tok/W) | Partly done: NVIDIA |
 | [#6](https://github.com/Packstring/packstring/issues/6) | Backend A/B per lane (Vulkan vs ROCm vs CUDA), build pinning per model, re-validation on build change | M | P2 (high value) | Done 2026-12-01 |
 | [#7](https://github.com/Packstring/packstring/issues/7) | Per-model chat-template override with a tool-call test; one-click "Gaming mode" | S | P2 (medium–high) | Done 2026-12-01 |

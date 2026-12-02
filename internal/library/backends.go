@@ -123,6 +123,19 @@ func FrameworkOf(exe string) string {
 // as b12627. Builds with no recognizable folder version return an empty value.
 func VersionOf(exe string) string { return plainBackend(exe, "").Version }
 
+// Sibling returns a helper executable shipped beside a llama-server build.
+// Windows releases include .exe while Linux development builds usually do not.
+func Sibling(exe, name string) string {
+	dir := filepath.Dir(exe)
+	for _, candidate := range []string{name + ".exe", name} {
+		path := filepath.Join(dir, candidate)
+		if fileExists(path) {
+			return path
+		}
+	}
+	return ""
+}
+
 // plainBackend describes a llama-server that isn't from LM Studio, guessing
 // the framework from its folder name (llama.cpp release zips are named like
 // llama-b11393-bin-win-vulkan-x64). --list-devices settles it later.
