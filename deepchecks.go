@@ -38,8 +38,8 @@ func runDeepKLD(ctx context.Context, binary string, base lanes.Cmd, env []string
 	}
 	corpusPath := corpus.Name()
 	defer os.Remove(corpusPath)
+	defer corpus.Close()
 	if _, err := corpus.WriteString(tune.DeepCorpus()); err != nil {
-		corpus.Close()
 		return tune.KLDMeasurement{}, err
 	}
 	if err := corpus.Close(); err != nil {

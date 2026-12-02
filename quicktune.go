@@ -843,7 +843,13 @@ func (r *llamaTuneRunner) start(ctx context.Context, candidate tune.Candidate) e
 }
 
 func (r *llamaTuneRunner) startMode(ctx context.Context, candidate tune.Candidate, fit string) error {
-	key := fmt.Sprintf("%q|ctx=%d|fit=%s", tune.RenderSupported(candidate, r.supports), r.ctxSize, fit)
+	// Key on the context the server really starts with, so a server
+	// started for one context size is never reused for another.
+	actualCtx := r.ctxSize
+	if candidate.Context > 0 {
+		actualCtx = candidate.Context
+	}
+	key := fmt.Sprintf("%q|ctx=%d|fit=%s", tune.RenderSupported(candidate, r.supports), actualCtx, fit)
 	if r.cmd != nil && r.key == key && r.fit == fit {
 		return nil
 	}
