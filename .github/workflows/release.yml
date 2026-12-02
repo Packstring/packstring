@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag to build and publish (for example, v0.1.0)
+        description: Tag to build (the public repo also publishes it), for example v0.1.0
         required: true
         type: string
       runner:
@@ -20,9 +20,9 @@ permissions:
 
 jobs:
   release:
-    # The private repo publishes releases. The public mirror receives the same
-    # tags but builds nothing until its PUBLISH_RELEASES variable is 'true'.
-    if: github.repository == 'fredheathcote007/packstring' || vars.PUBLISH_RELEASES == 'true'
+    # Both repos build every v* tag, but only the public repo attests and
+    # publishes. In the private repo this is a test build: it proves the tag
+    # packages cleanly and publishes nothing.
     permissions:
       contents: write
       id-token: write
@@ -171,6 +171,7 @@ jobs:
             dist/packstring-agent-${{ steps.metadata.outputs.version }}-linux-amd64.tar.gz
 
       - name: Generate release notes
+        if: github.repository == 'Packstring/packstring'
         env:
           RELEASE_TAG: ${{ steps.metadata.outputs.tag }}
         run: |
@@ -187,6 +188,7 @@ jobs:
           [IO.File]::WriteAllLines('release-notes.md', $subjects, [Text.UTF8Encoding]::new($false))
 
       - name: Publish GitHub Release
+        if: github.repository == 'Packstring/packstring'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.metadata.outputs.tag }}

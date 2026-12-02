@@ -7,7 +7,7 @@ This is for maintainers. Contributors should read [CONTRIBUTING.md](../CONTRIBUT
 | | Private working repo | Public repo |
 |---|---|---|
 | Where | `fredheathcote007/packstring` | [`Packstring/packstring`](https://github.com/Packstring/packstring) |
-| Role | Day-to-day work: branches, PRs, releases | Read-only mirror plus community issues and PRs |
+| Role | Day-to-day work: branches, PRs, release tags | Read-only mirror, releases, community issues and PRs |
 | CI runner | Self-hosted (`RUNNER=self-hosted` repo variable) | GitHub's `windows-latest` (variable unset) |
 | Automated review | Gemini Code Assist | None; maintainers review with `/code-review` |
 | Who writes `main` and tags | Maintainers, through merged PRs | Only the mirror's deploy key (rulesets block everyone else) |
@@ -17,7 +17,7 @@ This is for maintainers. Contributors should read [CONTRIBUTING.md](../CONTRIBUT
 - It never forces. If public `main` has diverged or a public tag has moved, the job fails, and a person has to look.
 - It never pushes other branches, and never runs on PRs.
 
-**Releases** publish from both repos. A mirrored `v*` tag also runs the public repo's `release.yml`, because the public repo sets `PUBLISH_RELEASES=true` (since v0.1.32). It builds on GitHub-hosted Windows runners and attests the archives. See private issues #160 and #163.
+**Releases** publish from the public repo only. Push a `v*` tag to the private repo; the mirror copies it to the public repo, whose `release.yml` builds on GitHub-hosted Windows runners, attests the archives and publishes the release. The private repo's run of `release.yml` is a test build that publishes nothing. Releases up to v0.1.32 also exist in the private repo; newer ones don't. See private issues #160 and #163.
 
 ## Issues: where they live and how to refer to them
 
@@ -66,7 +66,7 @@ Release builds are made by the GitHub Actions workflow in [`.github/workflows/re
 5. packages the Windows zip with `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md` and `THIRD_PARTY_LICENSES.txt`, plus its SHA-256 file;
 6. cross-compiles the Linux agent tarball with the same licence files;
 7. checks that both archives contain those files; and
-8. in the public repo only, attests the build provenance of the exe, the zip and the tarball (`gh attestation verify`).
+8. in the public repo only, attests the build provenance of the exe, the zip and the tarball (`gh attestation verify`), then writes release notes from the commit subjects and publishes the GitHub release. The private repo stops after step 7.
 
 When you add a dependency, the generated file picks it up automatically. Add it to the overview table in `THIRD_PARTY_NOTICES.md` if it's a main component, or if you use it under one of several licences.
 
