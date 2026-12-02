@@ -54,6 +54,64 @@ type DeepProfileResult struct {
 	GainPercent float64 `json:"gainPercent"`
 }
 
+type DeepKLDCheck struct {
+	Status      string  `json:"status"` // passed | failed | not needed | skipped
+	MeanKLD     float64 `json:"meanKld"`
+	Top1Percent float64 `json:"top1Percent"`
+	Reason      string  `json:"reason"`
+}
+
+type DeepNeedleResult struct {
+	Depth   int    `json:"depth"`
+	Context int    `json:"context"`
+	Passed  bool   `json:"passed"`
+	Error   string `json:"error"`
+}
+
+type DeepNeedleCheck struct {
+	Passed          bool               `json:"passed"`
+	ProposedContext int                `json:"proposedContext"`
+	Proposed        []DeepNeedleResult `json:"proposed"`
+	MaxContext      int                `json:"maxContext"`
+	Max             []DeepNeedleResult `json:"max"`
+}
+
+type DeepSoakCheck struct {
+	Passed            bool      `json:"passed"`
+	Runs              int       `json:"runs"`
+	Minutes           int       `json:"minutes"`
+	GenerationTokS    []float64 `json:"generationTokS"`
+	SlowdownPercent   float64   `json:"slowdownPercent"`
+	SlowsDown         bool      `json:"slowsDown"`
+	LowestFreeVRAMMiB []int     `json:"lowestFreeVramMiB"`
+	Errors            []string  `json:"errors"`
+}
+
+type DeepConfirmCheck struct {
+	Passed                 bool    `json:"passed"`
+	CurrentTokS            float64 `json:"currentTokS"`
+	FinalTokS              float64 `json:"finalTokS"`
+	PredictedGainTokS      float64 `json:"predictedGainTokS"`
+	MeasuredGainTokS       float64 `json:"measuredGainTokS"`
+	PredictionErrorPercent float64 `json:"predictionErrorPercent"`
+	Error                  string  `json:"error"`
+}
+
+type DeepChecks struct {
+	KLD                  DeepKLDCheck     `json:"kld"`
+	Needle               DeepNeedleCheck  `json:"needle"`
+	Soak                 DeepSoakCheck    `json:"soak"`
+	Confirm              DeepConfirmCheck `json:"confirm"`
+	FitBaselineTokS      float64          `json:"fitBaselineTokS"`
+	FitBaselineAvailable bool             `json:"fitBaselineAvailable"`
+}
+
+func (c DeepChecks) Eligible() bool {
+	// "failed" means the KLD check rejected the first choice and the
+	// result already fell back to a candidate with the current KV type.
+	return (c.KLD.Status == "passed" || c.KLD.Status == "failed" || c.KLD.Status == "not needed" || c.KLD.Status == "skipped") && c.Needle.Passed && c.Soak.Passed
+}
+
 type DeepTuneResult struct {
 	ModelID          string              `json:"modelID"`
 	Fingerprint      tune.Fingerprint    `json:"fingerprint"`
@@ -69,6 +127,7 @@ type DeepTuneResult struct {
 	Runs             int                 `json:"runs"`
 	DurationSeconds  int                 `json:"durationSeconds"`
 	Warnings         []string            `json:"warnings"`
+	Checks           DeepChecks          `json:"checks"`
 	PreviousCmd      string              `json:"previousCmd"`
 }
 
@@ -85,9 +144,15 @@ type deepTuneRun struct {
 	staleCheckedAt time.Time
 }
 
-func (m *ModelsService) StartDeepTune(id, profile string, unloadConfirmed bool) error {
+func (m *ModelsService) StartDeepTune(id, profile string, soakMinutes int, unloadConfirmed bool) error {
 	if profile == "" {
 		profile = "Chat"
+	}
+	if soakMinutes < 0 {
+		soakMinutes = 0
+	}
+	if soakMinutes > 60 {
+		soakMinutes = 60
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Hour)
 	run := &deepTuneRun{cancel: cancel, status: DeepTuneStatus{State: "running", Progress: DeepTuneProgress{ModelID: id, State: "running", Stage: "starting", EstimatedSeconds: 3600, Message: "Preparing deep tune"}}}
@@ -120,7 +185,7 @@ func (m *ModelsService) StartDeepTune(id, profile string, unloadConfirmed bool) 
 			}
 		}
 	}
-	go m.runDeepTune(ctx, id, profile, run)
+	go m.runDeepTune(ctx, id, profile, soakMinutes, run)
 	return nil
 }
 
@@ -188,10 +253,15 @@ type deepOption struct {
 	candidate tune.Candidate
 }
 
-func (m *ModelsService) runDeepTune(ctx context.Context, id, selectedName string, run *deepTuneRun) {
+type deepScoredCandidate struct {
+	candidate tune.Candidate
+	score     tune.Score
+}
+
+func (m *ModelsService) runDeepTune(ctx context.Context, id, selectedName string, soakMinutes int, run *deepTuneRun) {
 	started := time.Now()
 	defer run.cancel()
-	result, err := m.buildAndRunDeepTune(ctx, id, selectedName, started)
+	result, err := m.buildAndRunDeepTune(ctx, id, selectedName, soakMinutes, started)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		m.finishDeep(DeepTuneStatus{State: "cancelled", Error: "deep tune cancelled", Progress: DeepTuneProgress{ModelID: id, State: "cancelled", Stage: "cancelled", Message: "Deep tune cancelled"}})
 		return
@@ -203,7 +273,7 @@ func (m *ModelsService) runDeepTune(ctx context.Context, id, selectedName string
 	m.finishDeep(DeepTuneStatus{State: "finished", Result: &result, Progress: DeepTuneProgress{ModelID: id, State: "finished", Stage: "finished", Runs: result.Runs, Message: "Deep tune complete"}})
 }
 
-func (m *ModelsService) buildAndRunDeepTune(ctx context.Context, id, selectedName string, started time.Time) (DeepTuneResult, error) {
+func (m *ModelsService) buildAndRunDeepTune(ctx context.Context, id, selectedName string, soakMinutes int, started time.Time) (DeepTuneResult, error) {
 	_, summary, c, err := m.tunedModel(id)
 	if err != nil {
 		return DeepTuneResult{}, err
@@ -231,9 +301,11 @@ func (m *ModelsService) buildAndRunDeepTune(ctx context.Context, id, selectedNam
 		return DeepTuneResult{}, fmt.Errorf("read llama-server flags: %w", flagErr)
 	}
 	supports := map[string]bool{}
+	flagDefaults := map[string]string{}
 	for _, flag := range cat {
 		for _, name := range flag.Names {
 			supports[name] = true
+			flagDefaults[name] = flag.Default
 		}
 	}
 	est, err := estimator.Estimate(estimator.Request{Model: c.Model, MMProj: c.MMProj, Ctx: ctxSize, KVTypeK: c.KV, KVTypeV: c.KVV, FlashAttn: strings.ToLower(c.FlashAttn) != "off", Split: parseTuneSplit(c.TensorSplit)})
@@ -310,13 +382,27 @@ func (m *ModelsService) buildAndRunDeepTune(ctx context.Context, id, selectedNam
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	// The first run is intentionally discarded to warm the driver and model.
 	if _, err := runner.RunProfile(ctx, defaultCandidate, selected, 0); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return DeepTuneResult{}, ctxErr
+		}
 		return DeepTuneResult{}, fmt.Errorf("warm-up: %w", err)
 	}
 	baseline, err := deepMeasure(ctx, runner, defaultCandidate, selected, c.ChatTemplate != "" || c.ChatTemplateFile != "")
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return DeepTuneResult{}, ctxErr
+		}
 		return DeepTuneResult{}, fmt.Errorf("baseline: %w", err)
 	}
-	options := deepOptions(defaultCandidate, c, est, supports, len(targets))
+	ranked := []deepScoredCandidate{{candidate: defaultCandidate, score: baseline.Score}}
+	cacheRamDefault := 0
+	for _, name := range []string{"--cache-ram"} {
+		if n, parseErr := strconv.Atoi(flagDefaults[name]); parseErr == nil && n > 0 {
+			cacheRamDefault = n
+			break
+		}
+	}
+	options := deepOptions(defaultCandidate, c, est, supports, len(targets), cacheRamDefault)
 	runsTotal := 1 + len(baseline.Runs)
 	if len(options) > 1 {
 		rng.Shuffle(len(options), func(i, j int) { options[i], options[j] = options[j], options[i] })
@@ -381,6 +467,7 @@ func (m *ModelsService) buildAndRunDeepTune(ctx context.Context, id, selectedNam
 			if tune.ProfileTokS(score.Score, selected) > tune.ProfileTokS(bestScore, selected) {
 				best, bestScore = option.candidate, score.Score
 			}
+			ranked = append(ranked, deepScoredCandidate{candidate: option.candidate, score: score.Score})
 		}
 		progress("search", i+1, len(knobs), runsTotal, "Searched "+string(knob))
 	}
@@ -411,6 +498,7 @@ func (m *ModelsService) buildAndRunDeepTune(ctx context.Context, id, selectedNam
 				if tune.ProfileTokS(score.Score, selected) > tune.ProfileTokS(bestScore, selected) {
 					best, bestScore = candidate, score.Score
 				}
+				ranked = append(ranked, deepScoredCandidate{candidate: candidate, score: score.Score})
 			}
 		}
 	}
@@ -426,6 +514,32 @@ func (m *ModelsService) buildAndRunDeepTune(ctx context.Context, id, selectedNam
 			// speed the user did not ask for.
 			maxContext = found
 		}
+	}
+
+	warnings := []string{}
+	checks := DeepChecks{}
+	predictedGain := tune.ProfileTokS(bestScore, selected) - tune.ProfileTokS(baseline.Score, selected)
+	if deepChangesOutput(defaultCandidate, best) {
+		// llama-perplexity loads its own copy of the model, so stop the
+		// tuning server first; the next measurement starts it again.
+		runner.Close()
+		measurement, kldErr := runDeepKLD(ctx, c.Binary, c, library.ExpandEnv(summary.Env), defaultCandidate, best, supports)
+		if kldErr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return DeepTuneResult{}, ctxErr
+			}
+			checks.KLD = DeepKLDCheck{Status: "skipped", Reason: kldErr.Error()}
+			warnings = append(warnings, "KLD check skipped: "+kldErr.Error())
+		} else if tune.KLDPass(measurement) {
+			checks.KLD = DeepKLDCheck{Status: "passed", MeanKLD: measurement.MeanKLD, Top1Percent: measurement.Top1Percent}
+		} else {
+			fallback, fallbackScore := bestDeepCandidateKeepingOutput(ranked, defaultCandidate, selected)
+			best, bestScore = fallback, fallbackScore
+			checks.KLD = DeepKLDCheck{Status: "failed", MeanKLD: measurement.MeanKLD, Top1Percent: measurement.Top1Percent, Reason: fmt.Sprintf("candidate rejected: mean KLD %.4f or top-1 %.1f%%; using the best candidate with the current output settings", measurement.MeanKLD, measurement.Top1Percent)}
+			warnings = append(warnings, checks.KLD.Reason)
+		}
+	} else {
+		checks.KLD = DeepKLDCheck{Status: "not needed", Reason: "KV cache type and flash attention did not change"}
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -455,6 +569,85 @@ func (m *ModelsService) buildAndRunDeepTune(ctx context.Context, id, selectedNam
 		profileResults = append(profileResults, DeepProfileResult{Name: profile.Name, Prompt: profile.Prompt, Generated: profile.Generated, Slots: profile.Slots, Current: current.Score, Best: bestProfile.Score, GainGeneration: bestProfile.Score.GenerationTokS - current.Score.GenerationTokS, AggregateTokS: bestProfile.Score.GenerationTokS, CurrentTokS: tune.ProfileTokS(current.Score, profile), BestTokS: tune.ProfileTokS(bestProfile.Score, profile), GainPercent: gainPercent(tune.ProfileTokS(current.Score, profile), tune.ProfileTokS(bestProfile.Score, profile))})
 	}
 
+	proposedContext := best.Context
+	if proposedContext <= 0 {
+		proposedContext = ctxSize
+	}
+	rngChecks := rand.New(rand.NewSource(time.Now().UnixNano()))
+	needle, needleErr := runDeepNeedle(ctx, runner, best, proposedContext, rngChecks)
+	if needleErr != nil {
+		return DeepTuneResult{}, needleErr
+	}
+	if maxContext != proposedContext {
+		maxCandidateContext := maxContext
+		needle.MaxContext = maxCandidateContext
+		maxRows, maxPassed, err := runDeepNeedleAt(ctx, runner, best, maxCandidateContext, rngChecks)
+		if err != nil {
+			return DeepTuneResult{}, err
+		}
+		needle.Max = maxRows
+		reportedContext := proposedContext
+		if maxPassed {
+			reportedContext = maxCandidateContext
+		} else {
+			for _, fraction := range []int{75, 50} {
+				candidateContext := maxCandidateContext * fraction / 100
+				if candidateContext <= proposedContext {
+					continue
+				}
+				rows, passed, retryErr := runDeepNeedleAt(ctx, runner, best, candidateContext, rngChecks)
+				if retryErr != nil {
+					return DeepTuneResult{}, retryErr
+				}
+				needle.Max = rows
+				if passed {
+					reportedContext = candidateContext
+					break
+				}
+			}
+		}
+		maxContext = reportedContext
+		needle.MaxContext = reportedContext
+	}
+	checks.Needle = needle
+	if !needle.Passed {
+		warnings = append(warnings, "needle check failed at the proposed context")
+	}
+
+	soak, soakErr := runDeepSoak(ctx, runner, best, selected, soakMinutes)
+	if soakErr != nil {
+		return DeepTuneResult{}, soakErr
+	}
+	checks.Soak = soak
+	runsTotal += soak.Runs
+	if !soak.Passed {
+		warnings = append(warnings, "soak failed: "+strings.Join(soak.Errors, "; "))
+	} else if soak.SlowsDown {
+		warnings = append(warnings, fmt.Sprintf("soak slowed down by %.1f%% in the last third", soak.SlowdownPercent))
+	}
+	confirm, confirmErr := deepConfirm(ctx, runner, defaultCandidate, best, selected, predictedGain, c.ChatTemplate != "" || c.ChatTemplateFile != "", rngChecks)
+	if confirmErr != nil {
+		return DeepTuneResult{}, confirmErr
+	}
+	checks.Confirm = confirm
+	if confirm.Error != "" {
+		warnings = append(warnings, "confirmation skipped: "+confirm.Error)
+	}
+	runsTotal += 6
+	if supports["--fit"] || supports["-fit"] {
+		fitTokS, fitErr := deepFitBaseline(ctx, runner, defaultCandidate, selected)
+		if fitErr != nil {
+			if errors.Is(fitErr, context.Canceled) || errors.Is(fitErr, context.DeadlineExceeded) {
+				return DeepTuneResult{}, fitErr
+			}
+			warnings = append(warnings, "llama.cpp's own fit check skipped: "+fitErr.Error())
+		} else {
+			checks.FitBaselineAvailable = true
+			checks.FitBaselineTokS = fitTokS
+			runsTotal += 3
+		}
+	}
+
 	fp := tune.Fingerprint{BuildTag: library.VersionOf(c.Binary), Backend: library.FrameworkOf(c.Binary), OS: runtime.GOOS + "/" + runtime.GOARCH, ModelPath: c.Model, ModelSize: st.Size(), ModelMTime: st.ModTime()}
 	if fp.BuildTag == "" {
 		fp.BuildTag = filepath.Base(filepath.Dir(c.Binary))
@@ -463,7 +656,7 @@ func (m *ModelsService) buildAndRunDeepTune(ctx context.Context, id, selectedNam
 		fp.GPUIdentities = append(fp.GPUIdentities, target.gpu.Identity)
 		fp.DriverVersions = append(fp.DriverVersions, target.physical.DriverVersion)
 	}
-	result := DeepTuneResult{ModelID: id, Fingerprint: fp, FingerprintState: string(tune.FingerprintCurrent), CurrentBuildTag: fp.BuildTag, SelectedProfile: selected.Name, Profiles: profileResults, Candidate: best, Flags: tune.RenderSupported(best, supports), DroppedKnobs: dropped, MaxContext: maxContext, Runs: runsTotal, DurationSeconds: int(time.Since(started).Seconds()), PreviousCmd: summary.Cmd, Warnings: []string{"KLD, needle-in-a-haystack and soak checks are planned for part 2."}}
+	result := DeepTuneResult{ModelID: id, Fingerprint: fp, FingerprintState: string(tune.FingerprintCurrent), CurrentBuildTag: fp.BuildTag, SelectedProfile: selected.Name, Profiles: profileResults, Candidate: best, Flags: tune.RenderSupported(best, supports), DroppedKnobs: dropped, MaxContext: maxContext, Runs: runsTotal, DurationSeconds: int(time.Since(started).Seconds()), PreviousCmd: summary.Cmd, Warnings: warnings, Checks: checks}
 	m.tuneMu.Lock()
 	if m.deepRun != nil {
 		m.deepRun.status.Result = &result
@@ -503,15 +696,24 @@ func deepMeasureRuns(ctx context.Context, runner *llamaTuneRunner, candidate tun
 	for _, number := range order {
 		run, err := runner.RunProfile(ctx, candidate, profile, number)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
 			return nil, err
 		}
 		if ok, reason := tune.QualityCheck(run.Output); !ok {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
 			return nil, errors.New(reason)
 		}
 		runs = append(runs, run)
 	}
 	if toolGate {
 		if err := runner.ToolCall(ctx, candidate); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
 			return nil, err
 		}
 	}
@@ -530,7 +732,7 @@ func uniqueKnobs(options []deepOption) []tune.Knob {
 	return out
 }
 
-func deepOptions(current tune.Candidate, c lanes.Cmd, est estimator.Result, supports map[string]bool, gpuCount int) []deepOption {
+func deepOptions(current tune.Candidate, c lanes.Cmd, est estimator.Result, supports map[string]bool, gpuCount int, cacheRamDefault ...int) []deepOption {
 	var out []deepOption
 	add := func(knob tune.Knob, label string, candidate tune.Candidate) {
 		if !sameDeepCandidate(candidate, current) {
@@ -599,6 +801,26 @@ func deepOptions(current tune.Candidate, c lanes.Cmd, est estimator.Result, supp
 			add(item.knob, fmt.Sprintf("%s=%d", item.name, n), candidate)
 		}
 	}
+	if has("--cache-ram") {
+		defaultValue := current.CacheRAM
+		if !current.CacheRAMSet && len(cacheRamDefault) > 0 {
+			defaultValue = cacheRamDefault[0]
+		}
+		if !current.CacheRAMSet && defaultValue <= 0 {
+			defaultValue = 1024
+		}
+		seen := map[int]bool{}
+		for _, value := range []int{0, defaultValue, defaultValue * 2} {
+			if seen[value] {
+				continue
+			}
+			seen[value] = true
+			candidate := current
+			candidate.CacheRAM = value
+			candidate.CacheRAMSet = true
+			add(tune.KnobCacheRAM, strconv.Itoa(value), candidate)
+		}
+	}
 	if has("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") {
 		for _, value := range []string{"f16", "q8_0", "q4_0"} {
 			candidate := current
@@ -654,6 +876,8 @@ func withDeepCandidate(base, value tune.Candidate, knob tune.Knob) tune.Candidat
 		base.Ubatch = value.Ubatch
 	case tune.KnobThreads:
 		base.Threads = value.Threads
+	case tune.KnobCacheRAM:
+		base.CacheRAM, base.CacheRAMSet = value.CacheRAM, value.CacheRAMSet
 	case tune.KnobKV:
 		base.KV, base.KVV = value.KV, value.KVV
 	case tune.KnobFlash:
@@ -673,6 +897,8 @@ func deepKnobInt(c tune.Candidate, knob tune.Knob) int {
 		return c.Ubatch
 	case tune.KnobThreads:
 		return c.Threads
+	case tune.KnobCacheRAM:
+		return c.CacheRAM
 	case tune.KnobDraftMax:
 		return c.DraftMax
 	}
@@ -687,6 +913,8 @@ func withDeepKnob(base tune.Candidate, knob tune.Knob, value int) tune.Candidate
 		base.Ubatch = value
 	case tune.KnobThreads:
 		base.Threads = value
+	case tune.KnobCacheRAM:
+		base.CacheRAM, base.CacheRAMSet = value, true
 	case tune.KnobDraftMax:
 		base.DraftMax = value
 	}
@@ -751,6 +979,9 @@ func (m *ModelsService) DeepTunePreview(id string) (ConfigPreview, error) {
 	}
 	if r.Stale {
 		return ConfigPreview{}, errors.New("deep tune result is stale; run it again")
+	}
+	if !r.Checks.Eligible() {
+		return ConfigPreview{}, errors.New("deep tune result failed a quality check; run it again")
 	}
 	d, s, c, err := m.tunedModel(id)
 	if err != nil {

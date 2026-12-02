@@ -146,6 +146,8 @@ type Candidate struct {
 	Ubatch         int      `json:"ubatch"`
 	CPUMoE         int      `json:"cpuMoe,omitempty"`
 	Threads        int      `json:"threads,omitempty"`
+	CacheRAM       int      `json:"cacheRam,omitempty"`
+	CacheRAMSet    bool     `json:"cacheRamSet,omitempty"`
 	KV             string   `json:"kv,omitempty"`
 	KVV            string   `json:"kvV,omitempty"`
 	FlashAttn      string   `json:"flashAttn,omitempty"`
@@ -245,7 +247,7 @@ func nearbySplits(seed []int) [][]int {
 
 func contains(xs []Candidate, want Candidate) bool {
 	for _, x := range xs {
-		if x.Context == want.Context && x.Batch == want.Batch && x.Ubatch == want.Ubatch && x.CPUMoE == want.CPUMoE && x.Threads == want.Threads && x.KV == want.KV && x.KVV == want.KVV && x.FlashAttn == want.FlashAttn && x.DraftType == want.DraftType && x.DraftMax == want.DraftMax && x.MainGPU == want.MainGPU && slicesEqual(x.TensorSplit, want.TensorSplit) {
+		if x.Context == want.Context && x.Batch == want.Batch && x.Ubatch == want.Ubatch && x.CPUMoE == want.CPUMoE && x.Threads == want.Threads && x.CacheRAM == want.CacheRAM && x.CacheRAMSet == want.CacheRAMSet && x.KV == want.KV && x.KVV == want.KVV && x.FlashAttn == want.FlashAttn && x.DraftType == want.DraftType && x.DraftMax == want.DraftMax && x.MainGPU == want.MainGPU && slicesEqual(x.TensorSplit, want.TensorSplit) {
 			return true
 		}
 	}
@@ -368,6 +370,9 @@ func RenderSupported(c Candidate, supports map[string]bool) []string {
 	}
 	if c.Threads > 0 && has("-t", "--threads") {
 		out = append(out, spell("-t", "--threads"), fmt.Sprint(c.Threads))
+	}
+	if (c.CacheRAM > 0 || c.CacheRAMSet) && (len(supports) == 0 || supports["--cache-ram"]) {
+		out = append(out, "--cache-ram", fmt.Sprint(c.CacheRAM))
 	}
 	if c.KV != "" && has("-ctk", "--cache-type-k") {
 		out = append(out, spell("-ctk", "--cache-type-k"), c.KV)
@@ -566,7 +571,7 @@ func (e Engine) Run(ctx context.Context, defaultCandidate Candidate, candidates 
 }
 
 func containsCandidate(a, b Candidate) bool {
-	return a.Ubatch == b.Ubatch && a.CPUMoE == b.CPUMoE && slicesEqual(a.TensorSplit, b.TensorSplit)
+	return a.Ubatch == b.Ubatch && a.CPUMoE == b.CPUMoE && a.CacheRAM == b.CacheRAM && a.CacheRAMSet == b.CacheRAMSet && slicesEqual(a.TensorSplit, b.TensorSplit)
 }
 
 func validateFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }

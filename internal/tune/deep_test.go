@@ -136,3 +136,131 @@ func TestBuildLongPromptStaysUnderTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestParseKLDOutputTable(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want KLDMeasurement
+	}{
+		{"percent", "mean KLD: 0.0125\nSame top p: 97.5%", KLDMeasurement{MeanKLD: 0.0125, Top1Percent: 97.5}},
+		{"fraction", "MEAN KLD = 0.005\nsame top p = 0.985", KLDMeasurement{MeanKLD: 0.005, Top1Percent: 98.5}},
+		// The layout llama-perplexity prints, with ± error bars.
+		{"llama-perplexity", "====== KL divergence statistics ======\nMean    KLD:   0.002108 ±   0.000026\nMaximum KLD:   1.234567\n====== Token probability statistics ======\nSame top p: 98.412 ± 0.067 %\n", KLDMeasurement{MeanKLD: 0.002108, Top1Percent: 98.412}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseKLDOutput(tc.text)
+			if err != nil || got != tc.want {
+				t.Fatalf("measurement=%+v err=%v want=%+v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestKLDPassRule(t *testing.T) {
+	cases := []struct {
+		name string
+		in   KLDMeasurement
+		want bool
+	}{
+		{"pass", KLDMeasurement{MeanKLD: 0.02, Top1Percent: 95}, true},
+		{"kld too high", KLDMeasurement{MeanKLD: 0.0201, Top1Percent: 99}, false},
+		{"agreement too low", KLDMeasurement{MeanKLD: 0.001, Top1Percent: 94.9}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := KLDPass(tc.in); got != tc.want {
+				t.Fatalf("pass=%v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNeedlePromptAndReply(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		depth float64
+	}{
+		{"early", 0.10}, {"middle", 0.50}, {"late", 0.90},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt := BuildNeedlePrompt(1000, "qztrpa", tc.depth)
+			needleAt := strings.Index(prompt, "Remember this code word: qztrpa.")
+			if needleAt < 0 || !strings.HasSuffix(prompt, "Answer with the code word only.") {
+				t.Fatalf("prompt does not contain the tested needle: %q", prompt)
+			}
+			if tc.depth < 0.25 && needleAt > len(prompt)/3 || tc.depth > 0.75 && needleAt < len(prompt)/2 {
+				t.Fatalf("needle was not placed near depth %.2f: byte %d of %d", tc.depth, needleAt, len(prompt))
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		reply string
+		want  bool
+	}{
+		{"matching", "The answer is QZTRPA.", true},
+		{"missing", "I do not know.", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CheckNeedleReply(tc.reply, "qztrpa"); got != tc.want {
+				t.Fatalf("match=%v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSlowdownRuleTable(t *testing.T) {
+	cases := []struct {
+		name string
+		in   []float64
+		want bool
+	}{
+		{"stable", []float64{100, 102, 98, 100, 101, 99}, false},
+		{"hot", []float64{100, 100, 100, 80, 85, 80}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SlowdownFails(tc.in); got != tc.want {
+				t.Fatalf("slowdown=%v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPredictionErrorPercent(t *testing.T) {
+	for _, tc := range []struct {
+		name, want     string
+		pred, measured float64
+		value          float64
+	}{
+		{"gain", "20", 10, 12, 20},
+		{"zero prediction", "0", 0, 12, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := PredictionErrorPercent(tc.pred, tc.measured); got != tc.value {
+				t.Fatalf("prediction error=%v want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRenderCacheRAM(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		candidate Candidate
+		supports  map[string]bool
+		want      string
+	}{
+		{"supported", Candidate{CacheRAM: 2048, MainGPU: -1}, map[string]bool{"--cache-ram": true}, "--cache-ram 2048"},
+		{"unsupported", Candidate{CacheRAM: 2048, MainGPU: -1}, map[string]bool{"--threads": true}, ""},
+		{"explicit zero", Candidate{CacheRAMSet: true, MainGPU: -1}, map[string]bool{"--cache-ram": true}, "--cache-ram 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := strings.Join(RenderSupported(tc.candidate, tc.supports), " "); got != tc.want {
+				t.Fatalf("render=%q want %q", got, tc.want)
+			}
+		})
+	}
+}

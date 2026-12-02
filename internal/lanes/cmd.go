@@ -32,6 +32,7 @@ type Cmd struct {
 	GPULayers        int      `json:"gpuLayers"`        // -ngl / --n-gpu-layers
 	CPUMoE           int      `json:"cpuMoe"`           // -ncmoe / --n-cpu-moe
 	Threads          int      `json:"threads"`          // -t / --threads
+	CacheRam         int      `json:"cacheRam"`         // --cache-ram, MiB of prompt cache
 	Parallel         int      `json:"parallel"`         // -np / --parallel
 	Temp             float64  `json:"temp"`             // --temp / --temperature
 	TopP             float64  `json:"topP"`             // --top-p
@@ -43,6 +44,8 @@ type Cmd struct {
 	LlamaServer      bool     `json:"llamaServer"`      // binary looks like llama-server
 	present          map[string]bool
 }
+
+func (c Cmd) HasCacheRam() bool { return c.present["cacheRam"] }
 
 // Tuning is the subset of llama-server settings that can be changed from the
 // tune dialog. Strings preserve an omitted value, as well as values such as
@@ -57,6 +60,7 @@ type Tuning struct {
 	GPULayers        string `json:"gpuLayers"`
 	CPUMoE           string `json:"cpuMoe"`
 	Threads          string `json:"threads"`
+	CacheRam         string `json:"cacheRam"`
 	Parallel         string `json:"parallel"`
 	Temp             string `json:"temp"`
 	TopP             string `json:"topP"`
@@ -79,7 +83,8 @@ func TuningFromCmd(c Cmd) Tuning {
 		KV: set("kv", c.KV), KVV: set("kvv", c.KVV), FlashAttn: set("flash", c.FlashAttn),
 		GPULayers: set("gpuLayers", c.GPULayers), CPUMoE: set("cpuMoe", c.CPUMoE),
 		Threads: set("threads", c.Threads), Parallel: set("parallel", c.Parallel),
-		Temp: set("temp", c.Temp), TopP: set("topP", c.TopP), RepeatPenalty: set("repeat", c.RepeatPenalty),
+		CacheRam: set("cacheRam", c.CacheRam),
+		Temp:     set("temp", c.Temp), TopP: set("topP", c.TopP), RepeatPenalty: set("repeat", c.RepeatPenalty),
 		ChatTemplate: set("chatTemplate", c.ChatTemplate), ChatTemplateFile: set("chatTemplateFile", c.ChatTemplateFile), Jinja: c.present["jinja"],
 	}
 }
@@ -239,6 +244,9 @@ func Parse(cmd string) Cmd {
 		case "-t", "--threads":
 			c.Threads, _ = strconv.Atoi(next())
 			c.present["threads"] = true
+		case "--cache-ram":
+			c.CacheRam, _ = strconv.Atoi(next())
+			c.present["cacheRam"] = true
 		case "-np", "--parallel":
 			c.Parallel, _ = strconv.Atoi(next())
 			c.present["parallel"] = true

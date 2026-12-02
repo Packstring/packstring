@@ -914,7 +914,7 @@
   function tuningForResult(r: BenchRecord): Tuning {
     const s = r.settings ?? {};
     return {
-      ctx: '', gpuLayers: '', parallel: '', temp: '', topP: '', repeatPenalty: '',
+      ctx: '', gpuLayers: '', parallel: '', temp: '', topP: '', repeatPenalty: '', cacheRam: '',
       batch: s.batch ? String(s.batch) : '', ubatch: s.ubatch ? String(s.ubatch) : '',
       kv: s.cacheTypeK ?? '', kvV: s.cacheTypeV ?? '', flashAttn: s.flashAttn ?? '',
       cpuMoe: s.cpuMoe !== undefined ? String(s.cpuMoe) : '', threads: s.threads ? String(s.threads) : '',

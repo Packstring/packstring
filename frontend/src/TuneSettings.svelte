@@ -31,6 +31,7 @@
   let deepBusy = $state(false);
   let deepError = $state('');
   let deepProfile = $state('Chat');
+  let deepSoakMinutes = $state(10);
   let deepPreview = $state<ConfigPreview | null>(null);
   let deepTimer: ReturnType<typeof setInterval> | undefined;
   let exportMessage = $state('');
@@ -100,11 +101,11 @@
   async function startDeepTune() {
     deepBusy = true; deepError = '';
     try {
-      try { await ModelsService.StartDeepTune(modelID, deepProfile, false); }
+      try { await ModelsService.StartDeepTune(modelID, deepProfile, deepSoakMinutes, false); }
       catch (e) {
         const message = errText(e);
         if (!message.toLowerCase().includes('confirm unloading') || !window.confirm(`${message}\n\nUnload those models and continue?`)) throw e;
-        await ModelsService.StartDeepTune(modelID, deepProfile, true);
+        await ModelsService.StartDeepTune(modelID, deepProfile, deepSoakMinutes, true);
       }
       await pollDeep();
       if (deepTimer) clearInterval(deepTimer);
@@ -334,7 +335,7 @@
             {#if deep.state === 'running'}<button class="danger" disabled={deepBusy} onclick={cancelDeepTune}>Cancel</button>{:else}<button class="primary" disabled={deepBusy} onclick={startDeepTune}>Run Deep tune</button>{/if}
           </div>
         </div>
-        <div class="row wrap"><label class="field"><span class="lbl">Profile</span><select bind:value={deepProfile}><option>Agent</option><option>Chat</option><option>Serve</option></select></label><button disabled={deepBusy} onclick={exportRouterINI}>Export llama.cpp router INI</button></div>
+        <div class="row wrap"><label class="field"><span class="lbl">Profile</span><select bind:value={deepProfile}><option>Agent</option><option>Chat</option><option>Serve</option></select></label><label class="field soak"><span class="lbl">Soak minutes</span><input type="number" min="0" max="60" bind:value={deepSoakMinutes} /></label><button disabled={deepBusy} onclick={exportRouterINI}>Export llama.cpp router INI</button></div>
         {#if exportMessage}<p class="muted small">{exportMessage}</p>{/if}
         {#if deep.state === 'running'}<p class="muted small">{deep.progress.stage || deep.progress.message || 'Measuring…'} · {deep.progress.runs || 0} runs · about {Math.max(1, Math.round((deep.progress.estimatedSeconds || 3600) / 60))} min</p>
         {:else if deep.state === 'failed'}<p class="err small">{deep.error || 'Deep tune failed.'}</p>
@@ -345,6 +346,13 @@
             {#each deep.result.profiles ?? [] as profile}<p class="small">{profile.name}: {profile.bestTokS.toFixed(1)} vs {profile.currentTokS.toFixed(1)} tok/s ({profile.gainPercent >= 0 ? '+' : ''}{profile.gainPercent.toFixed(0)}%) · gen {profile.best.generationTokS.toFixed(1)} tok/s{#if profile.name.startsWith('Serve ')} total{/if}</p>{/each}
             <p class="small">Max context {deep.result.maxContext} · {deep.result.runs} runs · {deep.result.durationSeconds}s</p>
             {#if deep.result.droppedKnobs?.length}<p class="muted small">Dropped: {deep.result.droppedKnobs.join(', ')}</p>{/if}
+            <div class="checks"><strong>Checks</strong>
+              <p class="small">KLD: {deep.result.checks.kld.status}{#if deep.result.checks.kld.status === 'passed' || deep.result.checks.kld.status === 'failed'} · {deep.result.checks.kld.meanKld.toFixed(4)} · top-1 {deep.result.checks.kld.top1Percent.toFixed(1)}%{/if}{#if deep.result.checks.kld.reason} · {deep.result.checks.kld.reason}{/if}</p>
+              <p class="small">Needle: {deep.result.checks.needle.passed ? 'passed' : 'failed'} · {(deep.result.checks.needle.proposed ?? []).map((n) => `${n.depth}% ${n.passed ? 'ok' : 'failed'}`).join(', ')}</p>
+              <p class="small">Soak: {deep.result.checks.soak.minutes === 0 ? 'skipped' : `${deep.result.checks.soak.runs} runs`} {#if deep.result.checks.soak.minutes > 0}· {deep.result.checks.soak.slowdownPercent.toFixed(1)}% slower · {(deep.result.checks.soak.lowestFreeVramMiB ?? []).join(', ')} MiB free{/if}</p>
+              <p class="small">Confirm: {deep.result.checks.confirm.passed ? `${deep.result.checks.confirm.predictionErrorPercent.toFixed(1)}% prediction error` : (deep.result.checks.confirm.error || 'not measured')}</p>
+              {#if deep.result.checks.fitBaselineAvailable}<p class="small">llama.cpp's own fit: {deep.result.checks.fitBaselineTokS.toFixed(1)} tok/s</p>{/if}
+            </div>
             {#if deep.result.warnings?.length}<p class="warn small">{deep.result.warnings.join(' ')}</p>{/if}
             {#if deep.result.stale}<p class="warn small">This result is stale; run Deep tune again.</p>{/if}
             <button disabled={deepBusy || deep.result.stale} onclick={previewDeepTune}>Review and apply flags</button>
@@ -431,6 +439,8 @@
   .template-box { border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px; display: flex; gap: var(--sp-2); align-items: end; flex-wrap: wrap; background: var(--surface-2); }
   .template-box h3 { margin: 0; font-size: var(--fs-md, 14px); }
   .quick-result { display: grid; gap: var(--sp-1); background: var(--surface); border-radius: var(--r-md); padding: 9px; }
+  .checks { display: grid; gap: var(--sp-1); border-top: 1px solid var(--border); padding-top: var(--sp-2); }
+  .soak { max-width: 150px; }
   .chip { border: 1px solid var(--border); border-radius: 999px; padding: 2px 6px; color: var(--muted); font-size: var(--fs-xs); }
   .quick-history { display: grid; gap: 3px; }
 </style>
