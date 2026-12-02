@@ -165,7 +165,7 @@ The maintainer's private repo stays the working repo. `main` and the `v*` tags m
 | #157 | Claim the org and create the public repo | Done 2026-12-01 |
 | #158 | Scan and scrub the full git history | Done 2026-12-01 |
 | #159 | Automatic mirror of main and tags | Live 2026-12-01; community-PR procedure still open |
-| #160 | One workflow set for both repos via a `RUNNER` variable | In progress; the public repo builds releases since v0.1.32 |
+| #160 | One workflow set for both repos via a `RUNNER` variable | Done 2026-12-02; releases publish from the public repo only |
 | #161 | Ship LICENSE, NOTICE and third-party licence texts in both archives | Done 2026-12-01 |
 | #162 | Build attestations and verification instructions | Done 2026-12-01 |
 | #163 | Unsigned first release: SmartScreen guidance and a one-command build | Done 2026-12-01 |
