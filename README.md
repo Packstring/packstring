@@ -1,6 +1,6 @@
-# Packstring
+# Packstring: a Windows GUI for llama-swap and llama.cpp
 
-Run a different model on each GPU, including mixed NVIDIA and AMD cards, from one Windows app on top of llama-swap.
+Run a different model on each GPU, including mixed NVIDIA, AMD and Intel cards, from one Windows app on top of llama-swap.
 
 ![Two GPU lanes running different models](docs/media/lanes.png)
 
