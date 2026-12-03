@@ -174,6 +174,7 @@ jobs:
         if: github.repository == 'Packstring/packstring'
         env:
           RELEASE_TAG: ${{ steps.metadata.outputs.tag }}
+          VERSION: ${{ steps.metadata.outputs.version }}
         run: |
           $tags = @(git tag --merged $env:RELEASE_TAG --list 'v*' --sort=-creatordate)
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -185,7 +186,27 @@ jobs:
           }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($subjects.Count -eq 0) { $subjects = @('- No changes.') }
-          [IO.File]::WriteAllLines('release-notes.md', $subjects, [Text.UTF8Encoding]::new($false))
+          $header = @(
+            '## Download'
+            ''
+            '- **Windows:** `packstring-' + $env:VERSION + '-windows-amd64.zip`. Unzip it and run `packstring.exe`; there is no installer.'
+            '- **Linux host agent:** `packstring-agent-' + $env:VERSION + '-linux-amd64.tar.gz`, for Linux machines you pair with the Windows app.'
+            ''
+            'Each file has a `.sha256` next to it. Check the Windows zip in PowerShell:'
+            ''
+            '```powershell'
+            '(Get-FileHash .\packstring-' + $env:VERSION + '-windows-amd64.zip -Algorithm SHA256).Hash'
+            '```'
+            ''
+            'Build provenance can be checked with `gh attestation verify <file> --repo Packstring/packstring`.'
+            ''
+            '> **Unsigned build.** Windows SmartScreen may warn "Windows protected your PC"; choose More info, then Run anyway, only if the checksum matches. Code signing is planned.'
+            ''
+            'Questions: [Discussions](https://github.com/Packstring/packstring/discussions). Bugs: [Issues](https://github.com/Packstring/packstring/issues).'
+            ''
+            '## Changes'
+          )
+          [IO.File]::WriteAllLines('release-notes.md', @($header + $subjects), [Text.UTF8Encoding]::new($false))
 
       - name: Publish GitHub Release
         if: github.repository == 'Packstring/packstring'

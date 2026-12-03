@@ -113,6 +113,9 @@ Use these values for the public [`Packstring/packstring`](https://github.com/Pac
 - **Description:** Windows GUI for llama-swap and llama.cpp: run a different model on each GPU, including mixed NVIDIA, AMD and Intel cards.
 - **Website:** leave empty until there is a docs site.
 - **Topics:** `llama-cpp`, `llama-swap`, `local-llm`, `llm`, `gpu`, `multi-gpu`, `windows`, `rocm`, `cuda`, `vulkan`, `wails`, `svelte`, `self-hosted`, `gui`, `llamacpp`, `gguf`, `nvidia`, `amd`, `llm-inference`, `openai-api`
+- **Discussions:** on. Questions go there; `.github/ISSUE_TEMPLATE/config.yml` links to it.
+
+Release notes start with a Download/unsigned header generated in `.github/workflows/release.yml`.
 
 Keep "llama-swap" near the start of the description: GitHub's repository search weights the name and description most, and this repo's name doesn't contain the term.
 
