@@ -110,8 +110,10 @@ Config changes from the GUI must continue to go through the config preview and `
 
 Use these values for the public [`Packstring/packstring`](https://github.com/Packstring/packstring) repository:
 
-- **Description:** Run a different model on each GPU, including mixed NVIDIA and AMD cards, from one Windows app on top of llama-swap.
+- **Description:** Windows GUI for llama-swap and llama.cpp: run a different model on each GPU, including mixed NVIDIA, AMD and Intel cards.
 - **Website:** leave empty until there is a docs site.
-- **Topics:** `llama-cpp`, `llama-swap`, `local-llm`, `llm`, `gpu`, `multi-gpu`, `windows`, `rocm`, `cuda`, `vulkan`, `wails`, `svelte`, `self-hosted`
+- **Topics:** `llama-cpp`, `llama-swap`, `local-llm`, `llm`, `gpu`, `multi-gpu`, `windows`, `rocm`, `cuda`, `vulkan`, `wails`, `svelte`, `self-hosted`, `gui`, `llamacpp`, `gguf`, `nvidia`, `amd`, `llm-inference`, `openai-api`
+
+Keep "llama-swap" near the start of the description: GitHub's repository search weights the name and description most, and this repo's name doesn't contain the term.
 
 Upload `docs/media/social-preview.png` (rendered from `social-preview.svg`; re-render it if you change the SVG) under **Settings → General** in the public repository's GitHub settings.
