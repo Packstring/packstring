@@ -166,6 +166,8 @@ Gated models require your own Hugging Face token. Packstring stores that token e
 
 Packstring is provided without warranty. See the [Apache-2.0 licence](LICENSE), [NOTICE](NOTICE), and [third-party notices](THIRD_PARTY_NOTICES.md).
 
+Questions belong in [GitHub Discussions](https://github.com/Packstring/packstring/discussions); use [Issues](https://github.com/Packstring/packstring/issues) for bugs and feature requests.
+
 Issues are welcome and are answered on a best-effort basis by one maintainer. There is no SLA. Report suspected security issues through [`SECURITY.md`](SECURITY.md), not in a public issue.
 
 ## Contributing
