@@ -86,7 +86,7 @@ The winget files are under `dist/package-manifests/manifests/p/Packstring/Packst
 
 The first submission was 0.1.33 (microsoft/winget-pkgs#496660). Each later release needs its own manifest directory and pull request.
 
-Scoop needs a [`Packstring/scoop-bucket`](https://github.com/Packstring/scoop-bucket) repository with the generated `packstring.json` copied to `bucket/packstring.json`. The bucket repository does not exist until it is created and published.
+**Scoop** installs from the [`Packstring/scoop-bucket`](https://github.com/Packstring/scoop-bucket) repository (created 2026-12-04 from Scoop's `BucketTemplate`, starting at 0.1.33). Its Excavator workflow checks for a new release every 4 hours and commits the new version and hash to `bucket/packstring.json` by itself, so releases need no Scoop step. The generator's `packstring.json` has the same shape. Use it only to rebuild the manifest by hand, for example after a hash-mismatch issue. The bucket's default branch is `master`, and its CI runs Scoop's manifest tests on every push.
 
 Unsigned builds can be held up during winget review. Code signing through SignPath Foundation is planned.
 

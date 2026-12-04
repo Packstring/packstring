@@ -73,7 +73,14 @@ Packstring does not promise that a particular driver, runtime, llama.cpp build, 
 
 Download the Windows zip from [Releases](https://github.com/Packstring/packstring/releases). There is no installer yet. You also need a compatible [llama-swap release](https://github.com/mostlygeek/llama-swap/releases).
 
-<!-- Add winget and Scoop install links here when the packages are published. -->
+Or install it with [Scoop](https://scoop.sh), which checks the download's SHA-256 and adds a Start menu shortcut:
+
+```powershell
+scoop bucket add packstring https://github.com/Packstring/scoop-bucket
+scoop install packstring/packstring
+```
+
+<!-- Add the winget command here once microsoft/winget-pkgs#496660 is merged. -->
 
 Always verify the download before running the app (see [Verify a download](#verify-a-download)). The Windows zip and the Linux agent tarball both include `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md` and `THIRD_PARTY_LICENSES.txt`.
 
