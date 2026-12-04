@@ -59,25 +59,26 @@ func TestMakePlanPackageManagerNeverOffers(t *testing.T) {
 
 func TestPackageManager(t *testing.T) {
 	scoopFiles := map[string]bool{
-		filepath.Join(`C:\Users\me\scoop\apps\packstring\current`, "manifest.json"): true,
-		filepath.Join(`D:\Scoop\apps\packstring\0.1.33`, "manifest.json"):           true,
+		filepath.Join(filepath.FromSlash("C:/Users/me/scoop/apps/packstring/current"), "manifest.json"): true,
+		filepath.Join(filepath.FromSlash("D:/Scoop/apps/packstring/0.1.33"), "manifest.json"):           true,
 	}
 	exists := func(p string) bool { return scoopFiles[p] }
 	for _, tt := range []struct{ exe, want string }{
-		{`C:\Users\me\scoop\apps\packstring\current\packstring.exe`, "Scoop"},
-		{`D:\Scoop\apps\packstring\0.1.33\packstring.exe`, "Scoop"},
+		{"C:/Users/me/scoop/apps/packstring/current/packstring.exe", "Scoop"},
+		{"D:/Scoop/apps/packstring/0.1.33/packstring.exe", "Scoop"},
 		// An apps\packstring folder without Scoop's manifest is just a folder.
-		{`C:\apps\packstring\current\packstring.exe`, ""},
-		{`C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\Packstring.Packstring_Microsoft.Winget.Source_8wekyb3d8bbwe\packstring.exe`, "winget"},
-		{`C:\Program Files\WinGet\Packages\Packstring.Packstring_Microsoft.Winget.Source_8wekyb3d8bbwe\packstring.exe`, "winget"},
-		{`C:\Users\me\AppData\Local\Microsoft\WinGet\Links\packstring.exe`, "winget"},
-		{`C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\Other.App_x\packstring.exe`, ""},
-		{`C:\Users\me\Downloads\packstring-0.1.33-windows-amd64\packstring.exe`, ""},
-		{`C:\Users\me\AppData\Local\Programs\Packstring\packstring.exe`, ""},
+		{"C:/apps/packstring/current/packstring.exe", ""},
+		{"C:/Users/me/AppData/Local/Microsoft/WinGet/Packages/Packstring.Packstring_Microsoft.Winget.Source_8wekyb3d8bbwe/packstring.exe", "winget"},
+		{"C:/Program Files/WinGet/Packages/Packstring.Packstring_Microsoft.Winget.Source_8wekyb3d8bbwe/packstring.exe", "winget"},
+		{"C:/Users/me/AppData/Local/Microsoft/WinGet/Links/packstring.exe", "winget"},
+		{"C:/Users/me/AppData/Local/Microsoft/WinGet/Packages/Other.App_x/packstring.exe", ""},
+		{"C:/Users/me/Downloads/packstring-0.1.33-windows-amd64/packstring.exe", ""},
+		{"C:/Users/me/AppData/Local/Programs/Packstring/packstring.exe", ""},
 		{"", ""},
 	} {
-		if got := PackageManager(tt.exe, exists); got != tt.want {
-			t.Errorf("PackageManager(%q) = %q, want %q", tt.exe, got, tt.want)
+		exe := filepath.FromSlash(tt.exe)
+		if got := PackageManager(exe, exists); got != tt.want {
+			t.Errorf("PackageManager(%q) = %q, want %q", exe, got, tt.want)
 		}
 	}
 }
