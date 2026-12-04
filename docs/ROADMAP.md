@@ -11,7 +11,7 @@ Open work is tracked in the [public issues](https://github.com/Packstring/packst
 
 ## Where things stand (2026-12-04)
 
-Stages 1 to 6 are done, except AMD power limits on Windows. Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)) is implemented and fixture-tested; its Windows acceptance test remains open because this host has no Intel GPU. The latest release is **v0.1.34** (2026-12-04): Scoop and winget installs no longer offer a per-user copy. v0.1.33, the same day, was the first release with Stage 6 and the first published only by the public repo.
+Stages 1 to 6 are done, except AMD power limits on Windows. Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)) is implemented and fixture-tested; its Windows acceptance test ([#13](https://github.com/Packstring/packstring/issues/13)) remains open because this host has no Intel GPU. The latest release is **v0.1.34** (2026-12-04): Scoop and winget installs no longer offer a per-user copy. v0.1.33, the same day, was the first release with Stage 6 and the first published only by the public repo.
 
 **Built and tested on the dev machine:**
 - **GPU lanes.**
@@ -55,8 +55,8 @@ Stages 1 to 6 are done, except AMD power limits on Windows. Intel GPU support ([
 - **Releases.** Versioned GitHub Releases with a Windows zip and a Linux agent tarball, and CI required on `main`.
 
 **Not done yet:**
-- Intel GPU hardware acceptance for the implemented SYCL/Vulkan support ([#10](https://github.com/Packstring/packstring/issues/10)); see the exact test in [`docs/MVP-SPEC.md`](MVP-SPEC.md).
-- AMD power limits on Windows, which need an ADLX helper ([#5](https://github.com/Packstring/packstring/issues/5); NVIDIA is done). Help is welcome.
+- Intel GPU hardware acceptance for the implemented SYCL/Vulkan support ([#13](https://github.com/Packstring/packstring/issues/13)); the test is in [`docs/MVP-SPEC.md`](MVP-SPEC.md). Help from anyone with an Intel Arc card is welcome.
+- AMD power limits on Windows, which need an ADLX helper ([#12](https://github.com/Packstring/packstring/issues/12); NVIDIA is done). Help is welcome.
 - Code signing through SignPath Foundation: the [code signing policy](../CODE_SIGNING.md) is published and the application is next; see [Public release](#public-release).
 - winget listing: 0.1.34 is submitted and awaiting review. (Scoop works now through [Packstring/scoop-bucket](https://github.com/Packstring/scoop-bucket).)
 
@@ -121,7 +121,7 @@ Decisions based on measurements, not assumptions.
 | #28 | Agent-aware workload scheduling | P2 | Done 2026-11-26 |
 | #29 | Time-based profile scheduling | P2 | Done 2026-11-25 |
 | #30 | Remote administration UI | P2 | Done 2026-12-01 |
-| [#10](https://github.com/Packstring/packstring/issues/10) | Intel GPU support (SYCL and Vulkan builds) | P2 | Implemented; Intel hardware acceptance open |
+| [#10](https://github.com/Packstring/packstring/issues/10) | Intel GPU support (SYCL and Vulkan builds) | P2 | Implemented; Intel hardware acceptance open in [#13](https://github.com/Packstring/packstring/issues/13) |
 
 **Also shipped outside the milestones:**
 - **Tuning:**
@@ -157,7 +157,7 @@ These are the "Next" items from the same research. They build on Stage 5 and shi
 | # | Issue | Size | Priority | Status |
 |---|---|---|---|---|
 | [#4](https://github.com/Packstring/packstring/issues/4) | Deep tuner: screening, grid search, speculative decoding and KV knobs, workload replay from request history, KLD/needle/tool-call gate, soak, router-mode INI export | L | P2 (high value) | Done 2026-12-02 |
-| [#5](https://github.com/Packstring/packstring/issues/5) | Power profiles: NVML caps (Windows and Linux agent), ADLX on AMD, energy-counter scoring, watchdog revert | M | P2 (high value: 16–45% more tok/W) | NVIDIA done 2026-12-01; AMD (ADLX) open |
+| [#5](https://github.com/Packstring/packstring/issues/5) | Power profiles: NVML caps (Windows and Linux agent), ADLX on AMD, energy-counter scoring, watchdog revert | M | P2 (high value: 16–45% more tok/W) | NVIDIA done 2026-12-01; AMD (ADLX) open in [#12](https://github.com/Packstring/packstring/issues/12) |
 | [#6](https://github.com/Packstring/packstring/issues/6) | Backend A/B per lane (Vulkan vs ROCm vs CUDA), build pinning per model, re-validation on build change | M | P2 (high value) | Done 2026-12-01 |
 | [#7](https://github.com/Packstring/packstring/issues/7) | Per-model chat-template override with a tool-call test; one-click "Gaming mode" | S | P2 (medium–high) | Done 2026-12-01 |
 | [#8](https://github.com/Packstring/packstring/issues/8) | Per-key usage accounting and quotas on the LAN API | M | P2 (medium) | Done 2026-12-01 |
