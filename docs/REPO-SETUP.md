@@ -42,8 +42,11 @@ The order matters: some steps unlock later ones. For the reasoning behind each c
 - [ ] GitHub Actions on `windows-latest`: lint, test and build on each PR.
 - [ ] On a tag: build the installer and zip, then publish a GitHub Release.
 - [ ] Ship **v0.1 unsigned** first, with a README note about SmartScreen.
-- [ ] After v0.1, apply to **SignPath Foundation**. It needs an existing release, an OSI licence, automated builds, MFA, assigned roles, a code-signing-policy page with a privacy statement, and an uninstaller.
-- [x] First winget submission: 0.1.33, from `internal/cmd/package-manifests` (2026-12-04; see [MAINTAINING.md](MAINTAINING.md#publishing-to-winget-and-scoop)).
+- [x] Code signing policy page with roles and the privacy statement: [`CODE_SIGNING.md`](../CODE_SIGNING.md), linked from the README and every release's notes (2026-12-04). Uninstall steps are in the README.
+- [x] The exe's file properties carry the release version (they said 0.1.0 up to v0.1.34); SignPath checks product name and version.
+- [ ] Apply to **SignPath Foundation** at <https://signpath.org/apply>. The maintainer submits the form and accepts the terms.
+- [ ] Once approved: add the signing step to `release.yml` (build → submit `packstring.exe` → manual approval → zip → attest) and `signtool verify /pa`, then update `CODE_SIGNING.md` and the release-notes header.
+- [x] First winget submission: 0.1.34 (opened as 0.1.33, moved to 0.1.34 before review), from `internal/cmd/package-manifests` (2026-12-04; see [MAINTAINING.md](MAINTAINING.md#publishing-to-winget-and-scoop)).
 - [ ] Automate later winget updates on each published release, for example with `wingetcreate update` or the Komac action.
 
 ## Seed issues for contributors (from the spec)

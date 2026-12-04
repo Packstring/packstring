@@ -86,7 +86,7 @@ Update it with `scoop update packstring`. A copy installed by Scoop (or, later, 
 
 Always verify the download before running the app (see [Verify a download](#verify-a-download)). The Windows zip and the Linux agent tarball both include `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md` and `THIRD_PARTY_LICENSES.txt`.
 
-The first releases are unsigned. Windows SmartScreen may show **Windows protected your PC**. This is expected for an unsigned app: choose **More info**, then **Run anyway**. Code signing is planned through SignPath Foundation.
+The first releases are unsigned. Windows SmartScreen may show **Windows protected your PC**. This is expected for an unsigned app: choose **More info**, then **Run anyway**. Packstring is applying to SignPath Foundation for free code signing; see the [code signing policy](CODE_SIGNING.md), which also covers privacy.
 
 Unblock the zip before extracting it. In File Explorer, open the zip's **Properties**, select **Unblock**, and choose **Apply**. Or run:
 
@@ -118,6 +118,19 @@ Releases built in this public repository also carry a build attestation, which p
 ```text
 gh attestation verify <file> --repo Packstring/packstring
 ```
+
+### Uninstall
+
+1. If you installed the Windows service: **Settings → Uninstall Windows service**.
+2. If you turned on LAN sharing with a firewall rule: **Settings → LAN sharing → Remove rule**.
+3. If Packstring created shortcuts: **Settings → Installation → Remove shortcuts**.
+4. Quit Packstring from the tray, then delete:
+   - the app: the folder you unzipped it to, or `%LOCALAPPDATA%\Programs\Packstring` if you used the in-app install;
+   - settings: `%APPDATA%\Packstring`;
+   - downloaded llama.cpp builds: `%LOCALAPPDATA%\Packstring`;
+   - service data, if you used the service: `%ProgramData%\Packstring` (needs an administrator).
+
+Your models and your llama-swap `config.yaml` stay where you put them. A Scoop install is removed with `scoop uninstall packstring` (steps 1 to 3 still apply).
 
 ### Optional Windows service
 
