@@ -16,6 +16,8 @@ import (
 type InstallInfo struct {
 	Show              bool     `json:"show"`
 	PackageManager    string   `json:"packageManager"`
+	Installed         bool     `json:"installed"`
+	RunningInstalled  bool     `json:"runningInstalled"`
 	Update            bool     `json:"update"`
 	InstalledPath     string   `json:"installedPath"`
 	RunningVersion    string   `json:"runningVersion"`
@@ -24,6 +26,14 @@ type InstallInfo struct {
 	DesktopShortcut   string   `json:"desktopShortcut"`
 	StartMenuShortcut string   `json:"startMenuShortcut"`
 	CreatedShortcuts  []string `json:"createdShortcuts"`
+}
+
+// UninstallResult says what was removed and what Packstring left alone.
+type UninstallResult struct {
+	// Quitting is true when the running copy was the installed one: it quits
+	// now and a cleanup process deletes it once it has exited.
+	Quitting bool     `json:"quitting"`
+	Kept     []string `json:"kept"`
 }
 
 type InstallOptions struct {
@@ -89,7 +99,10 @@ func (s *InstallerService) Info() (InstallInfo, error) {
 	}
 	paths := plan.Paths
 	set := s.settings.get()
+	exe, _ := os.Executable()
 	return InstallInfo{
+		Installed:         fileExists(paths.InstallExe),
+		RunningInstalled:  installer.IsInstalledPath(exe, paths.InstallExe),
 		Show:              plan.Show,
 		PackageManager:    plan.PackageManager,
 		Update:            plan.Update,
@@ -187,6 +200,58 @@ func (s *InstallerService) Install(options InstallOptions) (InstallResult, error
 				s.quit()
 			}()
 		}
+	}
+	return result, nil
+}
+
+// Uninstall removes the shortcuts Packstring created and the per-user copy.
+// Settings, downloaded builds, models and config.yaml are kept and listed.
+// The UI asks for confirmation first. A package manager's copy and an
+// installed Windows service are refused: those have their own uninstall.
+func (s *InstallerService) Uninstall() (UninstallResult, error) {
+	if !installer.Supported() {
+		return UninstallResult{}, installer.ErrUnsupported
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return UninstallResult{}, err
+	}
+	if manager := packageManager(exe); manager != "" {
+		return UninstallResult{}, fmt.Errorf("Packstring was installed with %s; uninstall it there", manager)
+	}
+	if installed, _ := service.Installed(); installed {
+		return UninstallResult{}, errors.New("Uninstall the Windows service first (Settings, llama-swap service)")
+	}
+	paths, err := s.paths()
+	if err != nil {
+		return UninstallResult{}, err
+	}
+	if err := s.RemoveShortcuts(); err != nil {
+		return UninstallResult{}, fmt.Errorf("remove shortcuts: %w", err)
+	}
+	quitting, err := installer.RemoveInstalled(paths, exe, os.Getpid())
+	if err != nil {
+		return UninstallResult{}, err
+	}
+	// Don't greet the user with the install card straight after uninstalling.
+	if _, err := s.settings.update(func(set *Settings) { set.InstallDismissed = true }); err != nil {
+		return UninstallResult{}, err
+	}
+	result := UninstallResult{Quitting: quitting}
+	if dir, err := appDataDir(); err == nil && fileExists(dir) {
+		result.Kept = append(result.Kept, dir)
+	}
+	if local, err := os.UserCacheDir(); err == nil {
+		if dir := filepath.Join(local, "Packstring"); fileExists(dir) {
+			result.Kept = append(result.Kept, dir)
+		}
+	}
+	if quitting && s.quit != nil {
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			setQuitReason("uninstalled")
+			s.quit()
+		}()
 	}
 	return result, nil
 }

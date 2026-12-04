@@ -3,6 +3,7 @@ package installer
 import (
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -107,5 +108,24 @@ func TestManagedShortcutPaths(t *testing.T) {
 	got := ManagedShortcutPaths([]string{paths.DesktopShortcut, `C:\Users\me\other.lnk`, paths.DesktopShortcut}, paths)
 	if !reflect.DeepEqual(got, []string{paths.DesktopShortcut}) {
 		t.Fatalf("ManagedShortcutPaths = %v", got)
+	}
+}
+
+func TestCleanupScriptQuotesAndScope(t *testing.T) {
+	paths := Paths{InstallDir: `C:\Users\O'Brien\AppData\Local\Programs\Packstring`, InstallExe: `C:\Users\O'Brien\AppData\Local\Programs\Packstring\packstring.exe`}
+	got := CleanupScript(4242, paths)
+	for _, want := range []string{
+		"Wait-Process -Id 4242",
+		`'C:\Users\O''Brien\AppData\Local\Programs\Packstring\packstring.exe'`,
+		`'C:\Users\O''Brien\AppData\Local\Programs\Packstring\packstring.exe.version'`,
+		`$dir = 'C:\Users\O''Brien\AppData\Local\Programs\Packstring'`,
+		"-not (Get-ChildItem -LiteralPath $dir -Force)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("script lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "-Recurse") {
+		t.Error("cleanup must never remove recursively")
 	}
 }

@@ -90,6 +90,8 @@ The first submission is microsoft/winget-pkgs#496660. It was opened for 0.1.33 a
 
 A copy started from a Scoop or winget folder never shows the per-user install or update card: `installer.PackageManager` recognises `apps\packstring\<version>` with Scoop's `manifest.json`, and winget's `WinGet\Packages\Packstring.Packstring_*` and `WinGet\Links`. Settings then names the package manager and its update command. If either tool changes its layout, update that function and its tests.
 
+**Uninstall** (Settings → Installation) removes the shortcuts Packstring recorded, `packstring.exe` and its `.version` file in `%LOCALAPPDATA%\Programs\Packstring`, and that folder only if nothing else is in it. Nothing is removed recursively. If the installed copy is the one running, a hidden Windows PowerShell (`installer.CleanupScript`, run with `-EncodedCommand`) waits for Packstring to exit, then deletes those files. Uninstall is refused for Scoop and winget copies and while the Windows service is installed, because the service has its own copy and would be left with nothing to manage it.
+
 Unsigned builds can be held up during winget review. Code signing through SignPath Foundation is in progress.
 
 ## Internal layout

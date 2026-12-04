@@ -16,4 +16,6 @@ func RemoveShortcut(_ string) error        { return ErrUnsupported }
 func LaunchAfter(_, _ string, _ int) error { return ErrUnsupported }
 func WaitForParent(_ []string) error       { return nil }
 
+func RemoveInstalled(_ Paths, _ string, _ int) (bool, error) { return false, ErrUnsupported }
+
 func ShortcutDirs() (string, string, error) { return "", "", ErrUnsupported }
