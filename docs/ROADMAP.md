@@ -9,9 +9,9 @@ Open work is tracked in the [public issues](https://github.com/Packstring/packst
 - **P1**: makes it better than the current setup.
 - **P2**: later.
 
-## Where things stand (2026-12-01)
+## Where things stand (2026-12-04)
 
-Stages 1 to 5 are done. Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)) is implemented and fixture-tested; its Windows acceptance test remains open because this host has no Intel GPU. The latest release is **v0.1.32** (2026-12-01), the first one also built and published by the public repo.
+Stages 1 to 6 are done, except AMD power limits on Windows. Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)) is implemented and fixture-tested; its Windows acceptance test remains open because this host has no Intel GPU. The latest release is **v0.1.33** (2026-12-04). It's the first release with Stage 6, and the first published only by the public repo.
 
 **Built and tested on the dev machine:**
 - **GPU lanes.**
@@ -24,7 +24,7 @@ Stages 1 to 5 are done. Intel GPU support ([#10](https://github.com/Packstring/p
   - Diagnosis of model failures.
   - Diagnostic bundle export.
   - Crash detection that runs on every page.
-- **Safe LAN API.** It needs keys, gives clear firewall and port errors, and schedules models for LAN clients.
+- **Safe LAN API.** It needs keys, gives clear firewall and port errors, schedules models for LAN clients, and keeps per-key usage with optional quotas.
 - **Config.** Snapshots, preview and rollback. Saves no longer cut off requests in flight.
 - **Builds and models.**
   - Official llama.cpp builds for CUDA, ROCm and Vulkan, with automatic backend selection.
@@ -39,7 +39,13 @@ Stages 1 to 5 are done. Intel GPU support ([#10](https://github.com/Packstring/p
   - Placement recommendations.
   - GPU temperature and power where the vendor provides a supported source.
   - Model loading progress.
-- **Tuning.** Per-model llama-server settings, and a settings sweep ("overclocking") that finds each model's best settings.
+- **Tuning.**
+  - Per-model llama-server settings, and a settings sweep ("overclocking") that finds each model's best settings.
+  - Quick tune with versioned apply and rollback to llama-swap.
+  - Deep tune: screening, grid search, workload replay, maximum context, KLD, needle and tool-call checks, soak, and router-mode INI export.
+  - Backend A/B per lane, build pinning per model, and re-checks when a build changes.
+  - Per-model chat templates with a tool-call test, and one-click Gaming mode.
+- **Power.** NVIDIA power profiles and a power sweep scored in tok/s and tok/W, with stock limits restored after a sweep, crash, driver reset or exit.
 - **Profiles.** Workload profiles with safe switching, time-based scheduling, and scheduling that's aware of agent workloads.
 - **More than one machine.**
   - A Linux host agent.
@@ -50,8 +56,9 @@ Stages 1 to 5 are done. Intel GPU support ([#10](https://github.com/Packstring/p
 
 **Not done yet:**
 - Intel GPU hardware acceptance for the implemented SYCL/Vulkan support ([#10](https://github.com/Packstring/packstring/issues/10)); see the exact test in [`docs/MVP-SPEC.md`](MVP-SPEC.md).
-- Public release: code signing, the security pass and the shared workflow set; see [Public release](#public-release).
-- Deep tuning, power profiles, backend A/B, templates and quotas in [Stage 6](#stage-6-deep-tuning-and-power-later).
+- AMD power limits on Windows, which need an ADLX helper ([#5](https://github.com/Packstring/packstring/issues/5); NVIDIA is done). Help is welcome.
+- Code signing through SignPath Foundation; see [Public release](#public-release).
+- Package-manager listings: the winget and Scoop manifests are generated, but neither is submitted yet.
 
 ## Stage 1: Stabilise (done)
 
@@ -135,7 +142,7 @@ These are the "Now" items from the must-have research (2026-12-01). The aim is t
 | [#2](https://github.com/Packstring/packstring/issues/2) | Per-GPU headroom fitter and "will it fit on GPU X" check before load; iGPU excluded by default | S–M | P1 | Done 2026-12-01 |
 | [#3](https://github.com/Packstring/packstring/issues/3) | Companion integration: llama-swap peers in the model catalogue (v276+), `fit` selectors for duplicate local entries and `spillover` to peers (v273+) through the config preview, and llama-swap's GPU gauges on the Performance page (v278+). Profiles aren't emitted: there is no clear pin mapping yet | M | P1 | Done 2026-12-01 |
 
-Suggested next work is [Stage 6](#stage-6-deep-tuning-and-power-later).
+Stage 6 continues this work.
 
 Quick tune skips an individual candidate that fails to load, answer or finish in
 time, and reports it as a warning; default-run failures and cancellation still
@@ -143,14 +150,14 @@ fail or cancel the tune.
 
 Quick tune deliberately defers power profiles. Deep tune covers screening, grid search, workload replay, maximum context, cache and output-quality gates, soak/confirmation, tool-call checks and router-mode INI export.
 
-## Stage 6: Deep tuning and power (later)
+## Stage 6: Deep tuning and power (done except AMD power limits)
 
-These are the "Next" items from the same research. They build on Stage 5.
+These are the "Next" items from the same research. They build on Stage 5 and shipped in v0.1.33.
 
 | # | Issue | Size | Priority | Status |
 |---|---|---|---|---|
 | [#4](https://github.com/Packstring/packstring/issues/4) | Deep tuner: screening, grid search, speculative decoding and KV knobs, workload replay from request history, KLD/needle/tool-call gate, soak, router-mode INI export | L | P2 (high value) | Done 2026-12-02 |
-| [#5](https://github.com/Packstring/packstring/issues/5) | Power profiles: NVML caps (Windows and Linux agent), ADLX on AMD, energy-counter scoring, watchdog revert | M | P2 (high value: 16–45% more tok/W) | Partly done: NVIDIA |
+| [#5](https://github.com/Packstring/packstring/issues/5) | Power profiles: NVML caps (Windows and Linux agent), ADLX on AMD, energy-counter scoring, watchdog revert | M | P2 (high value: 16–45% more tok/W) | NVIDIA done 2026-12-01; AMD (ADLX) open |
 | [#6](https://github.com/Packstring/packstring/issues/6) | Backend A/B per lane (Vulkan vs ROCm vs CUDA), build pinning per model, re-validation on build change | M | P2 (high value) | Done 2026-12-01 |
 | [#7](https://github.com/Packstring/packstring/issues/7) | Per-model chat-template override with a tool-call test; one-click "Gaming mode" | S | P2 (medium–high) | Done 2026-12-01 |
 | [#8](https://github.com/Packstring/packstring/issues/8) | Per-key usage accounting and quotas on the LAN API | M | P2 (medium) | Done 2026-12-01 |
@@ -164,13 +171,13 @@ The maintainer's private repo stays the working repo. `main` and the `v*` tags m
 | #156 | Relicense under Apache-2.0 | Done 2026-12-01 |
 | #157 | Claim the org and create the public repo | Done 2026-12-01 |
 | #158 | Scan and scrub the full git history | Done 2026-12-01 |
-| #159 | Automatic mirror of main and tags | Live 2026-12-01; community-PR procedure still open |
+| #159 | Automatic mirror of main and tags | Done 2026-12-01; community PRs follow [MAINTAINING.md](MAINTAINING.md#taking-a-community-pr) |
 | #160 | One workflow set for both repos via a `RUNNER` variable | Done 2026-12-02; releases publish from the public repo only |
 | #161 | Ship LICENSE, NOTICE and third-party licence texts in both archives | Done 2026-12-01 |
 | #162 | Build attestations and verification instructions | Done 2026-12-01 |
 | #163 | Unsigned first release: SmartScreen guidance and a one-command build | Done 2026-12-01 |
 | #164 | SignPath Foundation code signing | Open |
-| #165 | Security pass before going public | Open |
+| #165 | Security pass before going public | Done 2026-12-01 |
 | #166 | Public README, disclaimers and positioning | Done 2026-12-01 |
 | #167 | PR review without Gemini on the public repo | Done 2026-12-01 |
 
