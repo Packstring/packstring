@@ -77,12 +77,14 @@ The first public releases are unsigned. SignPath Foundation signing is planned f
 After a Windows release is uploaded, generate the package-manager manifests from the exact release zip. The command computes the zip hash itself:
 
 ```powershell
-go run ./internal/cmd/package-manifests -version 0.1.32 `
-  -zip .\packstring-0.1.32-windows-amd64.zip `
+go run ./internal/cmd/package-manifests -version 0.1.33 `
+  -zip .\packstring-0.1.33-windows-amd64.zip `
   -out .\dist\package-manifests
 ```
 
-The winget files are under `dist/package-manifests/manifests/p/Packstring/Packstring/0.1.32/`. A winget submission is a pull request to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs); the maintainer opens that pull request by hand. Before submitting, optionally run `winget validate` against the generated manifest directory.
+The winget files are under `dist/package-manifests/manifests/p/Packstring/Packstring/0.1.33/` and use manifest schema 1.28, which the winget-pkgs PR template asks for. A winget submission is a pull request to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) from the maintainer's fork; the maintainer opens it by hand. Before submitting, run `winget validate --manifest <that directory>` and fix any warnings. The first pull request also needs the maintainer to sign Microsoft's CLA when the bot asks.
+
+The first submission was 0.1.33 (microsoft/winget-pkgs#496660). Each later release needs its own manifest directory and pull request.
 
 Scoop needs a [`Packstring/scoop-bucket`](https://github.com/Packstring/scoop-bucket) repository with the generated `packstring.json` copied to `bucket/packstring.json`. The bucket repository does not exist until it is created and published.
 

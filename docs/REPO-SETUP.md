@@ -43,7 +43,8 @@ The order matters: some steps unlock later ones. For the reasoning behind each c
 - [ ] On a tag: build the installer and zip, then publish a GitHub Release.
 - [ ] Ship **v0.1 unsigned** first, with a README note about SmartScreen.
 - [ ] After v0.1, apply to **SignPath Foundation**. It needs an existing release, an OSI licence, automated builds, MFA, assigned roles, a code-signing-policy page with a privacy statement, and an uninstaller.
-- [ ] First winget submission with `wingetcreate new`, then automate it with `wingetcreate update` (or the Komac action) on each published release.
+- [x] First winget submission: 0.1.33, from `internal/cmd/package-manifests` (2026-12-04; see [MAINTAINING.md](MAINTAINING.md#publishing-to-winget-and-scoop)).
+- [ ] Automate later winget updates on each published release, for example with `wingetcreate update` or the Komac action.
 
 ## Seed issues for contributors (from the spec)
 

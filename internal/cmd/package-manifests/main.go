@@ -69,17 +69,17 @@ func run(version, zipPath, outDir string) error {
 }
 
 func versionManifest(version string) string {
-	return fmt.Sprintf(`# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.9.0.schema.json
+	return fmt.Sprintf(`# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.28.0.schema.json
 PackageIdentifier: Packstring.Packstring
 PackageVersion: %s
 DefaultLocale: en-US
 ManifestType: version
-ManifestVersion: 1.9.0
+ManifestVersion: 1.28.0
 `, version)
 }
 
 func installerManifest(version, url, sum string) string {
-	return fmt.Sprintf(`# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+	return fmt.Sprintf(`# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 PackageIdentifier: Packstring.Packstring
 PackageVersion: %s
 Installers:
@@ -95,12 +95,12 @@ Installers:
     PackageDependencies:
     - PackageIdentifier: Microsoft.EdgeWebView2Runtime
 ManifestType: installer
-ManifestVersion: 1.9.0
+ManifestVersion: 1.28.0
 `, version, url, sum)
 }
 
 func localeManifest(version string) string {
-	return fmt.Sprintf(`# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+	return fmt.Sprintf(`# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 PackageIdentifier: Packstring.Packstring
 PackageVersion: %s
 PackageLocale: en-US
@@ -110,7 +110,8 @@ License: Apache-2.0
 LicenseUrl: %s/blob/main/LICENSE
 PackageUrl: %s
 PublisherUrl: %s
-IssuesUrl: %s/issues
+PublisherSupportUrl: %s/issues
+ReleaseNotesUrl: %s/releases/tag/v%s
 ShortDescription: %s
 Description: Packstring is a Windows app for people running llama-swap or llama.cpp on a PC with more than one GPU. It provides per-GPU lanes, official llama.cpp builds, optional Windows service mode, and a keyed LAN API.
 Tags:
@@ -120,8 +121,8 @@ Tags:
 - gpu
 - local-ai
 ManifestType: defaultLocale
-ManifestVersion: 1.9.0
-`, version, repositoryURL, repositoryURL, repositoryURL, repositoryURL, pitch)
+ManifestVersion: 1.28.0
+`, version, repositoryURL, repositoryURL, repositoryURL, repositoryURL, repositoryURL, version, pitch)
 }
 
 type scoopPackage struct {
