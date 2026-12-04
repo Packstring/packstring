@@ -40,11 +40,45 @@ func TestMakePlan(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := MakePlan(tt.exe, paths, tt.exists, tt.installed, tt.running, tt.installDismissed, tt.updateDismissed, false)
+			got := MakePlan(tt.exe, "", paths, tt.exists, tt.installed, tt.running, tt.installDismissed, tt.updateDismissed, false)
 			if got.Show != tt.show || got.Update != tt.update {
 				t.Fatalf("plan = show %v/update %v, want %v/%v", got.Show, got.Update, tt.show, tt.update)
 			}
 		})
+	}
+}
+
+func TestMakePlanPackageManagerNeverOffers(t *testing.T) {
+	paths := Paths{InstallExe: `C:\Users\me\AppData\Local\Programs\Packstring\packstring.exe`}
+	// Even with an older per-user copy present, Scoop owns this one.
+	got := MakePlan(`C:\Users\me\scoop\apps\packstring\current\packstring.exe`, "Scoop", paths, true, "1.1.9", "1.2.0", false, "", false)
+	if got.Show || got.Update || got.PackageManager != "Scoop" {
+		t.Fatalf("plan = %#v, want no offer from Scoop", got)
+	}
+}
+
+func TestPackageManager(t *testing.T) {
+	scoopFiles := map[string]bool{
+		filepath.Join(`C:\Users\me\scoop\apps\packstring\current`, "manifest.json"): true,
+		filepath.Join(`D:\Scoop\apps\packstring\0.1.33`, "manifest.json"):           true,
+	}
+	exists := func(p string) bool { return scoopFiles[p] }
+	for _, tt := range []struct{ exe, want string }{
+		{`C:\Users\me\scoop\apps\packstring\current\packstring.exe`, "Scoop"},
+		{`D:\Scoop\apps\packstring\0.1.33\packstring.exe`, "Scoop"},
+		// An apps\packstring folder without Scoop's manifest is just a folder.
+		{`C:\apps\packstring\current\packstring.exe`, ""},
+		{`C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\Packstring.Packstring_Microsoft.Winget.Source_8wekyb3d8bbwe\packstring.exe`, "winget"},
+		{`C:\Program Files\WinGet\Packages\Packstring.Packstring_Microsoft.Winget.Source_8wekyb3d8bbwe\packstring.exe`, "winget"},
+		{`C:\Users\me\AppData\Local\Microsoft\WinGet\Links\packstring.exe`, "winget"},
+		{`C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\Other.App_x\packstring.exe`, ""},
+		{`C:\Users\me\Downloads\packstring-0.1.33-windows-amd64\packstring.exe`, ""},
+		{`C:\Users\me\AppData\Local\Programs\Packstring\packstring.exe`, ""},
+		{"", ""},
+	} {
+		if got := PackageManager(tt.exe, exists); got != tt.want {
+			t.Errorf("PackageManager(%q) = %q, want %q", tt.exe, got, tt.want)
+		}
 	}
 }
 

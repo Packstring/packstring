@@ -88,6 +88,8 @@ The first submission was 0.1.33 (microsoft/winget-pkgs#496660). Each later relea
 
 **Scoop** installs from the [`Packstring/scoop-bucket`](https://github.com/Packstring/scoop-bucket) repository (created 2026-12-04 from Scoop's `BucketTemplate`, starting at 0.1.33). Its Excavator workflow checks for a new release every 4 hours and commits the new version and hash to `bucket/packstring.json` by itself, so releases need no Scoop step. The generator's `packstring.json` has the same shape. Use it only to rebuild the manifest by hand, for example after a hash-mismatch issue. The bucket's default branch is `master`, and its CI runs Scoop's manifest tests on every push.
 
+A copy started from a Scoop or winget folder never shows the per-user install or update card: `installer.PackageManager` recognises `apps\packstring\<version>` with Scoop's `manifest.json`, and winget's `WinGet\Packages\Packstring.Packstring_*` and `WinGet\Links`. Settings then names the package manager and its update command. If either tool changes its layout, update that function and its tests.
+
 Unsigned builds can be held up during winget review. Code signing through SignPath Foundation is planned.
 
 ## Internal layout

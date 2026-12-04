@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 // InstallInfo describes the small, non-modal first-run setup card.
 type InstallInfo struct {
 	Show              bool     `json:"show"`
+	PackageManager    string   `json:"packageManager"`
 	Update            bool     `json:"update"`
 	InstalledPath     string   `json:"installedPath"`
 	RunningVersion    string   `json:"runningVersion"`
@@ -73,7 +75,8 @@ func (s *InstallerService) plan() (installer.Plan, string, error) {
 	installedVersion, _ := installer.ReadVersion(paths.InstallExe)
 	_, statErr := os.Stat(paths.InstallExe)
 	set := s.settings.get()
-	return installer.MakePlan(exe, paths, statErr == nil, installedVersion, packstringVersion, set.InstallDismissed, set.UpdateDismissedVersion, serviceInstalled), installedVersion, nil
+	manager := packageManager(exe)
+	return installer.MakePlan(exe, manager, paths, statErr == nil, installedVersion, packstringVersion, set.InstallDismissed, set.UpdateDismissedVersion, serviceInstalled), installedVersion, nil
 }
 
 func (s *InstallerService) Info() (InstallInfo, error) {
@@ -88,6 +91,7 @@ func (s *InstallerService) Info() (InstallInfo, error) {
 	set := s.settings.get()
 	return InstallInfo{
 		Show:              plan.Show,
+		PackageManager:    plan.PackageManager,
 		Update:            plan.Update,
 		InstalledPath:     paths.InstallExe,
 		RunningVersion:    packstringVersion,
@@ -135,6 +139,9 @@ func (s *InstallerService) Install(options InstallOptions) (InstallResult, error
 	}
 	if installer.IsInstalledPath(exe, paths.InstallExe) {
 		return InstallResult{}, errors.New("Packstring is already running from its installed path")
+	}
+	if manager := packageManager(exe); manager != "" {
+		return InstallResult{}, fmt.Errorf("Packstring was installed with %s; update it there", manager)
 	}
 	if err := installer.CopyExecutable(exe, paths.InstallExe); err != nil {
 		return InstallResult{}, err
@@ -203,6 +210,23 @@ func (s *InstallerService) RemoveShortcuts() error {
 	}
 	_, err = s.settings.update(func(set *Settings) { set.CreatedShortcuts = nil })
 	return err
+}
+
+// packageManager checks the path Windows reports and, if that is a link (such
+// as winget's alias in WinGet\Links), the file it points to.
+func packageManager(exe string) string {
+	if manager := installer.PackageManager(exe, fileExists); manager != "" {
+		return manager
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		return installer.PackageManager(resolved, fileExists)
+	}
+	return ""
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 func appendUniquePath(paths []string, path string) []string {

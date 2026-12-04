@@ -41,16 +41,50 @@ type Plan struct {
 	Show             bool
 	Update           bool
 	ServiceInstalled bool
-	Paths            Paths
+	// PackageManager names the package manager that installed the running
+	// copy ("Scoop" or "winget"), or is empty.
+	PackageManager string
+	Paths          Paths
 }
 
-// MakePlan decides what the setup card offers. With no installed copy it
+// PackageManager reports which package manager installed exe: "Scoop",
+// "winget", or "" for a download folder. exists checks a file path and is
+// os.Stat in production.
+//
+// Scoop keeps each version in <root>\apps\packstring\<version or current>
+// and writes manifest.json beside the exe. winget unpacks a portable zip to
+// ...\WinGet\Packages\Packstring.Packstring_<source>, and links the alias
+// from ...\WinGet\Links.
+func PackageManager(exe string, exists func(string) bool) string {
+	if exe == "" {
+		return ""
+	}
+	dir := filepath.Dir(filepath.Clean(exe))
+	parts := strings.FieldsFunc(dir, func(r rune) bool { return r == '\\' || r == '/' })
+	n := len(parts)
+	if n >= 2 && strings.EqualFold(parts[n-1], "Links") && strings.EqualFold(parts[n-2], "WinGet") {
+		return "winget"
+	}
+	if n >= 3 && strings.EqualFold(parts[n-3], "WinGet") && strings.EqualFold(parts[n-2], "Packages") &&
+		strings.HasPrefix(strings.ToLower(parts[n-1]), "packstring.packstring_") {
+		return "winget"
+	}
+	if n >= 3 && strings.EqualFold(parts[n-3], "apps") && strings.EqualFold(parts[n-2], "packstring") &&
+		exists != nil && exists(filepath.Join(dir, "manifest.json")) {
+		return "Scoop"
+	}
+	return ""
+}
+
+// MakePlan decides what the setup card offers. A copy installed by a package
+// manager never offers: that manager owns updates and the Start menu entry,
+// and a second per-user copy would fall behind it. With no installed copy it
 // offers to install unless the user said not to ask again. With one, it only
 // speaks up when that copy is older, and a dismissed update stays quiet for
 // that running version only, so the next release offers again.
-func MakePlan(exe string, paths Paths, installedExists bool, installedVersion, runningVersion string, installDismissed bool, updateDismissedVersion string, serviceInstalled bool) Plan {
-	plan := Plan{Paths: paths, ServiceInstalled: serviceInstalled}
-	if IsInstalledPath(exe, paths.InstallExe) {
+func MakePlan(exe, packageManager string, paths Paths, installedExists bool, installedVersion, runningVersion string, installDismissed bool, updateDismissedVersion string, serviceInstalled bool) Plan {
+	plan := Plan{Paths: paths, ServiceInstalled: serviceInstalled, PackageManager: packageManager}
+	if packageManager != "" || IsInstalledPath(exe, paths.InstallExe) {
 		return plan
 	}
 	if !installedExists {

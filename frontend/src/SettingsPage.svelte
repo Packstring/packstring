@@ -457,11 +457,15 @@
   <div class="card-head">
     <div>
       <h2>Installation</h2>
-      <p>The first-run setup installs a per-user copy and creates only the shortcuts you select.</p>
+      {#if installInfo?.packageManager}
+        <p>Installed with {installInfo.packageManager}. Update it with <code>{installInfo.packageManager === 'Scoop' ? 'scoop update packstring' : 'winget upgrade Packstring.Packstring'}</code>.</p>
+      {:else}
+        <p>The first-run setup installs a per-user copy and creates only the shortcuts you select.</p>
+      {/if}
     </div>
   </div>
   <div class="row">
-    <button disabled={busy} onclick={reopenInstallSetup}>Show installation setup</button>
+    {#if !installInfo?.packageManager}<button disabled={busy} onclick={reopenInstallSetup}>Show installation setup</button>{/if}
     <button class="danger" disabled={busy || !installInfo?.createdShortcuts?.length} onclick={removeShortcuts}>Remove shortcuts</button>
   </div>
   {#if installInfo?.createdShortcuts?.length}<span class="muted small">Created: {installInfo.createdShortcuts.join(', ')}</span>{/if}
