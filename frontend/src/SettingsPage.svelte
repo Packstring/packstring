@@ -133,6 +133,32 @@
     }
   }
 
+  let uninstallNote = $state('');
+  async function uninstallPackstring() {
+    const running = installInfo?.runningInstalled;
+    const what = [
+      installInfo?.installed ? `the installed copy in ${installInfo.installedPath}` : '',
+      installInfo?.createdShortcuts?.length ? 'the shortcuts Packstring created' : '',
+    ].filter(Boolean).join(' and ');
+    const msg = `Uninstall Packstring? This removes ${what}.` +
+      (running ? ' Packstring will quit, and the copy is deleted once it has closed.' : '') +
+      ' Your settings, downloaded llama.cpp builds, models and config.yaml are kept.';
+    if (!window.confirm(msg)) return;
+    installError = '';
+    uninstallNote = '';
+    try {
+      const result = await InstallerService.Uninstall();
+      if (result.quitting) {
+        uninstallNote = 'Uninstalled. Packstring is closing.';
+        return;
+      }
+      await onInstallChange?.();
+      uninstallNote = 'Uninstalled.' + (result.kept?.length ? ` Kept: ${result.kept.join(', ')}. Delete these folders yourself if you no longer need them.` : '');
+    } catch (e) {
+      installError = String(e);
+    }
+  }
+
   let newKeyLabel = $state('');
   let confirmRevoke = $state('');
   let lanBusy = $state(false);
@@ -460,14 +486,19 @@
       {#if installInfo?.packageManager}
         <p>Installed with {installInfo.packageManager}. Update it with <code>{installInfo.packageManager === 'Scoop' ? 'scoop update packstring' : 'winget upgrade Packstring.Packstring'}</code>.</p>
       {:else}
-        <p>The first-run setup installs a per-user copy and creates only the shortcuts you select.</p>
+        <p>The first-run setup installs a per-user copy and creates only the shortcuts you select. Uninstall removes both and keeps your settings, builds and models.</p>
       {/if}
     </div>
   </div>
   <div class="row">
     {#if !installInfo?.packageManager}<button disabled={busy} onclick={reopenInstallSetup}>Show installation setup</button>{/if}
     <button class="danger" disabled={busy || !installInfo?.createdShortcuts?.length} onclick={removeShortcuts}>Remove shortcuts</button>
+    {#if !installInfo?.packageManager}
+      <button class="danger" disabled={busy || installInfo?.serviceInstalled || (!installInfo?.installed && !installInfo?.createdShortcuts?.length)} onclick={uninstallPackstring}>Uninstall Packstring</button>
+    {/if}
   </div>
+  {#if installInfo?.serviceInstalled && !installInfo?.packageManager}<span class="muted small">Uninstall the Windows service above before uninstalling Packstring.</span>{/if}
+  {#if uninstallNote}<span class="muted small">{uninstallNote}</span>{/if}
   {#if installInfo?.createdShortcuts?.length}<span class="muted small">Created: {installInfo.createdShortcuts.join(', ')}</span>{/if}
   {#if installError}<span class="err small">{installError}</span>{/if}
 </section>

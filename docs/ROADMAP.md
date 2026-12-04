@@ -53,6 +53,7 @@ Stages 1 to 6 are done, except AMD power limits on Windows. Intel GPU support ([
   - A combined model catalog across hosts, with per-host LAN inference URLs.
   - Remote load, unload and swap.
 - **Releases.** Versioned GitHub Releases with a Windows zip and a Linux agent tarball, and CI required on `main`.
+- **Install and uninstall.** An in-app per-user install with optional shortcuts, and an uninstall button that removes the copy and shortcuts and keeps settings, builds and models. Also installable with Scoop; winget is in review.
 
 **Not done yet:**
 - Intel GPU hardware acceptance for the implemented SYCL/Vulkan support ([#13](https://github.com/Packstring/packstring/issues/13)); the test is in [`docs/MVP-SPEC.md`](MVP-SPEC.md). Help from anyone with an Intel Arc card is welcome.

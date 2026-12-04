@@ -123,14 +123,14 @@ gh attestation verify <file> --repo Packstring/packstring
 
 1. If you installed the Windows service: **Settings → Uninstall Windows service**.
 2. If you turned on LAN sharing with a firewall rule: **Settings → LAN sharing → Remove rule**.
-3. If Packstring created shortcuts: **Settings → Installation → Remove shortcuts**.
-4. Quit Packstring from the tray, then delete:
-   - the app: the folder you unzipped it to, or `%LOCALAPPDATA%\Programs\Packstring` if you used the in-app install;
+3. If you used the in-app install: **Settings → Installation → Uninstall Packstring**. It removes the installed copy and the shortcuts Packstring created; if that copy is the one running, Packstring quits and the copy is deleted once it has closed. Otherwise, **Remove shortcuts** removes just the shortcuts.
+4. Quit Packstring from the tray, then delete what you no longer need:
+   - the app, if you ran it from the zip: the folder you unzipped it to;
    - settings: `%APPDATA%\Packstring`;
    - downloaded llama.cpp builds: `%LOCALAPPDATA%\Packstring`;
    - service data, if you used the service: `%ProgramData%\Packstring` (needs an administrator).
 
-Your models and your llama-swap `config.yaml` stay where you put them. A Scoop install is removed with `scoop uninstall packstring` (steps 1 to 3 still apply).
+Your models and your llama-swap `config.yaml` stay where you put them. A Scoop install is removed with `scoop uninstall packstring` (steps 1 and 2 still apply; Packstring hides its own uninstall for Scoop and winget copies).
 
 ### Optional Windows service
 

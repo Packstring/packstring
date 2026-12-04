@@ -219,3 +219,18 @@ func containsPath(paths []string, candidate string) bool {
 	}
 	return false
 }
+
+// CleanupScript is the PowerShell that removes the installed copy after the
+// running Packstring (process pid) has exited, since Windows won't delete a
+// running exe. It touches only that exe, its .version file, and the install
+// folder if nothing else is left in it.
+func CleanupScript(pid int, paths Paths) string {
+	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	return "$ErrorActionPreference = 'SilentlyContinue'\n" +
+		"Wait-Process -Id " + strconv.Itoa(pid) + " -Timeout 60\n" +
+		"foreach ($f in @(" + q(paths.InstallExe) + ", " + q(paths.InstallExe+".version") + ")) {\n" +
+		"  for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $f); $i++) { Remove-Item -LiteralPath $f -Force; if (Test-Path -LiteralPath $f) { Start-Sleep -Milliseconds 500 } }\n" +
+		"}\n" +
+		"$dir = " + q(paths.InstallDir) + "\n" +
+		"if (-not (Get-ChildItem -LiteralPath $dir -Force)) { Remove-Item -LiteralPath $dir -Force }\n"
+}

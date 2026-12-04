@@ -3,6 +3,7 @@
 package installer
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +13,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/go-ole/go-ole"
@@ -194,6 +197,49 @@ func RemoveShortcut(path string) error {
 		return err
 	}
 	return nil
+}
+
+// RemoveInstalled deletes the installed copy. When that copy is the one
+// running, it can't delete itself, so a hidden PowerShell waits for this
+// process to exit and removes it then; deferred reports that case.
+func RemoveInstalled(paths Paths, running string, pid int) (deferred bool, err error) {
+	if IsInstalledPath(running, paths.InstallExe) {
+		return true, startCleanup(CleanupScript(pid, paths))
+	}
+	if err := os.Remove(paths.InstallExe); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			return false, ErrInstalledCopyRunning
+		}
+		return false, fmt.Errorf("remove installed copy: %w", err)
+	}
+	if err := os.Remove(paths.InstallExe + ".version"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	// Removes the folder only if it is now empty.
+	_ = os.Remove(paths.InstallDir)
+	return false, nil
+}
+
+func startCleanup(script string) error {
+	// -EncodedCommand takes UTF-16LE base64, which avoids quoting the paths
+	// twice. It runs no script file, so the execution policy doesn't apply.
+	u := utf16.Encode([]rune(script))
+	b := make([]byte, 2*len(u))
+	for i, r := range u {
+		b[2*i], b[2*i+1] = byte(r), byte(r>>8)
+	}
+	root := os.Getenv("SystemRoot")
+	if root == "" {
+		root = `C:\Windows`
+	}
+	ps := filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", base64.StdEncoding.EncodeToString(b))
+	cmd.Dir = root
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start cleanup: %w", err)
+	}
+	return cmd.Process.Release()
 }
 
 func LaunchAfter(target, _ string, parentPID int) error {
