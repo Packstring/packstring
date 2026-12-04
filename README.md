@@ -80,6 +80,8 @@ scoop bucket add packstring https://github.com/Packstring/scoop-bucket
 scoop install packstring/packstring
 ```
 
+Update it with `scoop update packstring`. A copy installed by Scoop (or, later, winget) leaves updates to that package manager, so Packstring doesn't offer to install its own per-user copy.
+
 <!-- Add the winget command here once microsoft/winget-pkgs#496660 is merged. -->
 
 Always verify the download before running the app (see [Verify a download](#verify-a-download)). The Windows zip and the Linux agent tarball both include `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md` and `THIRD_PARTY_LICENSES.txt`.
