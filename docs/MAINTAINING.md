@@ -70,27 +70,27 @@ Release builds are made by the GitHub Actions workflow in [`.github/workflows/re
 
 When you add a dependency, the generated file picks it up automatically. Add it to the overview table in `THIRD_PARTY_NOTICES.md` if it's a main component, or if you use it under one of several licences.
 
-The first public releases are unsigned. SignPath Foundation signing is planned for a later release.
+The first public releases are unsigned. Signing through SignPath Foundation is in progress; [`CODE_SIGNING.md`](../CODE_SIGNING.md) is the policy SignPath requires, and it must stay accurate: update its roles when maintainers change and its privacy section when Packstring starts contacting a new service. The release workflow stamps the version into the exe's file properties and fails if `packstring.exe` doesn't report `Packstring` and the release version.
 
 ## Publishing to winget and Scoop
 
 After a Windows release is uploaded, generate the package-manager manifests from the exact release zip. The command computes the zip hash itself:
 
 ```powershell
-go run ./internal/cmd/package-manifests -version 0.1.33 `
-  -zip .\packstring-0.1.33-windows-amd64.zip `
+go run ./internal/cmd/package-manifests -version 0.1.34 `
+  -zip .\packstring-0.1.34-windows-amd64.zip `
   -out .\dist\package-manifests
 ```
 
-The winget files are under `dist/package-manifests/manifests/p/Packstring/Packstring/0.1.33/` and use manifest schema 1.28, which the winget-pkgs PR template asks for. A winget submission is a pull request to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) from the maintainer's fork; the maintainer opens it by hand. Before submitting, run `winget validate --manifest <that directory>` and fix any warnings. The first pull request also needs the maintainer to sign Microsoft's CLA when the bot asks.
+The winget files are under `dist/package-manifests/manifests/p/Packstring/Packstring/0.1.34/` and use manifest schema 1.28, which the winget-pkgs PR template asks for. A winget submission is a pull request to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) from the maintainer's fork; the maintainer opens it by hand. Before submitting, run `winget validate --manifest <that directory>` and fix any warnings. The first pull request also needs the maintainer to sign Microsoft's CLA when the bot asks.
 
-The first submission was 0.1.33 (microsoft/winget-pkgs#496660). Each later release needs its own manifest directory and pull request.
+The first submission is microsoft/winget-pkgs#496660. It was opened for 0.1.33 and moved to 0.1.34 before anyone reviewed it. Each later release needs its own manifest directory and pull request. The generator needs the zip; to avoid downloading it, copy the previous version's directory and take the hash from `gh api repos/Packstring/packstring/releases/tags/vX.Y.Z --jq '.assets[].digest'`.
 
 **Scoop** installs from the [`Packstring/scoop-bucket`](https://github.com/Packstring/scoop-bucket) repository (created 2026-12-04 from Scoop's `BucketTemplate`, starting at 0.1.33). Its Excavator workflow checks for a new release every 4 hours and commits the new version and hash to `bucket/packstring.json` by itself, so releases need no Scoop step. The generator's `packstring.json` has the same shape. Use it only to rebuild the manifest by hand, for example after a hash-mismatch issue. The bucket's default branch is `master`, and its CI runs Scoop's manifest tests on every push.
 
 A copy started from a Scoop or winget folder never shows the per-user install or update card: `installer.PackageManager` recognises `apps\packstring\<version>` with Scoop's `manifest.json`, and winget's `WinGet\Packages\Packstring.Packstring_*` and `WinGet\Links`. Settings then names the package manager and its update command. If either tool changes its layout, update that function and its tests.
 
-Unsigned builds can be held up during winget review. Code signing through SignPath Foundation is planned.
+Unsigned builds can be held up during winget review. Code signing through SignPath Foundation is in progress.
 
 ## Internal layout
 

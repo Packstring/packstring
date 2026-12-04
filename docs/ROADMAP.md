@@ -11,7 +11,7 @@ Open work is tracked in the [public issues](https://github.com/Packstring/packst
 
 ## Where things stand (2026-12-04)
 
-Stages 1 to 6 are done, except AMD power limits on Windows. Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)) is implemented and fixture-tested; its Windows acceptance test remains open because this host has no Intel GPU. The latest release is **v0.1.33** (2026-12-04). It's the first release with Stage 6, and the first published only by the public repo.
+Stages 1 to 6 are done, except AMD power limits on Windows. Intel GPU support ([#10](https://github.com/Packstring/packstring/issues/10)) is implemented and fixture-tested; its Windows acceptance test remains open because this host has no Intel GPU. The latest release is **v0.1.34** (2026-12-04): Scoop and winget installs no longer offer a per-user copy. v0.1.33, the same day, was the first release with Stage 6 and the first published only by the public repo.
 
 **Built and tested on the dev machine:**
 - **GPU lanes.**
@@ -57,8 +57,8 @@ Stages 1 to 6 are done, except AMD power limits on Windows. Intel GPU support ([
 **Not done yet:**
 - Intel GPU hardware acceptance for the implemented SYCL/Vulkan support ([#10](https://github.com/Packstring/packstring/issues/10)); see the exact test in [`docs/MVP-SPEC.md`](MVP-SPEC.md).
 - AMD power limits on Windows, which need an ADLX helper ([#5](https://github.com/Packstring/packstring/issues/5); NVIDIA is done). Help is welcome.
-- Code signing through SignPath Foundation; see [Public release](#public-release).
-- winget listing: 0.1.33 is submitted and awaiting review. (Scoop works now through [Packstring/scoop-bucket](https://github.com/Packstring/scoop-bucket).)
+- Code signing through SignPath Foundation: the [code signing policy](../CODE_SIGNING.md) is published and the application is next; see [Public release](#public-release).
+- winget listing: 0.1.34 is submitted and awaiting review. (Scoop works now through [Packstring/scoop-bucket](https://github.com/Packstring/scoop-bucket).)
 
 ## Stage 1: Stabilise (done)
 
@@ -176,7 +176,7 @@ The maintainer's private repo stays the working repo. `main` and the `v*` tags m
 | #161 | Ship LICENSE, NOTICE and third-party licence texts in both archives | Done 2026-12-01 |
 | #162 | Build attestations and verification instructions | Done 2026-12-01 |
 | #163 | Unsigned first release: SmartScreen guidance and a one-command build | Done 2026-12-01 |
-| #164 | SignPath Foundation code signing | Open |
+| #164 | SignPath Foundation code signing | Policy page done 2026-12-04; application and signing step open |
 | #165 | Security pass before going public | Done 2026-12-01 |
 | #166 | Public README, disclaimers and positioning | Done 2026-12-01 |
 | #167 | PR review without Gemini on the public repo | Done 2026-12-01 |

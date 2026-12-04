@@ -94,10 +94,33 @@ jobs:
           go run ./internal/cmd/third-party-notices -out dist/THIRD_PARTY_LICENSES.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+      # build/windows/info.json says 0.1.0; stamp the real version so the
+      # exe's file properties (and code signing's metadata checks) match the
+      # release. A prerelease keeps its numeric core in the fixed fields.
+      - name: Stamp the version into the exe's file properties
+        env:
+          VERSION: ${{ steps.metadata.outputs.version }}
+        run: |
+          $core = ($env:VERSION -split '[-+]')[0]
+          $path = (Resolve-Path 'build\windows\info.json').Path
+          $info = Get-Content -Raw -Encoding UTF8 -LiteralPath $path | ConvertFrom-Json
+          $info.fixed.file_version = $core
+          $info.fixed.product_version = $core
+          $info.info.'0409'.FileVersion = $core
+          $info.info.'0409'.ProductVersion = $env:VERSION
+          [IO.File]::WriteAllText($path, ($info | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+
       - name: Build app
         env:
           VERSION: ${{ steps.metadata.outputs.version }}
-        run: wails3 build VERSION=$env:VERSION
+        run: |
+          wails3 build VERSION=$env:VERSION
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $vi = (Get-Item 'bin\packstring.exe').VersionInfo
+          if ($vi.ProductName -ne 'Packstring' -or $vi.ProductVersion -ne $env:VERSION) {
+            Write-Error "packstring.exe says $($vi.ProductName) $($vi.ProductVersion), expected Packstring $env:VERSION"
+            exit 1
+          }
 
       # The top-level package embeds frontend/dist, so it only compiles after
       # the app build has produced it.
@@ -200,7 +223,7 @@ jobs:
             ''
             'Build provenance can be checked with `gh attestation verify <file> --repo Packstring/packstring`.'
             ''
-            '> **Unsigned build.** Windows SmartScreen may warn "Windows protected your PC"; choose More info, then Run anyway, only if the checksum matches. Code signing is planned.'
+            '> **Unsigned build.** Windows SmartScreen may warn "Windows protected your PC"; choose More info, then Run anyway, only if the checksum matches. Code signing through SignPath Foundation is pending: see the [code signing policy](https://github.com/Packstring/packstring/blob/main/CODE_SIGNING.md).'
             ''
             'Questions: [Discussions](https://github.com/Packstring/packstring/discussions). Bugs: [Issues](https://github.com/Packstring/packstring/issues).'
             ''
