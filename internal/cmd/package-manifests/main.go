@@ -125,16 +125,26 @@ ManifestVersion: 1.28.0
 `, version, repositoryURL, repositoryURL, repositoryURL, repositoryURL, repositoryURL, version, pitch)
 }
 
+// The Scoop manifest matches bucket/packstring.json in Packstring/scoop-bucket:
+// 64-bit only, and indented with four spaces as Scoop's tools write it.
 type scoopPackage struct {
-	Version     string          `json:"version"`
-	Description string          `json:"description"`
-	Homepage    string          `json:"homepage"`
-	License     string          `json:"license"`
-	URL         string          `json:"url"`
-	Hash        string          `json:"hash"`
-	Shortcuts   [][]string      `json:"shortcuts"`
-	Checkver    scoopCheckver   `json:"checkver"`
-	Autoupdate  scoopAutoupdate `json:"autoupdate"`
+	Version      string            `json:"version"`
+	Description  string            `json:"description"`
+	Homepage     string            `json:"homepage"`
+	License      string            `json:"license"`
+	Architecture scoopArchitecture `json:"architecture"`
+	Shortcuts    [][]string        `json:"shortcuts"`
+	Checkver     scoopCheckver     `json:"checkver"`
+	Autoupdate   scoopAutoupdate   `json:"autoupdate"`
+}
+
+type scoopArchitecture struct {
+	X64 scoopDownload `json:"64bit"`
+}
+
+type scoopDownload struct {
+	URL  string `json:"url"`
+	Hash string `json:"hash,omitempty"`
 }
 
 type scoopCheckver struct {
@@ -142,8 +152,8 @@ type scoopCheckver struct {
 }
 
 type scoopAutoupdate struct {
-	URL  string          `json:"url"`
-	Hash scoopHashUpdate `json:"hash"`
+	Architecture scoopArchitecture `json:"architecture"`
+	Hash         scoopHashUpdate   `json:"hash"`
 }
 
 type scoopHashUpdate struct {
@@ -152,20 +162,21 @@ type scoopHashUpdate struct {
 
 func scoopManifest(version, url, sum string) []byte {
 	manifest := scoopPackage{
-		Version:     version,
-		Description: pitch,
-		Homepage:    repositoryURL,
-		License:     "Apache-2.0",
-		URL:         url,
-		Hash:        sum,
-		Shortcuts:   [][]string{{"packstring.exe", "Packstring"}},
-		Checkver:    scoopCheckver{GitHub: repositoryURL},
+		Version:      version,
+		Description:  pitch,
+		Homepage:     repositoryURL,
+		License:      "Apache-2.0",
+		Architecture: scoopArchitecture{X64: scoopDownload{URL: url, Hash: sum}},
+		Shortcuts:    [][]string{{"packstring.exe", "Packstring"}},
+		Checkver:     scoopCheckver{GitHub: repositoryURL},
 		Autoupdate: scoopAutoupdate{
-			URL:  fmt.Sprintf("%s/releases/download/v$version/packstring-$version-windows-amd64.zip", repositoryURL),
+			Architecture: scoopArchitecture{X64: scoopDownload{
+				URL: fmt.Sprintf("%s/releases/download/v$version/packstring-$version-windows-amd64.zip", repositoryURL),
+			}},
 			Hash: scoopHashUpdate{URL: "$url.sha256"},
 		},
 	}
-	b, err := json.MarshalIndent(manifest, "", "  ")
+	b, err := json.MarshalIndent(manifest, "", "    ")
 	if err != nil {
 		panic(err)
 	}

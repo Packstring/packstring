@@ -1,23 +1,31 @@
 {
-  "version": "0.1.32",
-  "description": "Run a different model on each GPU, including mixed NVIDIA and AMD cards, from one Windows app on top of llama-swap.",
-  "homepage": "https://github.com/Packstring/packstring",
-  "license": "Apache-2.0",
-  "url": "https://github.com/Packstring/packstring/releases/download/v0.1.32/packstring-0.1.32-windows-amd64.zip",
-  "hash": "a9dd0144a5eb7ce4a7b13c42831da0ca615245d36cbd1b28a1d2c922e361d6a0",
-  "shortcuts": [
-    [
-      "packstring.exe",
-      "Packstring"
-    ]
-  ],
-  "checkver": {
-    "github": "https://github.com/Packstring/packstring"
-  },
-  "autoupdate": {
-    "url": "https://github.com/Packstring/packstring/releases/download/v$version/packstring-$version-windows-amd64.zip",
-    "hash": {
-      "url": "$url.sha256"
+    "version": "0.1.32",
+    "description": "Run a different model on each GPU, including mixed NVIDIA and AMD cards, from one Windows app on top of llama-swap.",
+    "homepage": "https://github.com/Packstring/packstring",
+    "license": "Apache-2.0",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/Packstring/packstring/releases/download/v0.1.32/packstring-0.1.32-windows-amd64.zip",
+            "hash": "a9dd0144a5eb7ce4a7b13c42831da0ca615245d36cbd1b28a1d2c922e361d6a0"
+        }
+    },
+    "shortcuts": [
+        [
+            "packstring.exe",
+            "Packstring"
+        ]
+    ],
+    "checkver": {
+        "github": "https://github.com/Packstring/packstring"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/Packstring/packstring/releases/download/v$version/packstring-$version-windows-amd64.zip"
+            }
+        },
+        "hash": {
+            "url": "$url.sha256"
+        }
     }
-  }
 }

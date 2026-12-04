@@ -58,7 +58,7 @@ Stages 1 to 6 are done, except AMD power limits on Windows. Intel GPU support ([
 - Intel GPU hardware acceptance for the implemented SYCL/Vulkan support ([#10](https://github.com/Packstring/packstring/issues/10)); see the exact test in [`docs/MVP-SPEC.md`](MVP-SPEC.md).
 - AMD power limits on Windows, which need an ADLX helper ([#5](https://github.com/Packstring/packstring/issues/5); NVIDIA is done). Help is welcome.
 - Code signing through SignPath Foundation; see [Public release](#public-release).
-- Package-manager listings: 0.1.33 is submitted to winget and awaiting review; the Scoop bucket doesn't exist yet.
+- winget listing: 0.1.33 is submitted and awaiting review. (Scoop works now through [Packstring/scoop-bucket](https://github.com/Packstring/scoop-bucket).)
 
 ## Stage 1: Stabilise (done)
 
